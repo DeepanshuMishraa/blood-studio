@@ -64,7 +64,7 @@ impl Resources {
         loaded
     }
 
-    /// Loads an arbitrary file and caches it (user wallpapers, watermarks).
+    /// Loads an arbitrary file and caches it (user wallpapers).
     pub fn load_abs(&self, path: &Path) -> Option<Arc<Pixmap>> {
         let key = format!("abs:{}", path.display());
         if let Some(hit) = self.cache.lock().ok()?.get(&key) {

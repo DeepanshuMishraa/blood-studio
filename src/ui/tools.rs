@@ -1933,6 +1933,7 @@ impl Editor {
         });
         self.panel = Panel::Zoom;
         self.tl_fit_pending = true;
+        self.start_glaze();
     }
 
     #[allow(dead_code)]

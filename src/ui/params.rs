@@ -20,10 +20,9 @@ pub enum Param {
     AutoZoomScale,
     BrowserSize,
     SceneShadowOpacity,
-    WatermarkSize,
-    WatermarkInset,
     CursorSize,
     CursorRotate,
+    MotionBlur,
     ClickVolume,
     Tilt,
     Snappiness,
@@ -55,9 +54,9 @@ impl Param {
             PosX | RotX => "X",
             PosY | RotY => "Y",
             RotZ => "Z",
-            BrowserSize | WatermarkSize | CursorSize | CamSize => "Size",
-            WatermarkInset => "Inset",
+            BrowserSize | CursorSize | CamSize => "Size",
             CursorRotate => "Rotate",
+            MotionBlur => "Amount",
             ClickVolume => "Volume",
             Tilt => "Tilt",
             Snappiness => "Snappiness",
@@ -77,7 +76,7 @@ impl Param {
         match self {
             Padding => (0.0, 40.0),
             BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity | ClickVolume
-            | PopOut | CamBgBlur | EdgeSoftness | EdgeInset | WatermarkInset => (0.0, 100.0),
+            | PopOut | CamBgBlur | EdgeSoftness | EdgeInset | MotionBlur => (0.0, 100.0),
             Radius => (0.0, 80.0),
             BorderThickness | CamBorderThickness => (0.0, 40.0),
             ZoomScale => (0.5, 4.0),
@@ -85,7 +84,6 @@ impl Param {
             PosX | PosY => (-1500.0, 1500.0),
             RotX | RotY | RotZ => (-60.0, 60.0),
             BrowserSize => (0.6, 1.8),
-            WatermarkSize => (5.0, 100.0),
             CursorSize => (0.5, 3.0),
             CursorRotate => (-180.0, 180.0),
             Tilt => (0.0, 200.0),
@@ -113,7 +111,7 @@ impl Param {
             ZoomScale | AutoZoomScale | CursorSize | BrowserSize | Weight => format!("{v:.2}x"),
             Padding | BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity
             | ClickVolume | ShrinkSize | Roundness | CamSize | PopOut | CamBgBlur
-            | EdgeSoftness | EdgeInset | WatermarkSize | WatermarkInset => {
+            | EdgeSoftness | EdgeInset | MotionBlur => {
                 format!("{}%", v.round() as i32)
             }
             Tilt => format!("{}%", v.round() as i32),
@@ -142,10 +140,9 @@ impl Param {
             AutoZoomScale => p.zoom.auto_scale,
             BrowserSize => a.browser.size,
             SceneShadowOpacity => a.scene_shadow.map(|s| s.opacity).unwrap_or(20.0),
-            WatermarkSize => a.watermark.as_ref().map(|w| w.size).unwrap_or(100.0),
-            WatermarkInset => a.watermark.as_ref().map(|w| w.inset).unwrap_or(0.0),
             CursorSize => p.cursor.size,
             CursorRotate => p.cursor.rotate,
+            MotionBlur => p.cursor.motion_blur_amount,
             ClickVolume => p.cursor.click_sound.map(|s| s.1).unwrap_or(25.0),
             Tilt => p.cursor.motion.tilt,
             Snappiness => p.cursor.motion.snappiness,
@@ -189,18 +186,9 @@ impl Param {
                     s.opacity = v;
                 }
             }
-            WatermarkSize => {
-                if let Some(w) = a.watermark.as_mut() {
-                    w.size = v;
-                }
-            }
-            WatermarkInset => {
-                if let Some(w) = a.watermark.as_mut() {
-                    w.inset = v;
-                }
-            }
             CursorSize => p.cursor.size = v,
             CursorRotate => p.cursor.rotate = v,
+            MotionBlur => p.cursor.motion_blur_amount = v,
             ClickVolume => {
                 if let Some(s) = p.cursor.click_sound.as_mut() {
                     s.1 = v;
@@ -224,6 +212,37 @@ impl Param {
                 }
             }
         }
+    }
+
+    /// The value on a zoom block, for the controls a motion effect owns. None: not a block control.
+    pub fn get_block(self, b: &ZoomBlock) -> Option<f32> {
+        use Param::*;
+        match self {
+            ZoomScale => Some(b.scale),
+            PosX => Some(b.position.0),
+            PosY => Some(b.position.1),
+            RotX => Some(b.rotation.x),
+            RotY => Some(b.rotation.y),
+            RotZ => Some(b.rotation.z),
+            _ => None,
+        }
+    }
+
+    /// Write a block control. Returns false (and changes nothing) for other controls.
+    pub fn set_block(self, b: &mut ZoomBlock, v: f32) -> bool {
+        use Param::*;
+        let (lo, hi) = self.range();
+        let v = v.clamp(lo, hi);
+        match self {
+            ZoomScale => b.scale = v,
+            PosX => b.position.0 = v,
+            PosY => b.position.1 = v,
+            RotX => b.rotation.x = v,
+            RotY => b.rotation.y = v,
+            RotZ => b.rotation.z = v,
+            _ => return false,
+        }
+        true
     }
 
     /// Whether changing this control changes how the cursor spring behaves (needs a track rebuild).
@@ -290,10 +309,9 @@ mod tests {
             AutoZoomScale,
             BrowserSize,
             SceneShadowOpacity,
-            WatermarkSize,
-            WatermarkInset,
             CursorSize,
             CursorRotate,
+            MotionBlur,
             ClickVolume,
             Tilt,
             Snappiness,
@@ -316,6 +334,18 @@ mod tests {
                 "{param:?} default {v} outside {lo}..{hi}"
             );
         }
+    }
+
+    #[test]
+    fn block_controls_write_the_block_only() {
+        let mut b = ZoomBlock::default();
+        assert!(Param::RotY.set_block(&mut b, 25.0));
+        assert!(Param::PosX.set_block(&mut b, 9999.0));
+        assert_eq!(b.rotation.y, 25.0);
+        assert_eq!(b.position.0, 1500.0);
+        assert_eq!(Param::PosX.get_block(&b), Some(1500.0));
+        assert!(!Param::Padding.set_block(&mut b, 10.0));
+        assert_eq!(Param::Padding.get_block(&b), None);
     }
 
     #[test]

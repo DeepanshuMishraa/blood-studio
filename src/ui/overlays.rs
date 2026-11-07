@@ -524,6 +524,21 @@ impl Editor {
             Popup::Zoom(i) => {
                 out.push(Self::place(mx, my, self.zoom_menu(i, cx)));
             }
+            Popup::Easing(i) => {
+                let cur = self.project.zoom.blocks.get(i).map(|b| b.easing);
+                let mut p = self.popup(150.0);
+                for (k, e) in Easing::ALL.into_iter().enumerate() {
+                    p = p.child(
+                        self.menu_item(("easing", k), e.label(), true, cur == Some(e), None, false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.set_easing(i, e, cx);
+                            })),
+                    );
+                }
+                out.push(Self::place(mx, my, self.zoom_menu(i, cx)));
+                out.push(Self::place(mx + 238.0, my, p));
+            }
         }
         out
     }
@@ -648,6 +663,21 @@ impl Editor {
                             b.disabled = !b.disabled;
                         }
                     });
+                })),
+            )
+            .child(
+                self.menu_row(
+                    "zm-easing",
+                    Some("spline"),
+                    "Easing",
+                    true,
+                    false,
+                    Trailing::Submenu,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(Popup::Easing(i));
+                    cx.notify();
                 })),
             )
             .child(Self::menu_sep())

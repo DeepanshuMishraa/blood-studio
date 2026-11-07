@@ -689,21 +689,45 @@ func runCameraStream() async {
 
 // MARK: - web page snapshot
 
+/// Renders a web page to PNG the way a person would see it once everything has loaded.
+///
+/// The page lives in a real, on-screen (but invisible and click-through) window: WebKit
+/// throttles timers and animation frames for hidden or off-screen views, which leaves
+/// scroll-reveal sections half-faded and hero animations blank. Readiness is judged by the
+/// page itself (load event, web fonts, network quiet, images decoded), with a time budget so a
+/// slow connection waits longer and a page that never goes quiet still gets captured.
+///
+/// Full-page captures keep the viewport at its real size and stitch viewport tiles. Growing the
+/// view to the page height instead stretches every `100vh` block and fails past WebKit's
+/// snapshot size limit.
+@MainActor
 final class WebShot: NSObject, WKNavigationDelegate {
     let web: WKWebView
     let window: NSWindow
     let out: String
+    let width: CGFloat
     let viewport: CGFloat
     let full: Bool
     let hideChat: Bool
     let hideCookies: Bool
+    var navigation: CheckedContinuation<Void, Error>?
+
+    /// Tallest page we stitch, in points. Beyond this the PNG gets unwieldy (hundreds of MB).
+    static let maxPageHeight: CGFloat = 15000
+
     init(url: URL, out: String, width: CGFloat, height: CGFloat, full: Bool, dark: Bool, hideChat: Bool, hideCookies: Bool) {
         self.out = out
+        self.width = width
         self.viewport = height
         self.full = full
         self.hideChat = hideChat
         self.hideCookies = hideCookies
         let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        // Keep every resource timing entry so "network quiet" can be measured on busy pages.
+        config.userContentController.addUserScript(WKUserScript(
+            source: "try { performance.setResourceTimingBufferSize(100000); } catch (e) {}",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         if dark {
             let js = """
             (function(){
@@ -729,20 +753,160 @@ final class WebShot: NSObject, WKNavigationDelegate {
                 WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: config)
+        // On screen so WebKit treats the page as visible, but imperceptible, click-through and
+        // kept out of screen captures.
+        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: width, height: height)
         window = NSWindow(
-            contentRect: NSRect(x: -30000, y: -30000, width: width, height: height),
+            contentRect: NSRect(x: screen.minX, y: screen.maxY - height, width: width, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         super.init()
+        window.alphaValue = 0.01
+        window.ignoresMouseEvents = true
+        window.level = .floating
+        window.sharingType = .none
+        window.hasShadow = false
+        window.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary]
         if dark {
             let appearance = NSAppearance(named: .darkAqua)
             window.appearance = appearance
             web.appearance = appearance
+        }
+        // WebKit marks a page hidden (no animation frames, throttled timers) unless it believes
+        // the window is visible. Turn its occlusion check off when the SPI exists.
+        let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        if web.responds(to: occlusion) {
+            web.perform(occlusion, with: false)
         }
         window.contentView = web
         window.orderFrontRegardless()
         web.navigationDelegate = self
         web.load(URLRequest(url: url))
     }
+
+    // MARK: page scripts
+
+    /// Waits for the load event, web fonts, a quiet network and decoded images, or the budget.
+    static let settleJS = """
+    const deadline = Date.now() + budget;
+    const left = () => Math.max(0, deadline - Date.now());
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    // Bounded: a throttled page may never deliver a frame.
+    const frame = () => Promise.race([new Promise(r => requestAnimationFrame(() => r())), sleep(100)]);
+    const t0 = Date.now(); const marks = [];
+    const mark = n => marks.push(n + ':' + (Date.now() - t0));
+    while (document.readyState !== 'complete' && left() > 0) await sleep(100);
+    mark('ready');
+    try { await Promise.race([document.fonts.ready, sleep(Math.min(5000, left()))]); } catch (e) {}
+    // Only what draws the page counts; analytics beacons and polling never go quiet.
+    const assets = new Set(['img', 'image', 'css', 'script', 'link', 'video', 'audio', 'font', 'iframe', 'other']);
+    const loaded = () => performance.getEntriesByType('resource').filter(e => assets.has(e.initiatorType)).length;
+    let count = loaded();
+    let quietSince = Date.now();
+    while (left() > 0) {
+      await sleep(150);
+      const n = loaded();
+      if (n !== count) { count = n; quietSince = Date.now(); }
+      else if (Date.now() - quietSince >= quiet) break;
+    }
+    mark('quiet');
+    // Only images that are drawn near the viewport. Hidden carousel slides, lazy images far
+    // below and unused responsive variants may never load, and waiting on them would always
+    // burn the whole budget.
+    const wanted = i => {
+      const r = i.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0 && r.bottom > -innerHeight && r.top < innerHeight * 2
+        && r.right > 0 && r.left < innerWidth)) return false;
+      const cs = getComputedStyle(i);
+      return cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+    };
+    const pending = Array.from(document.images).filter(i => !i.complete && wanted(i));
+    await Promise.race([
+      Promise.all(pending.map(i => new Promise(r => {
+        i.addEventListener('load', r, { once: true });
+        i.addEventListener('error', r, { once: true });
+      }))),
+      sleep(Math.min(8000, left())),
+    ]);
+    mark('images:' + pending.length + ':' + pending.slice(0, 3).map(i => (i.currentSrc || i.src).slice(0, 60)).join('|'));
+    try {
+      await Promise.race([
+        Promise.all(Array.from(document.images).filter(i => i.complete && wanted(i))
+          .map(i => i.decode ? i.decode().catch(() => {}) : null)),
+        sleep(Math.min(3000, left())),
+      ]);
+    } catch (e) {}
+    await frame(); await frame();
+    mark('done');
+    return marks.join(' ');
+    """
+
+    /// Loads lazy media eagerly and walks the page so scroll-triggered content appears.
+    static let walkJS = """
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    document.querySelectorAll('img[loading="lazy"], iframe[loading="lazy"]').forEach(e => { e.loading = 'eager'; });
+    const se = document.scrollingElement || document.documentElement;
+    const deadline = Date.now() + budget;
+    let y = 0;
+    while (y < se.scrollHeight && y < maxHeight && Date.now() < deadline) {
+      window.scrollTo(0, y);
+      await sleep(250);
+      y += Math.max(200, window.innerHeight * 0.75);
+    }
+    window.scrollTo(0, se.scrollHeight);
+    await sleep(500);
+    return true;
+    """
+
+    /// Ends finite CSS/Web animations at their final frame, so reveals don't land mid-fade.
+    static let finishAnimationsJS = """
+    try {
+      (document.getAnimations ? document.getAnimations() : []).forEach(a => {
+        try {
+          const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+          if (t && t.endTime !== Infinity && isFinite(t.endTime)) a.finish();
+        } catch (e) {}
+      });
+    } catch (e) {}
+    return true;
+    """
+
+    /// Scrolls to `y`, waits for paint, returns the scroll position actually reached.
+    static let scrollJS = """
+    window.scrollTo(0, y);
+    await new Promise(r => setTimeout(r, 160));
+    await Promise.race([
+      new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+      new Promise(r => setTimeout(r, 200)),
+    ]);
+    return window.scrollY;
+    """
+
+    /// Hides fixed elements and stuck sticky ones, so headers don't repeat down the stitched page.
+    static let hideFloatingJS = """
+    document.querySelectorAll('body *').forEach(el => {
+      const cs = getComputedStyle(el);
+      if (cs.position === 'fixed') {
+        el.setAttribute('data-rec-hidden', el.style.visibility || '');
+        el.style.setProperty('visibility', 'hidden', 'important');
+      } else if (cs.position === 'sticky') {
+        const top = parseFloat(cs.top);
+        if (isFinite(top) && Math.abs(el.getBoundingClientRect().top - top) < 1.5) {
+          el.setAttribute('data-rec-hidden', el.style.visibility || '');
+          el.style.setProperty('visibility', 'hidden', 'important');
+        }
+      }
+    });
+    return true;
+    """
+
+    static let restoreFloatingJS = """
+    document.querySelectorAll('[data-rec-hidden]').forEach(el => {
+      const v = el.getAttribute('data-rec-hidden');
+      el.style.visibility = v;
+      el.removeAttribute('data-rec-hidden');
+    });
+    return true;
+    """
 
     /// Best-effort removal of common chat launchers and cookie banners.
     func hideSource() -> String? {
@@ -768,53 +932,134 @@ final class WebShot: NSObject, WKNavigationDelegate {
         let sel = selectors.joined(separator: ",")
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
-        return """
-        (function(){ try { document.querySelectorAll('\(sel)').forEach(function(n){ n.remove(); }); } catch (e) {} })();
-        """
+        return "try { document.querySelectorAll('\(sel)').forEach(n => n.remove()); } catch (e) {} return true;"
     }
 
-    func snapshot() {
+    // MARK: flow
+
+    func trace(_ s: String) {
+        if ProcessInfo.processInfo.environment["REC_TRACE"] != nil {
+            FileHandle.standardError.write("[webshot \(String(format: "%.2f", now()))] \(s)\n".data(using: .utf8) ?? Data())
+        }
+    }
+
+    @discardableResult
+    func js(_ source: String, _ args: [String: Any] = [:]) async -> Any? {
+        // Script errors on a hostile page shouldn't abort the capture; the snapshot still works.
+        trace("js begin \(source.prefix(40))")
+        do {
+            let r = try await web.callAsyncJavaScript(source, arguments: args, in: nil, contentWorld: .page)
+            trace("js end")
+            return r
+        } catch {
+            trace("js error \(error)")
+            return nil
+        }
+    }
+
+    func run() async {
+        trace("run")
+        do {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                navigation = c
+            }
+        } catch {
+            fail("The page failed to load: \(error.localizedDescription). Check the address and your connection.")
+        }
+        // Generous first wait: slow connections get up to 25s to finish loading.
+        trace("settle: \(String(describing: await js(Self.settleJS, ["budget": 25000, "quiet": 1200])))")
+        if let h = hideSource() { await js(h) }
+        if full {
+            await js(Self.walkJS, ["budget": 30000, "maxHeight": Double(Self.maxPageHeight)])
+            // Content the walk revealed (lazy images, infinite sections) gets its own settle.
+            await js(Self.settleJS, ["budget": 12000, "quiet": 800])
+            if let h = hideSource() { await js(h) }
+        }
+        await js(Self.finishAnimationsJS)
+        _ = await js(Self.scrollJS, ["y": 0])
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        await js(Self.finishAnimationsJS)
+
+        let image: CGImage
+        if full {
+            image = await stitched()
+        } else {
+            guard let tile = await tile() else { fail("The page could not be rendered.") }
+            image = tile
+        }
+        write(image)
+    }
+
+    /// The visible viewport as a bitmap at the display's pixel density.
+    func tile() async -> CGImage? {
         let cfg = WKSnapshotConfiguration()
         cfg.rect = web.bounds
-        cfg.snapshotWidth = NSNumber(value: Double(web.frame.width))
-        web.takeSnapshot(with: cfg) { [self] img, err in
-            guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-                let png = rep.representation(using: .png, properties: [:])
-            else { fail("The page could not be rendered: \(err?.localizedDescription ?? "no image")") }
-            do { try png.write(to: URL(fileURLWithPath: out)) } catch { fail("Cannot write \(out): \(error.localizedDescription)") }
-            emit(["event": "webshot", "path": out, "width": rep.pixelsWide, "height": rep.pixelsHigh])
-            exit(0)
-        }
+        cfg.afterScreenUpdates = true
+        guard let img = try? await web.takeSnapshot(configuration: cfg) else { return nil }
+        var rect = NSRect(origin: .zero, size: img.size)
+        return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }
 
-    func sizeAndSnap() {
-        guard full else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in self.snapshot() }
-            return
+    func stitched() async -> CGImage {
+        let measured = (await js("return (document.scrollingElement || document.documentElement).scrollHeight;") as? NSNumber)?.doubleValue ?? Double(viewport)
+        let pageH = min(max(CGFloat(measured), viewport), Self.maxPageHeight)
+        guard let first = await tile() else { fail("The page could not be rendered.") }
+        let scale = CGFloat(first.width) / width
+        let (pw, ph) = (first.width, Int((pageH * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { fail("Not enough memory to stitch a \(pw)×\(ph) page.") }
+        /// Draw a tile whose top sits `y` points down the page (CG's origin is bottom-left).
+        func place(_ img: CGImage, at y: CGFloat) {
+            let h = CGFloat(img.height)
+            ctx.draw(img, in: CGRect(x: 0, y: CGFloat(ph) - y * scale - h, width: CGFloat(img.width), height: h))
         }
-        web.evaluateJavaScript("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0)") { [self] h, _ in
-            let measured = (h as? NSNumber)?.doubleValue ?? viewport
-            let height = min(max(measured, viewport), 16000)
-            web.frame = NSRect(x: 0, y: 0, width: web.frame.width, height: height)
-            window.setContentSize(web.frame.size)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in self.snapshot() }
+        place(first, at: 0)
+        var next = viewport
+        var hidden = false
+        while next < pageH {
+            let reached = CGFloat((await js(Self.scrollJS, ["y": Double(next)]) as? NSNumber)?.doubleValue ?? Double(next))
+            if !hidden {
+                await js(Self.hideFloatingJS)
+                hidden = true
+            }
+            await js(Self.finishAnimationsJS)
+            guard let t = await tile() else { break }
+            place(t, at: reached)
+            // The page stopped scrolling (scroll container, or height shrank): nothing below.
+            if reached + 1 < next { break }
+            next = reached + viewport
         }
+        await js(Self.restoreFloatingJS)
+        guard let image = ctx.makeImage() else { fail("The stitched page could not be encoded.") }
+        return image
     }
+
+    func write(_ image: CGImage) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            fail("The page could not be encoded as PNG.")
+        }
+        do { try png.write(to: URL(fileURLWithPath: out)) } catch { fail("Cannot write \(out): \(error.localizedDescription)") }
+        emit(["event": "webshot", "path": out, "width": image.width, "height": image.height])
+        exit(0)
+    }
+
+    // MARK: navigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
-            if let js = hideSource() {
-                web.evaluateJavaScript(js) { [self] _, _ in self.sizeAndSnap() }
-            } else {
-                sizeAndSnap()
-            }
-        }
+        self.navigation?.resume()
+        self.navigation = nil
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        fail("The page failed to load: \(error.localizedDescription)")
+        self.navigation?.resume(throwing: error)
+        self.navigation = nil
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        fail("The page failed to load: \(error.localizedDescription). Check the address and your connection.")
+        self.navigation?.resume(throwing: error)
+        self.navigation = nil
     }
 }
 
@@ -828,13 +1073,21 @@ func runWebshot() async {
     let dark = flag("--dark")
     let hideChat = flag("--hide-chat")
     let hideCookies = flag("--hide-cookies")
-    await MainActor.run {
-        webShotKeeper = WebShot(
+    // Every wait inside has its own budget; this is the backstop if WebKit itself hangs.
+    let limit: UInt64 = full ? 120 : 60
+    Task { @MainActor in
+        // A launched (accessory, no Dock icon) app gets window occlusion updates; without them
+        // WebKit thinks the page is hidden and stops animation frames.
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        let shot = WebShot(
             url: url, out: out, width: width, height: height,
             full: full, dark: dark, hideChat: hideChat, hideCookies: hideCookies)
+        webShotKeeper = shot
+        await shot.run()
     }
-    try? await Task.sleep(nanoseconds: 45_000_000_000)
-    fail("Timed out after 45s waiting for \(u).")
+    try? await Task.sleep(nanoseconds: limit * 1_000_000_000)
+    fail("Timed out after \(limit)s waiting for \(u). Try again, or turn off Scroll for very long pages.")
 }
 
 // MARK: - frontmost window

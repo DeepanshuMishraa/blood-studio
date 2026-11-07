@@ -48,14 +48,15 @@ impl Editor {
             m => m,
         };
         let motion = self.project.mode == Mode::Motion;
+        let effect = self.effect_sel();
         let (px_, py_) = {
             let (cw, ch) = (
                 self.project.source.width.min(1920) as f32 * 1.2,
                 self.project.source.height.min(1080) as f32 * 1.2,
             );
             (
-                (self.project.zoom.position.0 / cw + 0.5).clamp(0.0, 1.0),
-                (self.project.zoom.position.1 / ch + 0.5).clamp(0.0, 1.0),
+                (self.param_value(Param::PosX) / cw + 0.5).clamp(0.0, 1.0),
+                (self.param_value(Param::PosY) / ch + 0.5).clamp(0.0, 1.0),
             )
         };
         let thumb = match &self.frame {
@@ -107,7 +108,7 @@ impl Editor {
                     ),
             )
             .child(self.slider(
-                if mode == ZoomMode::Auto && motion {
+                if mode == ZoomMode::Auto && motion && effect.is_none() {
                     Param::AutoZoomScale
                 } else {
                     Param::ZoomScale
@@ -134,9 +135,40 @@ impl Editor {
             let picker = self.zoom_focus_picker(i, b, cx);
             self.section("zoom-focus", "Zoom point", picker, cx)
         });
+        let easing = selected.map(|(i, b)| {
+            let [a0, a1, a2, a3, a4, a5, a6] = Easing::ALL;
+            let on = |e: Easing| b.easing == e;
+            let presets = v_flex()
+                .gap_2()
+                .child(self.segmented_gated(
+                    "easing-a",
+                    [
+                        (a0.label(), on(a0)),
+                        (a1.label(), on(a1)),
+                        (a2.label(), on(a2)),
+                        (a3.label(), on(a3)),
+                    ],
+                    [false; 4],
+                    cx,
+                    move |this, k, cx| this.set_easing(i, [a0, a1, a2, a3][k], cx),
+                ))
+                .child(self.segmented_gated(
+                    "easing-b",
+                    [
+                        ("In-out", on(a4)),
+                        (a5.label(), on(a5)),
+                        (a6.label(), on(a6)),
+                    ],
+                    [false; 3],
+                    cx,
+                    move |this, k, cx| this.set_easing(i, [a4, a5, a6][k], cx),
+                ));
+            self.section("easing", "Easing", presets, cx)
+        });
         v_flex()
             .gap_4()
             .child(self.section("zoom", "Zoom", body, cx))
+            .children(easing)
             .children(focus)
             .child(self.section("position", "Position", position, cx))
             .child(self.section("rotation", "Rotation", rotation, cx))
@@ -691,7 +723,7 @@ impl Editor {
             .child(self.section("border", "Border", border, cx))
     }
 
-    // ------------------------------------------------------------ window (shadow, browser, watermark, scene shadows)
+    // ------------------------------------------------------------ window (shadow, browser, scene shadows)
 
     fn window_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let a = &self.project.appearance;
@@ -734,64 +766,6 @@ impl Editor {
             .child(self.slider(Param::BrowserSize, cx))
             .child(Input::new(&self.url_input))
             .child(Input::new(&self.tab_input));
-
-        let wm = &a.watermark;
-        let watermark = v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .id("wm-upload")
-                    .h(px(34.))
-                    .rounded(px(8.))
-                    .raised()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::hover_bg(STACK)))
-                    .child(icon("image-plus", 14.0, MUTED))
-                    .child(div().text_size(px(T_SMALL)).child(if wm.is_some() {
-                        "Replace watermark…"
-                    } else {
-                        "Upload a watermark"
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_watermark(cx))),
-            )
-            .when(wm.is_some(), |d| {
-                d.child(self.slider(Param::WatermarkSize, cx))
-                    .child(self.slider(Param::WatermarkInset, cx))
-                    .child(
-                        self.pos_grid(
-                            PosTarget::WatermarkAnchor,
-                            wm.as_ref()
-                                .map(|w| {
-                                    (w.anchor.0 as f32 - 0.5 + 0.5, w.anchor.1 as f32 - 0.5 + 0.5)
-                                })
-                                .unwrap_or((1.0, 1.0)),
-                            true,
-                            cx,
-                        ),
-                    )
-                    .child(
-                        div()
-                            .id("wm-remove")
-                            .h(px(26.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(T_SMALL))
-                            .text_color(c(DANGER))
-                            .hover(|s| s.raised())
-                            .child("Remove watermark")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.edit(cx, |p| p.appearance.watermark = None)
-                            })),
-                    )
-            });
 
         let ss = a.scene_shadow;
         let shadow_cell = |id: ElementId,
@@ -916,21 +890,7 @@ impl Editor {
             .gap_4()
             .child(self.section("shadow", "Shadow", shadow, cx))
             .child(self.section("browser", "Browser", browser, cx))
-            .child(self.section("watermark", "Watermark", watermark, cx))
             .child(self.section("scene-shadows", "Scene shadows", scene, cx))
-    }
-
-    pub fn choose_watermark(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = pick_file(&["png", "jpg", "jpeg", "svg"]) {
-            self.edit(cx, |p| {
-                p.appearance.watermark = Some(Watermark {
-                    path,
-                    size: 40.0,
-                    inset: 20.0,
-                    anchor: (2, 2),
-                })
-            });
-        }
     }
 
     // ------------------------------------------------------------ cursor
@@ -1008,7 +968,21 @@ impl Editor {
                 cur.click_ripple,
                 cx,
                 |p, v| p.cursor.click_ripple = v,
-            ));
+            ))
+            .child(self.toggle_row(
+                "motion-blur",
+                "Motion blur",
+                cur.motion_blur,
+                cx,
+                |p, v| p.cursor.motion_blur = v,
+            ))
+            .when(cur.motion_blur, |d| d.child(self.slider(Param::MotionBlur, cx)))
+            .child(
+                div()
+                    .text_size(px(T_MICRO))
+                    .text_color(c(FAINT))
+                    .child("Streaks the cursor along its path when it moves fast."),
+            );
 
         let click_on = cur.click_sound.is_some();
         let sound_tile = |i: usize,

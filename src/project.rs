@@ -118,11 +118,23 @@ pub enum ZoomMode {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rotation3d {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+}
+
+impl Rotation3d {
+    pub const ZERO: Rotation3d = Rotation3d {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+
+    pub fn is_zero(self) -> bool {
+        self == Rotation3d::ZERO
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +192,101 @@ pub struct ZoomBlock {
     /// Kept on the timeline but not applied (right-click > Disable).
     #[serde(default)]
     pub disabled: bool,
+    /// Extra pan in reference pixels, added on top of the base position while the block plays.
+    #[serde(default)]
+    pub position: (f32, f32),
+    /// Extra 3D tilt in degrees, added on top of the base rotation while the block plays.
+    #[serde(default)]
+    pub rotation: Rotation3d,
+    /// How the effect moves in and out.
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+/// The curve an effect follows as it eases in (and, mirrored, out).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Easing {
+    /// Smootherstep: no jerk at either end.
+    #[default]
+    Smooth,
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    /// Damped spring that overshoots a little and settles.
+    Spring,
+    /// Looser spring with a visible bounce.
+    Bouncy,
+}
+
+impl Easing {
+    pub const ALL: [Easing; 7] = [
+        Easing::Smooth,
+        Easing::Linear,
+        Easing::EaseIn,
+        Easing::EaseOut,
+        Easing::EaseInOut,
+        Easing::Spring,
+        Easing::Bouncy,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Easing::Smooth => "Smooth",
+            Easing::Linear => "Linear",
+            Easing::EaseIn => "Ease in",
+            Easing::EaseOut => "Ease out",
+            Easing::EaseInOut => "Ease in-out",
+            Easing::Spring => "Spring",
+            Easing::Bouncy => "Bouncy",
+        }
+    }
+
+    /// Progress 0..1 to effect weight. 0 maps to 0 and 1 to 1; springs pass above 1 on the way.
+    pub fn apply(self, x: f64) -> f32 {
+        let t = x.clamp(0.0, 1.0);
+        let y = match self {
+            Easing::Smooth => t * t * t * (t * (t * 6.0 - 15.0) + 10.0),
+            Easing::Linear => t,
+            Easing::EaseIn => t * t * t,
+            Easing::EaseOut => 1.0 - (1.0 - t).powi(3),
+            Easing::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                }
+            }
+            Easing::Spring => spring(t, 0.5, 11.0),
+            Easing::Bouncy => spring(t, 0.28, 13.0),
+        };
+        y as f32
+    }
+}
+
+/// Step response of a damped spring (damping ratio `zeta`, natural frequency `omega` per unit
+/// progress), corrected so it lands exactly on 1 at t = 1.
+fn spring(t: f64, zeta: f64, omega: f64) -> f64 {
+    let wd = omega * (1.0 - zeta * zeta).sqrt();
+    let raw = |t: f64| {
+        1.0 - (-zeta * omega * t).exp() * ((wd * t).cos() + zeta * omega / wd * (wd * t).sin())
+    };
+    raw(t) + (1.0 - raw(1.0)) * t
+}
+
+impl Default for ZoomBlock {
+    fn default() -> Self {
+        ZoomBlock {
+            start: 0.0,
+            end: 0.0,
+            scale: 1.0,
+            focus: None,
+            disabled: false,
+            position: (0.0, 0.0),
+            rotation: Rotation3d::ZERO,
+            easing: Easing::Smooth,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -258,6 +365,31 @@ pub struct Cursor {
     pub click_sound: Option<(ClickSound, f32)>,
     pub click_ripple: bool,
     pub motion: CursorMotion,
+    /// Blur the cursor along its own path while it moves.
+    #[serde(default = "Cursor::default_motion_blur")]
+    pub motion_blur: bool,
+    /// Shutter length, 0..100%. 100% exposes over a whole 30fps frame (1/30s).
+    #[serde(default = "Cursor::default_motion_blur_amount")]
+    pub motion_blur_amount: f32,
+}
+
+impl Cursor {
+    fn default_motion_blur() -> bool {
+        true
+    }
+
+    fn default_motion_blur_amount() -> f32 {
+        50.0
+    }
+
+    /// Seconds of (output) time the virtual shutter stays open; 0 when blur is off.
+    pub fn shutter_secs(&self) -> f64 {
+        if self.motion_blur {
+            (self.motion_blur_amount.clamp(0.0, 100.0) / 100.0) as f64 / 30.0
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Default for Cursor {
@@ -271,6 +403,8 @@ impl Default for Cursor {
             click_sound: None,
             click_ripple: true,
             motion: CursorMotion::DEFAULT,
+            motion_blur: Cursor::default_motion_blur(),
+            motion_blur_amount: Cursor::default_motion_blur_amount(),
         }
     }
 }
@@ -515,14 +649,6 @@ impl Segment {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Watermark {
-    pub path: PathBuf,
-    pub size: f32,
-    pub inset: f32,
-    pub anchor: (u8, u8),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneShadow {
     pub pattern: u8,
@@ -546,7 +672,6 @@ pub struct Appearance {
     pub browser: Browser,
     pub aspect: AspectRatio,
     pub scene_shadow: Option<SceneShadow>,
-    pub watermark: Option<Watermark>,
     pub crop: Option<CropRect>,
 }
 
@@ -577,7 +702,6 @@ impl Default for Appearance {
             },
             aspect: AspectRatio::WIDE,
             scene_shadow: None,
-            watermark: None,
             crop: None,
         }
     }
@@ -876,6 +1000,46 @@ mod tests {
     }
 
     #[test]
+    fn every_easing_starts_at_rest_and_lands_on_target() {
+        for e in Easing::ALL {
+            assert!(e.apply(0.0).abs() < 1e-6, "{e:?} at 0");
+            assert!((e.apply(1.0) - 1.0).abs() < 1e-6, "{e:?} at 1");
+            // Clamped outside 0..1.
+            assert_eq!(e.apply(-1.0), e.apply(0.0));
+            assert_eq!(e.apply(2.0), e.apply(1.0));
+        }
+    }
+
+    #[test]
+    fn eased_curves_are_monotonic_and_springs_overshoot() {
+        let samples = |e: Easing| (0..=200).map(move |i| e.apply(i as f64 / 200.0));
+        for e in [
+            Easing::Smooth,
+            Easing::Linear,
+            Easing::EaseIn,
+            Easing::EaseOut,
+            Easing::EaseInOut,
+        ] {
+            let v: Vec<f32> = samples(e).collect();
+            assert!(v.windows(2).all(|w| w[1] >= w[0] - 1e-6), "{e:?} not monotonic");
+        }
+        // Ease in starts slow, ease out starts fast.
+        assert!(Easing::EaseIn.apply(0.25) < Easing::Linear.apply(0.25));
+        assert!(Easing::EaseOut.apply(0.25) > Easing::Linear.apply(0.25));
+        let peak = |e: Easing| samples(e).fold(0.0f32, f32::max);
+        assert!(peak(Easing::Spring) > 1.05, "spring {}", peak(Easing::Spring));
+        assert!(peak(Easing::Bouncy) > peak(Easing::Spring));
+    }
+
+    #[test]
+    fn old_blocks_load_with_smooth_easing() {
+        let b: ZoomBlock =
+            serde_json::from_str(r#"{"start":1.0,"end":2.0,"scale":1.5,"focus":null}"#).unwrap();
+        assert_eq!(b.easing, Easing::Smooth);
+        assert_eq!(b.rotation, Rotation3d::ZERO);
+    }
+
+    #[test]
     fn screenshot_motion_gets_a_playable_duration() {
         let mut p = demo();
         p.source.kind = SourceKind::Screenshot;
@@ -895,7 +1059,7 @@ mod tests {
             end: 4.0,
             scale: 1.8,
             focus: None,
-            disabled: false,
+            ..ZoomBlock::default()
         });
         p.set_still_length(3.0);
         assert!((p.source.duration - 3.0).abs() < 1e-9);

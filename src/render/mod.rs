@@ -31,6 +31,16 @@ pub struct CursorDraw {
     pub angle: f32,
     pub pressed: bool,
     pub ripples: Vec<Ripple>,
+    /// Poses across the shutter, oldest first, for motion blur. Empty draws a sharp cursor.
+    pub blur: Vec<CursorPose>,
+}
+
+/// Where the cursor is, and how it leans, at one instant inside the shutter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorPose {
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
 }
 
 /// Per-frame dynamic state computed by the timeline.
@@ -43,6 +53,8 @@ pub struct Scene {
     pub offset: (f32, f32),
     /// 0..1: how far into a zoom we are, drives camera shrink.
     pub zoom_amount: f32,
+    /// 3D tilt for this frame; None uses the project's base rotation.
+    pub rotation: Option<Rotation3d>,
     pub cursor: Option<CursorDraw>,
     pub camera_visible: bool,
     pub camera_layout: CameraLayout,
@@ -56,6 +68,7 @@ impl Scene {
             focus: None,
             offset: (0.0, 0.0),
             zoom_amount: 0.0,
+            rotation: None,
             cursor: None,
             camera_visible: true,
             camera_layout: CameraLayout::Default,
@@ -278,7 +291,7 @@ impl Renderer {
             if let Some(ss) = app.scene_shadow.filter(|s| !s.overlay) {
                 self.draw_scene_shadow(&mut canvas, ss);
             }
-            let rot = p.zoom.rotation;
+            let rot = scene.rotation.unwrap_or(p.zoom.rotation);
             let (rx, ry, rz) = if place.perspective {
                 (rot.x - 8.0, rot.y + 14.0, rot.z)
             } else {
@@ -319,9 +332,6 @@ impl Renderer {
             self.draw_camera(&mut canvas, p, scene, inp, &place);
         }
 
-        if let Some(wm) = &app.watermark {
-            self.draw_watermark(&mut canvas, wm);
-        }
         self.draw_annotations(&mut canvas, p, scene);
         Some(canvas)
     }
@@ -390,8 +400,8 @@ impl Renderer {
                 ty = clamp_pan(ty, dev0.y, dev0.h, area.y, area.h, z, area.cy());
                 cx += (tx) * 0.0; // translation applied below
                 cy += (ty) * 0.0;
-                let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z;
-                let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z;
+                let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z + scene.offset.0 * s;
+                let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z + scene.offset.1 * s;
                 (
                     R::new(
                         nx - dev0.w * z / 2.0,
@@ -742,16 +752,67 @@ impl Renderer {
             img.hot.0 * img.pm.width() as f32,
             img.hot.1 * img.pm.height() as f32,
         );
-        let angle = cur.rotate + c.angle * cur.motion.tilt / 100.0;
-        let t = Transform::from_translate(px, py)
-            .pre_concat(Transform::from_rotate(angle))
-            .pre_concat(Transform::from_scale(scale, scale))
-            .pre_concat(Transform::from_translate(-hx, -hy));
+        let to_px = |x: f32, y: f32| {
+            (
+                screen_rect.x + (x - crop.x) / crop.w * screen_rect.w,
+                screen_rect.y + (y - crop.y) / crop.h * screen_rect.h,
+            )
+        };
+        let sprite = |x: f32, y: f32, lean: f32| {
+            let angle = cur.rotate + lean * cur.motion.tilt / 100.0;
+            Transform::from_translate(x, y)
+                .pre_concat(Transform::from_rotate(angle))
+                .pre_concat(Transform::from_scale(scale, scale))
+                .pre_concat(Transform::from_translate(-hx, -hy))
+        };
         let paint = PixmapPaint {
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
-        layer.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, Some(mask));
+        let poses = blur_samples(&c.blur, to_px, target);
+        if poses.len() < 2 {
+            let t = sprite(px, py, c.angle);
+            layer.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, Some(mask));
+            return;
+        }
+        // Motion blur: average the sprite over every pose in the shutter. Each pose renders into
+        // a small scratch layer and is summed in f32, so 32 faint copies don't band the way
+        // 8-bit additive blending would.
+        let reach = target * 1.6 + 2.0;
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y, _) in &poses {
+            x0 = x0.min(x - reach);
+            y0 = y0.min(y - reach);
+            x1 = x1.max(x + reach);
+            y1 = y1.max(y + reach);
+        }
+        let (bx, by) = (x0.floor() as i32, y0.floor() as i32);
+        let (bw, bh) = ((x1 - bx as f32).ceil() as u32, (y1 - by as f32).ceil() as u32);
+        let (Some(mut scratch), Some(mut out)) = (Pixmap::new(bw, bh), Pixmap::new(bw, bh)) else {
+            return;
+        };
+        let mut acc = vec![0f32; (bw * bh * 4) as usize];
+        let shift = Transform::from_translate(-(bx as f32), -(by as f32));
+        for &(x, y, lean) in &poses {
+            scratch.fill(tiny_skia::Color::TRANSPARENT);
+            let t = shift.pre_concat(sprite(x, y, lean));
+            scratch.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, None);
+            for (a, &v) in acc.iter_mut().zip(scratch.data()) {
+                *a += v as f32;
+            }
+        }
+        let inv = 1.0 / poses.len() as f32;
+        for (o, a) in out.data_mut().iter_mut().zip(&acc) {
+            *o = (a * inv).round().clamp(0.0, 255.0) as u8;
+        }
+        layer.draw_pixmap(
+            bx,
+            by,
+            out.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            Some(mask),
+        );
     }
 
     fn draw_scene_shadow(&self, canvas: &mut Pixmap, ss: SceneShadow) {
@@ -776,41 +837,6 @@ impl Renderer {
                 None,
             );
         }
-    }
-
-    fn draw_watermark(&self, canvas: &mut Pixmap, wm: &Watermark) {
-        let Some(img) = self.assets.load_abs(&wm.path) else {
-            return;
-        };
-        let (w, h) = (canvas.width() as f32, canvas.height() as f32);
-        let tw = wm.size / 100.0 * w * 0.25;
-        let th = tw * img.height() as f32 / img.width() as f32;
-        let inset = wm.inset / 100.0 * w.min(h) * 0.2;
-        let r = anchor_rect(
-            R::new(inset, inset, w - 2.0 * inset, h - 2.0 * inset),
-            tw,
-            th,
-            wm.anchor,
-        );
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        };
-        canvas.draw_pixmap(
-            0,
-            0,
-            Pixmap::as_ref(&img),
-            &paint,
-            Transform::from_row(
-                r.w / img.width() as f32,
-                0.0,
-                0.0,
-                r.h / img.height() as f32,
-                r.x,
-                r.y,
-            ),
-            None,
-        );
     }
 
     fn draw_camera(
@@ -1279,6 +1305,58 @@ fn shape_size(shape: CameraShape, side: f32) -> (f32, f32) {
 }
 
 /// Place a w x h box inside `bounds` on a 3x3 grid cell.
+/// The shutter poses to draw, in canvas pixels as (x, y, lean). Enough samples that neighbours
+/// sit at most about a pixel apart (so the streak never shows steps), and none when the cursor
+/// barely moved, so a resting cursor stays crisp.
+fn blur_samples(
+    poses: &[CursorPose],
+    to_px: impl Fn(f32, f32) -> (f32, f32),
+    sprite_px: f32,
+) -> Vec<(f32, f32, f32)> {
+    let pts: Vec<(f32, f32, f32)> = poses
+        .iter()
+        .map(|p| {
+            let (x, y) = to_px(p.x, p.y);
+            (x, y, p.angle)
+        })
+        .collect();
+    // Travel of the cursor tip per segment: translation plus the arc swept by its lean.
+    let seg: Vec<f32> = pts
+        .windows(2)
+        .map(|w| {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            (dx * dx + dy * dy).sqrt() + (w[1].2 - w[0].2).abs().to_radians() * sprite_px
+        })
+        .collect();
+    let travel: f32 = seg.iter().sum();
+    if pts.len() < 2 || travel < 0.75 {
+        return vec![];
+    }
+    // Resample evenly by distance along the path, interpolating between the timeline's poses,
+    // so a fast flick gets as many samples as it needs and slow parts don't waste them.
+    let n = ((travel.ceil() as usize) + 1).clamp(2, MAX_BLUR_SAMPLES);
+    let (mut j, mut walked) = (0usize, 0f32);
+    (0..n)
+        .map(|i| {
+            let s = travel * i as f32 / (n - 1) as f32;
+            while j + 1 < seg.len() && walked + seg[j] < s {
+                walked += seg[j];
+                j += 1;
+            }
+            let f = if seg[j] > 0.0 {
+                ((s - walked) / seg[j]).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (a, b) = (pts[j], pts[j + 1]);
+            (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f)
+        })
+        .collect()
+}
+
+/// Most cursor copies averaged per frame: about one per pixel of travel up to here.
+const MAX_BLUR_SAMPLES: usize = 96;
+
 pub fn anchor_rect(bounds: R, w: f32, h: f32, anchor: (u8, u8)) -> R {
     let x = bounds.x + (bounds.w - w) * anchor.0 as f32 / 2.0;
     let y = bounds.y + (bounds.h - h) * anchor.1 as f32 / 2.0;
@@ -1402,6 +1480,40 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(from: f32, to: f32) -> Vec<CursorPose> {
+        (0..32)
+            .map(|i| CursorPose {
+                x: from + (to - from) * i as f32 / 31.0,
+                y: 0.5,
+                angle: 0.0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blur_samples_keep_a_resting_cursor_sharp() {
+        let px = |x: f32, y: f32| (x * 1000.0, y * 1000.0);
+        assert!(blur_samples(&line(0.5, 0.5), px, 50.0).is_empty());
+        // Under a pixel of travel isn't worth blurring.
+        assert!(blur_samples(&line(0.5, 0.5005), px, 50.0).is_empty());
+    }
+
+    #[test]
+    fn blur_samples_cover_the_whole_streak_without_gaps() {
+        let px = |x: f32, y: f32| (x * 1000.0, y * 1000.0);
+        // 10px of travel: about a sample per pixel, ends included.
+        let s = blur_samples(&line(0.5, 0.51), px, 50.0);
+        assert!((10..=12).contains(&s.len()), "{} samples", s.len());
+        assert_eq!(s[0].0, 500.0);
+        assert!((s[s.len() - 1].0 - 510.0).abs() < 1e-3);
+        // 300px: capped, still evenly spread end to end.
+        let s = blur_samples(&line(0.2, 0.5), px, 50.0);
+        assert_eq!(s.len(), MAX_BLUR_SAMPLES);
+        assert!((s[s.len() - 1].0 - 500.0).abs() < 1e-3);
+        let step = (s[1].0 - s[0].0, s[50].0 - s[49].0);
+        assert!((step.0 - step.1).abs() < 1e-3, "{step:?}");
+    }
 
     fn demo_project() -> Project {
         Project::new(

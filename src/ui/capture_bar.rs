@@ -59,12 +59,20 @@ pub struct CaptureBar {
     web_chat: bool,
     web_cookies: bool,
     focus: FocusHandle,
+    _web_enter: Subscription,
 }
 
 impl CaptureBar {
     pub fn new(mode: CaptureMode, window: &mut Window, cx: &mut Context<Self>) -> CaptureBar {
         let web_input = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx).placeholder("Enter URL...")
+        });
+        // Return in the address field captures the page, like the Capture button.
+        let web_enter = cx.subscribe_in(&web_input, window, |this, state, ev, window, cx| {
+            if matches!(ev, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+                let url = state.read(cx).value().to_string();
+                this.begin_web(url, window, cx);
+            }
         });
         let timer = cx
             .try_global::<AppSettings>()
@@ -87,6 +95,7 @@ impl CaptureBar {
             web_chat: false,
             web_cookies: false,
             focus: cx.focus_handle(),
+            _web_enter: web_enter,
         };
         bar.refresh_devices(cx);
         bar
@@ -671,6 +680,9 @@ impl Render for CaptureBar {
                         .w(px(260.))
                         .h(px(36.))
                         .px(px(4.))
+                        // This window has no kit Root to set a default text colour; without
+                        // this the typed URL inherits black.
+                        .text_color(c(TEXT))
                         .flex()
                         .items_center()
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
@@ -1046,6 +1058,8 @@ fn run_screenshot(target: Target, cx: &mut App) {
 }
 
 fn run_web(url: String, opt: media::WebOptions, cx: &mut App) {
+    // The page is given time to finish loading, so say something is happening.
+    super::toast::success("Capturing page… waiting for it to fully load", cx);
     cx.spawn(async move |cx| {
         let dir = match store::new_capture_dir(SourceKind::Screenshot) {
             Ok(d) => d,

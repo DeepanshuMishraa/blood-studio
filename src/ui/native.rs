@@ -34,11 +34,46 @@ pub fn frameless(window: &Window) {
         if win.is_null() {
             return;
         }
+        // Changing the style mask makes AppKit drop key status and first responder, so typed
+        // keys stop reaching GPUI's view (text inputs go dead). Restore both afterwards.
+        let was_key: bool = msg_send![win, isKeyWindow];
         let _: () = msg_send![win, setStyleMask: BORDERLESS_PANEL];
+        let _: bool = msg_send![win, makeFirstResponder: view];
+        if was_key {
+            let _: () = msg_send![win, makeKeyWindow];
+        }
         let _: () = msg_send![win, setHasShadow: false];
         // NSWindowSharingNone: overlays (HUD, camera bubble, countdown, toasts) stay out of
         // screen captures. Recordings also exclude Rec's app as a whole; this is the backstop.
         let _: () = msg_send![win, setSharingType: 0usize];
+    }
+}
+
+/// Whether the pointer is over the window right now, asked of AppKit directly. Non-key panels
+/// don't always get the mouse-exit event GPUI's hover tracking relies on.
+pub fn pointer_inside(window: &Window) -> bool {
+    use objc2_foundation::{NSPoint, NSRect};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: as in `frameless`; plain geometry queries on the main thread.
+    unsafe {
+        let win: *mut AnyObject = msg_send![view, window];
+        if win.is_null() {
+            return false;
+        }
+        let p: NSPoint = msg_send![win, mouseLocationOutsideOfEventStream];
+        let local: NSPoint =
+            msg_send![view, convertPoint: p, fromView: std::ptr::null::<AnyObject>()];
+        let b: NSRect = msg_send![view, bounds];
+        local.x >= b.origin.x
+            && local.y >= b.origin.y
+            && local.x < b.origin.x + b.size.width
+            && local.y < b.origin.y + b.size.height
     }
 }
 

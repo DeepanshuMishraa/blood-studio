@@ -115,14 +115,21 @@ pub fn show(dir: PathBuf, cx: &mut App) {
         })
         .detach();
     }
-    // Close after LINGER of inactivity.
-    let weak = card.downgrade();
+    // Track hover from the real pointer position, and close after LINGER of inactivity.
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
-            let done = weak.update(cx, |card, cx| {
+            let done = handle.update(cx, |card, window, cx| {
+                let inside = super::native::pointer_inside(window);
+                if inside != card.hovered {
+                    card.hovered = inside;
+                    if !inside {
+                        card.confirm_delete = false;
+                    }
+                    cx.notify();
+                }
                 if card.hovered || card.pinned {
                     card.last_active = Instant::now();
                 }

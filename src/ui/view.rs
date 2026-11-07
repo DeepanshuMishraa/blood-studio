@@ -14,7 +14,7 @@ impl Editor {
 
     pub fn slider(&self, param: Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (lo, hi) = param.range();
-        let v = param.get(&self.project);
+        let v = self.param_value(param);
         let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
         let key = bkey("slider", param as u32);
         let active = matches!(self.drag, Some(Drag::Slider(p)) if p == param);
@@ -483,6 +483,76 @@ impl Editor {
         });
         self.panel = Panel::Zoom;
         self.tl_fit_pending = true;
+        if mode == Mode::Motion {
+            self.start_glaze();
+        }
+    }
+
+    /// Replay the light sweep over the canvas (a new generation restarts the animation).
+    pub fn start_glaze(&mut self) {
+        self.glaze = Some(self.glaze.map_or(0, |g| g.wrapping_add(1)));
+    }
+
+    /// A bright diagonal band that sweeps once across the canvas, like light glancing off glass.
+    /// Built from horizontal strips, each shifted a little, since GPUI can't rotate elements.
+    fn glaze_overlay(&self) -> Option<AnyElement> {
+        const ROWS: usize = 28;
+        const SHEAR: f32 = 0.55; // band x-shift from top to bottom, as a fraction of height
+        let generation = self.glaze?;
+        let canvas = self.canvas_rect()?;
+        let area = self.bounds_of(bkey("preview", 0))?;
+        let (w, h) = (f32::from(canvas.size.width), f32::from(canvas.size.height));
+        if w < 1.0 || h < 1.0 {
+            return None;
+        }
+        let band = (w * 0.22).max(60.0);
+        let shear = h * SHEAR;
+        let row_h = h / ROWS as f32;
+        let travel = w + band + shear;
+        let rows = (0..ROWS).map(|i| {
+            let shift = shear * (1.0 - i as f32 / (ROWS - 1) as f32);
+            let half = |from: u32, to: u32| {
+                div().w(px(band / 2.0)).h_full().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(ca(from), 0.0),
+                    linear_color_stop(ca(to), 1.0),
+                ))
+            };
+            div()
+                .absolute()
+                .top(px(i as f32 * row_h))
+                .left(px(shift))
+                .h(px(row_h + 1.0))
+                .flex()
+                .child(half(0xffffff00, 0xffffff8c))
+                .child(half(0xffffff8c, 0xffffff00))
+        });
+        let sweep = div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .w(px(band + shear))
+            .children(rows)
+            .with_animation(
+                ("glaze", generation as usize),
+                Animation::new(std::time::Duration::from_millis(750)).with_easing(ease_in_out),
+                move |d, t| {
+                    // Fade in and out at the ends so the band never pops at the edges.
+                    let fade = (t * 5.0).min((1.0 - t) * 5.0).clamp(0.0, 1.0);
+                    d.left(px(-band - shear + travel * t)).opacity(fade)
+                },
+            );
+        Some(
+            div()
+                .absolute()
+                .left(canvas.origin.x - area.origin.x)
+                .top(canvas.origin.y - area.origin.y)
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .child(sweep)
+                .into_any_element(),
+        )
     }
 
     // ------------------------------------------------------------ preview
@@ -520,6 +590,7 @@ impl Editor {
                             .justify_center()
                             .child(div().w_full().h_full().child(img_el)),
                     )
+                    .children(self.glaze_overlay())
                     .when_some(err, |d, e| {
                         d.child(
                             div()

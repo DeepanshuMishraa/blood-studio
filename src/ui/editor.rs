@@ -59,7 +59,6 @@ pub enum PosTarget {
     ZoomFocus,
     ShadowOffset,
     CameraAnchor,
-    WatermarkAnchor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +137,8 @@ pub enum Popup {
     Speed(usize),
     /// Right-click menu of a zoom block.
     Zoom(usize),
+    /// Easing presets for a zoom block, opened beside its right-click menu.
+    Easing(usize),
 }
 
 /// An ffmpeg process playing the preview's audio; stopped when dropped.
@@ -220,6 +221,8 @@ pub struct Editor {
     pub tl_tool: TlTool,
     pub confirm_delete: bool,
     pub confirm_flatten: bool,
+    /// Generation of the light sweep played over the canvas on entering Motion; None before any.
+    pub glaze: Option<u32>,
     pub crop_mode: bool,
     pub crop_rect: CropRect,
     pub crop_aspect: super::tools::CropAspect,
@@ -393,6 +396,7 @@ impl Editor {
             tl_tool: TlTool::Select,
             confirm_delete: false,
             confirm_flatten: false,
+            glaze: None,
             crop_mode: false,
             crop_aspect: super::tools::CropAspect::default(),
             crop_aspect_open: false,
@@ -476,8 +480,46 @@ impl Editor {
         cx.notify();
     }
 
+    /// The motion effect (zoom block) the inspector edits: the selected one, in Motion mode.
+    pub fn effect_sel(&self) -> Option<usize> {
+        match self.sel {
+            Some(Sel::Zoom(i))
+                if self.project.mode == Mode::Motion
+                    && self.project.zoom.mode != ZoomMode::None
+                    && i < self.project.zoom.blocks.len() =>
+            {
+                Some(i)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_easing(&mut self, i: usize, e: Easing, cx: &mut Context<Self>) {
+        self.edit(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.easing = e;
+            }
+        });
+    }
+
+    /// A control's current value: the selected effect's own value when it has one, else the base.
+    pub fn param_value(&self, p: Param) -> f32 {
+        self.effect_sel()
+            .and_then(|i| self.project.zoom.blocks.get(i))
+            .and_then(|b| p.get_block(b))
+            .unwrap_or_else(|| p.get(&self.project))
+    }
+
     pub fn set_param(&mut self, p: Param, v: f32, cx: &mut Context<Self>) {
-        self.edit_continuing(cx, |pr| p.set(pr, v));
+        let effect = self.effect_sel();
+        self.edit_continuing(cx, |pr| {
+            let on_block = effect
+                .and_then(|i| pr.zoom.blocks.get_mut(i))
+                .is_some_and(|b| p.set_block(b, v));
+            if !on_block {
+                p.set(pr, v);
+            }
+        });
     }
 
     /// Play the click sound for any click passed between output times `from` and `to`.
@@ -825,7 +867,7 @@ impl Editor {
                     let mut v = lo + (hi - lo) * f;
                     let step = param.step();
                     v = (v / step).round() * step;
-                    let old = param.get(&self.project);
+                    let old = self.param_value(param);
                     slider_haptic(old, v, lo, hi);
                     self.set_param(param, v, cx);
                     if param.affects_cursor_track() {
@@ -884,12 +926,13 @@ impl Editor {
                     self.project.source.width as f32,
                     self.project.source.height as f32,
                 );
-                self.edit_continuing(cx, |p| {
-                    p.zoom.position = (
-                        (fx - 0.5) * cw.min(1920.0) * 1.2,
-                        (fy - 0.5) * ch.min(1080.0) * 1.2,
-                    )
-                });
+                let v = (
+                    (fx - 0.5) * cw.min(1920.0) * 1.2,
+                    (fy - 0.5) * ch.min(1080.0) * 1.2,
+                );
+                // With an effect selected, the grid pans that effect only.
+                self.set_param(Param::PosX, v.0, cx);
+                self.set_param(Param::PosY, v.1, cx);
             }
             PosTarget::ShadowOffset => self.edit_continuing(cx, |p| {
                 p.appearance.shadow.offset = ((fx - 0.5) * 2.0, (fy - 0.5) * 2.0)
@@ -900,17 +943,6 @@ impl Editor {
                     (fy * 3.0).floor().min(2.0) as u8,
                 );
                 self.edit_continuing(cx, |p| p.camera.anchor = a);
-            }
-            PosTarget::WatermarkAnchor => {
-                let a = (
-                    (fx * 3.0).floor().min(2.0) as u8,
-                    (fy * 3.0).floor().min(2.0) as u8,
-                );
-                self.edit_continuing(cx, |p| {
-                    if let Some(w) = p.appearance.watermark.as_mut() {
-                        w.anchor = a;
-                    }
-                });
             }
         }
     }

@@ -1151,7 +1151,7 @@ impl Editor {
                     end,
                     scale: 1.8,
                     focus: None,
-                    disabled: false,
+                    ..ZoomBlock::default()
                 });
                 p.zoom.blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
             }

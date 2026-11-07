@@ -2,7 +2,7 @@
 
 use crate::cursor::CursorTrack;
 use crate::project::*;
-use crate::render::{CursorDraw, Ripple, Scene};
+use crate::render::{CursorDraw, CursorPose, Ripple, Scene};
 
 /// Everything time-varying that is derived from the recording rather than stored in the project.
 #[derive(Default)]
@@ -12,32 +12,76 @@ pub struct Tracks {
     pub silence: Vec<(f64, f64)>,
 }
 
-/// Smootherstep: zero velocity *and* acceleration at both ends, so zooms glide in and settle.
-fn ease(x: f64) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)) as f32
-}
-
 /// Seconds a zoom takes to ease in (and out).
 const ZOOM_EASE: f64 = 0.8;
 
-/// (zoom factor, focus, amount 0..1) from blocks at source time `t`. Overlapping ramps of
-/// neighbouring blocks blend their scale and focus instead of snapping between them.
-fn block_zoom(p: &Project, tracks: &Tracks, t: f64) -> (f32, Option<(f32, f32)>, f32) {
+/// What the zoom blocks contribute at one instant. Everything is zero/identity outside blocks.
+struct BlockEffect {
+    /// Zoom factor multiplied onto the base scale.
+    zoom: f32,
+    focus: Option<(f32, f32)>,
+    /// 0..1: how far into the block's ease we are.
+    amount: f32,
+    /// Pan added to the base position, in reference pixels.
+    offset: (f32, f32),
+    /// Tilt added to the base rotation, in degrees.
+    rotation: Rotation3d,
+}
+
+impl BlockEffect {
+    const NONE: BlockEffect = BlockEffect {
+        zoom: 1.0,
+        focus: None,
+        amount: 0.0,
+        offset: (0.0, 0.0),
+        rotation: Rotation3d::ZERO,
+    };
+}
+
+/// Weight of a block at `t` on its easing curve: 0 outside it, 1 on its plateau (springs pass
+/// above 1 while settling). The ramp shrinks for short blocks so every block reaches its full
+/// values for at least the middle third. The exit mirrors the entry.
+fn block_weight(b: &ZoomBlock, t: f64) -> f32 {
+    if t <= b.start || t >= b.end {
+        return 0.0;
+    }
+    let ramp = ZOOM_EASE.min((b.end - b.start) / 3.0).max(1e-6);
+    let (rise, fall) = ((t - b.start) / ramp, (b.end - t) / ramp);
+    // On the plateau both are past 1, so a spring's overshoot never shows mid-block.
+    if rise >= 1.0 && fall >= 1.0 {
+        return 1.0;
+    }
+    if rise < fall {
+        b.easing.apply(rise)
+    } else {
+        b.easing.apply(fall)
+    }
+}
+
+/// Zoom block contribution at source time `t`. Overlapping ramps of neighbouring blocks blend
+/// their values instead of snapping between them.
+fn block_effect(p: &Project, tracks: &Tracks, t: f64) -> BlockEffect {
     if p.zoom.mode == ZoomMode::None {
-        return (1.0, None, 0.0);
+        return BlockEffect::NONE;
     }
     let follow = || tracks.cursor.as_ref().and_then(|c| c.follow_at(t));
     let (mut wsum, mut amount, mut scale, mut fx, mut fy, mut has_focus) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, false);
+    let (mut ox, mut oy) = (0.0f32, 0.0f32);
+    let mut rot = Rotation3d::ZERO;
     for b in p.zoom.blocks.iter().filter(|b| !b.disabled) {
-        let a = ease((t - b.start) / ZOOM_EASE).min(ease((b.end - t) / ZOOM_EASE));
+        let a = block_weight(b, t);
         if a <= 0.0 {
             continue;
         }
         wsum += a;
         amount = amount.max(a);
         scale += b.scale * a;
+        ox += b.position.0 * a;
+        oy += b.position.1 * a;
+        rot.x += b.rotation.x * a;
+        rot.y += b.rotation.y * a;
+        rot.z += b.rotation.z * a;
         if let Some((x, y)) = b.focus.or_else(follow) {
             fx += x * a;
             fy += y * a;
@@ -45,11 +89,39 @@ fn block_zoom(p: &Project, tracks: &Tracks, t: f64) -> (f32, Option<(f32, f32)>,
         }
     }
     if wsum <= 0.0 {
-        return (1.0, None, 0.0);
+        return BlockEffect::NONE;
     }
-    let scale = scale / wsum;
-    let focus = has_focus.then(|| (fx / wsum, fy / wsum));
-    (1.0 + (scale - 1.0) * amount, focus, amount)
+    // Weighted average across overlapping blocks, then faded in by the ease amount.
+    let k = amount / wsum;
+    BlockEffect {
+        zoom: 1.0 + (scale / wsum - 1.0) * amount,
+        focus: has_focus.then(|| (fx / wsum, fy / wsum)),
+        amount,
+        offset: (ox * k, oy * k),
+        rotation: Rotation3d {
+            x: rot.x * k,
+            y: rot.y * k,
+            z: rot.z * k,
+        },
+    }
+}
+
+/// Poses sampled evenly across a shutter centred on `t`, oldest first. The renderer picks how
+/// many to draw from the distance they cover, so this is dense enough for fast flicks. Empty
+/// when the shutter is closed or the cursor didn't move.
+const BLUR_POSES: usize = 32;
+
+fn blur_poses(shutter: f64, t: f64, pose: impl Fn(f64) -> Option<CursorPose>) -> Vec<CursorPose> {
+    if shutter <= 0.0 {
+        return vec![];
+    }
+    let poses: Vec<CursorPose> = (0..BLUR_POSES)
+        .filter_map(|i| pose(t - shutter / 2.0 + shutter * i as f64 / (BLUR_POSES - 1) as f64))
+        .collect();
+    let still = poses
+        .windows(2)
+        .all(|w| w[0].x == w[1].x && w[0].y == w[1].y && w[0].angle == w[1].angle);
+    if still { vec![] } else { poses }
 }
 
 pub fn layout_at(p: &Project, out_t: f64) -> CameraLayout {
@@ -83,31 +155,57 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
         .map(|s| s.hide_cursor)
         .unwrap_or(false);
 
-    let (bz, focus, amount) = block_zoom(p, tracks, src_t);
-    let zoom = p.zoom.scale * bz;
-    let (offset, focus) = if focus.is_some() {
-        ((0.0, 0.0), focus)
+    let fx = block_effect(p, tracks, src_t);
+    let zoom = p.zoom.scale * fx.zoom;
+    let focus = fx.focus;
+    let amount = fx.amount;
+    // A focus point replaces the base pan; the block's own pan still applies on top.
+    let base = if focus.is_some() {
+        (0.0, 0.0)
     } else {
-        (p.zoom.position, None)
+        p.zoom.position
     };
+    let offset = (base.0 + fx.offset.0, base.1 + fx.offset.1);
+    let rotation = (!fx.rotation.is_zero()).then(|| {
+        let r = p.zoom.rotation;
+        Rotation3d {
+            x: r.x + fx.rotation.x,
+            y: r.y + fx.rotation.y,
+            z: r.z + fx.rotation.z,
+        }
+    });
 
+    // Shutter in source time: a sped-up segment moves the cursor further per output second.
+    let speed = p
+        .segments
+        .get(seg_idx)
+        .map(|s| s.speed as f64)
+        .unwrap_or(1.0);
+    let shutter = p.cursor.shutter_secs() * speed;
     let cursor = tracks
         .cursor
         .as_ref()
         .filter(|_| !hide_cursor)
         .and_then(|c| {
-            let (x, y, vx, _) = c.at(src_t)?;
-            let angle = (vx * 6.0).clamp(-25.0, 25.0);
+            let pose = |t: f64| {
+                c.at(t).map(|(x, y, vx, _)| CursorPose {
+                    x,
+                    y,
+                    angle: (vx * 6.0).clamp(-25.0, 25.0),
+                })
+            };
+            let now = pose(src_t)?;
             Some(CursorDraw {
-                x,
-                y,
-                angle,
+                x: now.x,
+                y: now.y,
+                angle: now.angle,
                 pressed: c.pressed(src_t),
                 ripples: c
                     .ripples(src_t)
                     .into_iter()
                     .map(|(x, y, age)| Ripple { x, y, age })
                     .collect(),
+                blur: blur_poses(shutter, src_t, pose),
             })
         });
 
@@ -118,6 +216,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
             focus,
             offset,
             zoom_amount: amount,
+            rotation,
             cursor,
             camera_visible: camera_visible(p, tracks, src_t),
             camera_layout: layout_at(p, out_t),
@@ -152,7 +251,7 @@ mod tests {
             end: 6.0,
             scale: 2.0,
             focus: Some((0.3, 0.3)),
-            disabled: false,
+            ..ZoomBlock::default()
         }];
         p
     }
@@ -167,6 +266,67 @@ mod tests {
         assert_eq!(mid.focus, Some((0.3, 0.3)));
         let ramp = scene_at(&p, &t, 2.2).0.zoom;
         assert!(ramp > 1.0 && ramp < 2.0, "ramp {ramp}");
+    }
+
+    #[test]
+    fn block_position_and_rotation_apply_only_inside_the_block() {
+        let mut p = rec();
+        p.zoom.blocks[0].focus = None;
+        p.zoom.blocks[0].position = (300.0, -120.0);
+        p.zoom.blocks[0].rotation = Rotation3d {
+            x: 20.0,
+            y: 25.0,
+            z: 0.0,
+        };
+        let t = Tracks::default();
+        for outside in [0.5, 1.9, 6.1, 9.0] {
+            let s = scene_at(&p, &t, outside).0;
+            assert_eq!(s.zoom, 1.0, "zoom leaked at {outside}");
+            assert_eq!(s.offset, (0.0, 0.0), "position leaked at {outside}");
+            assert_eq!(s.rotation, None, "rotation leaked at {outside}");
+        }
+        let mid = scene_at(&p, &t, 4.0).0;
+        assert!((mid.zoom - 2.0).abs() < 1e-4);
+        assert_eq!(mid.offset, (300.0, -120.0));
+        assert_eq!(
+            mid.rotation,
+            Some(Rotation3d {
+                x: 20.0,
+                y: 25.0,
+                z: 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn short_block_reaches_its_full_values() {
+        let mut p = rec();
+        p.zoom.blocks[0].start = 1.0;
+        p.zoom.blocks[0].end = 2.0;
+        let mid = scene_at(&p, &Tracks::default(), 1.5).0;
+        assert!((mid.zoom - 2.0).abs() < 1e-4, "zoom {}", mid.zoom);
+    }
+
+    #[test]
+    fn spring_easing_overshoots_then_settles_on_the_value() {
+        let mut p = rec();
+        p.zoom.blocks[0].easing = Easing::Bouncy;
+        let t = Tracks::default();
+        // Ramp-in is 0.8s from 2.0; sample it finely.
+        let peak = (0..80)
+            .map(|i| scene_at(&p, &t, 2.0 + i as f64 * 0.01).0.zoom)
+            .fold(0.0f32, f32::max);
+        assert!(peak > 2.05, "peak {peak}");
+        assert!((scene_at(&p, &t, 4.0).0.zoom - 2.0).abs() < 1e-4);
+        assert_eq!(scene_at(&p, &t, 6.5).0.zoom, 1.0);
+    }
+
+    #[test]
+    fn linear_easing_is_halfway_halfway_through_the_ramp() {
+        let mut p = rec();
+        p.zoom.blocks[0].easing = Easing::Linear;
+        let z = scene_at(&p, &Tracks::default(), 2.4).0.zoom;
+        assert!((z - 1.5).abs() < 1e-3, "zoom {z}");
     }
 
     #[test]
@@ -210,6 +370,46 @@ mod tests {
         assert_eq!(
             scene_at(&p, &Tracks::default(), 5.0).0.camera_layout,
             CameraLayout::Default
+        );
+    }
+
+    fn moving_cursor(p: &Project) -> Tracks {
+        // Sweeps left to right over two seconds.
+        let ev = (0..=40)
+            .map(|i| (i as f64 * 0.05, i as f32 * 2.5, 50.0, "move".to_string()))
+            .collect();
+        let mut c = CursorTrack::from_events(ev, &p.source);
+        c.rebuild(CursorMotion::DEFAULT);
+        Tracks {
+            cursor: Some(c),
+            silence: vec![],
+        }
+    }
+
+    #[test]
+    fn motion_blur_samples_the_path_around_the_frame() {
+        let p = rec();
+        let t = moving_cursor(&p);
+        let c = scene_at(&p, &t, 1.0).0.cursor.expect("cursor");
+        assert!(c.blur.len() >= 2, "{} poses", c.blur.len());
+        let (first, last) = (c.blur[0], c.blur[c.blur.len() - 1]);
+        // Oldest first, and the frame's own position sits inside the streak.
+        assert!(first.x < last.x);
+        assert!(first.x <= c.x && c.x <= last.x);
+    }
+
+    #[test]
+    fn motion_blur_off_draws_a_sharp_cursor() {
+        let mut p = rec();
+        p.cursor.motion_blur = false;
+        let t = moving_cursor(&p);
+        assert!(
+            scene_at(&p, &t, 1.0)
+                .0
+                .cursor
+                .expect("cursor")
+                .blur
+                .is_empty()
         );
     }
 
