@@ -22,6 +22,7 @@ pub enum ExportError {
     Compose(&'static str),
     Encoder(String),
     Io(std::io::Error),
+    Clipboard(String),
     Cancelled,
 }
 
@@ -41,6 +42,7 @@ impl std::fmt::Display for ExportError {
                 f,
                 "Could not write the export: {e}. Your project is unchanged."
             ),
+            ExportError::Clipboard(m) => write!(f, "{m}"),
             ExportError::Cancelled => write!(
                 f,
                 "Export stopped. Your project is unchanged and no partial file was kept."
@@ -74,12 +76,57 @@ pub enum ImageFormat {
     Jpeg,
 }
 
+/// MP4 bitrate level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    #[default]
+    High,
+    Medium,
+    Low,
+}
+
+impl Quality {
+    /// Bits per pixel per frame for the H.264 encoder.
+    pub fn bits_per_pixel(self) -> f64 {
+        match self {
+            Quality::High => 0.09,
+            Quality::Medium => 0.05,
+            Quality::Low => 0.025,
+        }
+    }
+}
+
+/// Output size choice: the project's aspect size, or a fixed short side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resolution {
+    #[default]
+    Auto,
+    P720,
+    P1080,
+    P2160,
+}
+
+impl Resolution {
+    /// Scale applied to the project's aspect size.
+    pub fn scale(self, p: &Project) -> f32 {
+        let a = p.appearance.aspect;
+        let short = a.w.min(a.h).max(1) as f32;
+        match self {
+            Resolution::Auto => 1.0,
+            Resolution::P720 => 720.0 / short,
+            Resolution::P1080 => 1080.0 / short,
+            Resolution::P2160 => 2160.0 / short,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct VideoSettings {
     pub format: VideoFormat,
     pub fps: u32,
     /// Multiplier on the aspect size (1.0 = 1920x1080 for Wide).
     pub scale: f32,
+    pub quality: Quality,
 }
 
 impl Default for VideoSettings {
@@ -88,6 +135,33 @@ impl Default for VideoSettings {
             format: VideoFormat::Mp4,
             fps: 60,
             scale: 1.0,
+            quality: Quality::High,
+        }
+    }
+}
+
+impl VideoSettings {
+    /// Frames per second actually encoded (GIF is capped).
+    pub fn effective_fps(&self) -> u32 {
+        if self.format == VideoFormat::Gif {
+            self.fps.min(20)
+        } else {
+            self.fps
+        }
+    }
+
+    pub fn mp4_bitrate(&self, (w, h): (u32, u32)) -> u64 {
+        (w as f64 * h as f64 * self.effective_fps() as f64 * self.quality.bits_per_pixel()) as u64
+    }
+
+    /// Rough output size in bytes for the footer estimate.
+    pub fn estimated_bytes(&self, size: (u32, u32), secs: f64) -> u64 {
+        match self.format {
+            VideoFormat::Mp4 => (self.mp4_bitrate(size) as f64 / 8.0 * secs) as u64,
+            // Palette GIFs land around a tenth of a byte per pixel per frame for screen content.
+            VideoFormat::Gif => {
+                (size.0 as f64 * size.1 as f64 * self.effective_fps() as f64 * secs * 0.1) as u64
+            }
         }
     }
 }
@@ -182,31 +256,12 @@ pub fn write_image(pm: &Pixmap, format: ImageFormat, out: &Path) -> Result<(), E
 
 /// Put a PNG on the macOS clipboard.
 pub fn copy_png_to_clipboard(png: &Path) -> Result<(), ExportError> {
-    let script = format!(
-        "set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)",
-        png.display()
-    );
-    let st = Command::new("osascript").args(["-e", &script]).status()?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(ExportError::Encoder(
-            "osascript could not set the clipboard".into(),
-        ))
-    }
+    crate::clipboard::copy_png(png).map_err(|e| ExportError::Clipboard(e.to_string()))
 }
 
 /// Put a file reference on the clipboard so it pastes as a file in Finder, Mail, Slack…
 pub fn copy_file_to_clipboard(path: &Path) -> Result<(), ExportError> {
-    let script = format!("set the clipboard to (POSIX file \"{}\")", path.display());
-    let st = Command::new("osascript").args(["-e", &script]).status()?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(ExportError::Encoder(
-            "osascript could not set the clipboard".into(),
-        ))
-    }
+    crate::clipboard::copy_file(path).map_err(|e| ExportError::Clipboard(e.to_string()))
 }
 
 // ------------------------------------------------------------------ audio
@@ -384,11 +439,7 @@ pub fn export_video(
     let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
     let prepared = prepare(dir, p)?;
     let (w, h) = output_size(p, s.scale);
-    let fps = if s.format == VideoFormat::Gif {
-        s.fps.min(20)
-    } else {
-        s.fps
-    };
+    let fps = s.effective_fps();
     let total = (p.out_duration() * fps as f64).ceil().max(1.0) as u64;
     let out_secs = p.out_duration();
 
@@ -482,7 +533,7 @@ pub fn export_video(
                     "192k",
                 ]);
             }
-            let bitrate = ((w as u64 * h as u64 * fps as u64) as f64 * 0.09) as u64;
+            let bitrate = s.mp4_bitrate((w, h));
             cmd.args([
                 "-c:v",
                 "h264_videotoolbox",
@@ -648,6 +699,47 @@ mod tests {
     }
 
     #[test]
+    fn resolution_sets_the_short_side() {
+        let mut p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 10,
+                height: 10,
+                fps: 30.0,
+                duration: 1.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        );
+        assert_eq!(output_size(&p, Resolution::Auto.scale(&p)), (1920, 1080));
+        assert_eq!(output_size(&p, Resolution::P720.scale(&p)), (1280, 720));
+        p.appearance.aspect = AspectRatio { w: 1080, h: 1920 };
+        assert_eq!(output_size(&p, Resolution::P2160.scale(&p)), (2160, 3840));
+    }
+
+    #[test]
+    fn lower_quality_means_smaller_estimates() {
+        let base = VideoSettings::default();
+        let low = VideoSettings {
+            quality: Quality::Low,
+            ..base
+        };
+        let size = (1920, 1080);
+        assert!(low.estimated_bytes(size, 10.0) < base.estimated_bytes(size, 10.0));
+        assert_eq!(base.estimated_bytes(size, 0.0), 0);
+        let gif = VideoSettings {
+            format: VideoFormat::Gif,
+            ..base
+        };
+        assert_eq!(gif.effective_fps(), 20);
+    }
+
+    #[test]
     fn atempo_splits_fast_speeds() {
         assert_eq!(atempo_chain(1.0), "atempo=1.0000");
         assert_eq!(atempo_chain(4.0), "atempo=2.0,atempo=2.0000");
@@ -734,6 +826,7 @@ mod e2e {
                 format: VideoFormat::Mp4,
                 fps: 30,
                 scale: 0.5,
+                ..Default::default()
             },
             &out,
             &AtomicBool::new(false),
