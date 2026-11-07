@@ -472,6 +472,29 @@ pub struct Settings {
     pub sounds: Sounds,
     /// Seconds; 0 = off. Remembered from the capture bar.
     pub countdown: u32,
+    /// Copy each new screenshot to the clipboard as soon as it's taken.
+    pub auto_copy_screenshot: bool,
+    /// Show the live camera bubble before and during a recording when a camera is selected.
+    pub camera_preview: bool,
+    /// Screen edge the recording controls sit on.
+    pub hud_edge: HudEdge,
+    pub theme: ThemePref,
+}
+
+/// App theme. System follows macOS as it changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HudEdge {
+    #[default]
+    Right,
+    Left,
 }
 
 impl Default for Settings {
@@ -487,6 +510,10 @@ impl Default for Settings {
                 .collect(),
             sounds: Sounds::default(),
             countdown: 0,
+            auto_copy_screenshot: true,
+            camera_preview: true,
+            hud_edge: HudEdge::Right,
+            theme: ThemePref::System,
         }
     }
 }

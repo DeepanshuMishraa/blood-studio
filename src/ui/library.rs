@@ -154,9 +154,10 @@ impl Library {
             .items_center()
             .rounded(px(12.))
             .cursor_pointer()
-            .bg(c(if on { 0x3f3f46 } else { 0x27272a }))
-            .hover(|s| s.bg(c(0x3f3f46)))
-            .active(|s| s.bg(c(0x52525b)))
+            .raised_on(if on { 0x3f3f46 } else { 0x27272a })
+            .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
+            .active(|s| s.opacity(0.85))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .when(!recent, |d| d.child(icon(icon_name, 16.0, tint)))
             .child(label_el)
             .when(recent, |d| d.child(icon(icon_name, 14.0, MUTED)))
@@ -193,9 +194,10 @@ impl Library {
                     .overflow_hidden()
                     .bg(c(0x27272a))
                     .border_1()
-                    .border_color(c(0x27272a))
+                    .border_color(ca(0xffffff12))
+                    .shadow(style::float())
                     .cursor_pointer()
-                    .hover(|s| s.border_color(c(0x52525b)))
+                    .hover(|s| s.border_color(ca(0xffffff33)))
                     .active(|s| s.opacity(0.9))
                     .when(has_thumb, |d| {
                         // img doesn't inherit the parent's rounded clip, so round it too.
@@ -260,7 +262,7 @@ impl Library {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(STACK)))
+                                    .hover(|s| s.raised())
                                     .child(icon("pencil", 14.0, MUTED))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         crate::open_editor(dir.clone(), cx)
@@ -275,7 +277,7 @@ impl Library {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(STACK)))
+                                    .hover(|s| s.raised())
                                     .child(icon("ellipsis", 14.0, MUTED))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.menu_for = if this.menu_for == Some(idx) {
@@ -294,9 +296,7 @@ impl Library {
                     v_flex()
                         .p(px(5.))
                         .rounded(px(10.))
-                        .bg(c(0x0c0c0e))
-                        .border_1()
-                        .border_color(c(0x2f2f33))
+                        .floating(0x121214)
                         .child(
                             div()
                                 .id(("reveal", idx))
@@ -307,7 +307,7 @@ impl Library {
                                 .rounded(px(6.))
                                 .text_size(px(12.))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(0x2a2a2e)))
+                                .hover(|s| s.raised())
                                 .child("Reveal in Finder")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = std::process::Command::new("open")
@@ -329,7 +329,7 @@ impl Library {
                                 .text_size(px(12.))
                                 .text_color(c(DANGER))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(0x2a2a2e)))
+                                .hover(|s| s.raised())
                                 .child("Delete")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.confirm_delete = Some(idx);
@@ -358,8 +358,9 @@ impl Library {
                 .justify_between()
                 .rounded(px(12.))
                 .cursor_pointer()
-                .bg(if on { c(0x3f3f46) } else { ca(0x00000000) })
-                .hover(move |s| s.bg(c(if on { 0x3f3f46 } else { 0x27272a })))
+                .when(on, |d| d.raised())
+                .when(!on, |d| d.hover(|s| s.raised()))
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(
                     h_flex()
                         .gap_3()
@@ -446,7 +447,7 @@ impl Library {
                     .items_center()
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(0x27272a)))
+                    .hover(|s| s.raised())
                     .child(icon("settings", 18.0, MUTED))
                     .child(
                         div()
@@ -482,6 +483,7 @@ impl Render for Library {
         let empty = self.captures.is_empty();
         div()
             .id("library-root")
+            .font_family(SANS)
             .relative()
             .size_full()
             .flex()
@@ -514,7 +516,7 @@ impl Render for Library {
                                     .gap_3()
                                     .items_center()
                                     .rounded(px(14.))
-                                    .bg(c(0x2a2a2e))
+                                    .sunken()
                                     .child(icon("search", 18.0, MUTED))
                                     .child(div().flex_1().child(Input::new(&self.search).appearance(false)))
                                     .child(div().text_size(px(13.)).text_color(c(FAINT)).child("\u{2318} K")),
@@ -527,10 +529,11 @@ impl Render for Library {
                                     .gap_2()
                                     .items_center()
                                     .rounded(px(12.))
-                                    .bg(c(ACCENT))
+                                    .raised_on(ACCENT)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(0x1fb4ff)))
-                                    .active(|s| s.bg(c(0x0084d1)))
+.hover(|s| s.bg(style::hover_bg(ACCENT)))
+.active(|s| s.opacity(0.85))
+.on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .child(icon("scan", 18.0, 0xffffff))
                                     .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child("Capture"))
                                     .on_click(cx.listener(|_, _, _, cx| super::capture_bar::open_capture_bar(cx))),
@@ -559,20 +562,18 @@ impl Render for Library {
                         .p_5()
                         .gap_3()
                         .rounded(px(16.))
-                        .bg(c(0x1d1d20))
-                        .border_1()
-                        .border_color(c(0x303034))
+                        .floating(0x1d1d20)
                         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{name}\"?")))
                         .child(div().text_size(px(12.)).text_color(c(MUTED)).child("The capture and its edits are removed from your library. This can't be undone."))
                         .child(
                             h_flex()
                                 .justify_end()
                                 .gap_2()
-                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().bg(c(STACK)).text_size(px(12.)).cursor_pointer().child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised().text_size(px(12.)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_delete = None;
                                     cx.notify();
                                 })))
-                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().bg(c(DANGER)).text_color(c(0xffffff)).text_size(px(12.)).cursor_pointer().child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised_on(DANGER).text_color(c(0xffffff)).text_size(px(12.)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(i) = this.confirm_delete.take() {
                                         if let Some(c) = this.captures.get(i) {
                                             if let Err(e) = store::delete(&c.dir) {

@@ -2,6 +2,8 @@
 
 pub mod params;
 
+pub use style::{Elevation, MONO, SANS};
+
 use gpui_kit::*;
 
 pub const BASE: u32 = 0x18181b; // zinc.900, editor base
@@ -22,32 +24,37 @@ pub const ORANGE: u32 = 0xf59e0b;
 pub const PURPLE: u32 = 0xa21caf;
 pub const BLUE_CLIP: u32 = 0x1e7bf0;
 
-/// Opaque colour from 0xRRGGBB.
+/// UI colour from 0xRRGGBB, adapted to the current theme.
 pub fn c(hex: u32) -> Hsla {
+    rgb(theme::map(hex)).into()
+}
+
+/// UI colour with alpha from 0xRRGGBBAA, adapted to the current theme.
+pub fn ca(hex: u32) -> Hsla {
+    rgba(theme::map_rgba(hex)).into()
+}
+
+/// Content colour (a user's picked colour, a swatch): shown as is in every theme.
+pub fn raw(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// Colour with alpha from 0xRRGGBBAA.
-pub fn ca(hex: u32) -> Hsla {
-    rgba(hex).into()
-}
-
-/// Inspector slider look from the reference: a rounded track, a rounded fill pill running
-/// from the left edge to the value, and a short white grip just inside the fill's end.
-/// Label sits left, value right. Interaction is wired by the caller.
+/// Inspector slider: a recessed track, a raised fill pill running from the left edge to the
+/// value, and a short grip just inside the fill's end. Label left, value right (Geist Mono).
+/// Interaction is wired by the caller.
 pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedString) -> Div {
     const H: f32 = 30.0;
     const R: f32 = 10.0;
     // Wide enough at 0% that the grip still has a pill around it.
     const MIN_FILL: f32 = 20.0;
     let frac = frac.clamp(0.0, 1.0);
+    let fill = if active { 0x5c5c66 } else { 0x4b4b53 };
     div()
         .relative()
         .h(px(H))
         .w_full()
         .rounded(px(R))
-        .bg(c(0x38383e))
-        .hover(|s| s.bg(c(0x3e3e45)))
+        .sunken()
         .cursor_ew_resize()
         .child(
             div()
@@ -58,7 +65,7 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                 .w(relative(frac))
                 .min_w(px(MIN_FILL))
                 .rounded(px(R))
-                .bg(c(if active { 0x5a5a62 } else { 0x4a4a51 }))
+                .raised_on(fill)
                 .child(
                     div()
                         .absolute()
@@ -67,7 +74,8 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                         .bottom(px(if active { 7. } else { 8.5 }))
                         .w(px(3.))
                         .rounded_full()
-                        .bg(c(if active { 0xffffff } else { 0xd4d4d8 })),
+                        .bg(c(if active { 0xffffff } else { 0xd4d4d8 }))
+                        .shadow(style::lift()),
                 ),
         )
         .child(
@@ -80,9 +88,10 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                 .items_center()
                 .justify_between()
                 .text_size(px(11.))
-                .child(div().text_color(c(0x8b8b94)).child(label))
+                .child(div().text_color(c(0x9a9aa3)).child(label))
                 .child(
                     div()
+                        .font_family(MONO)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT))
                         .child(value),
@@ -98,13 +107,19 @@ pub fn icon(name: &str, size: f32, color: u32) -> Svg {
         .flex_none()
         .text_color(c(color))
 }
+pub mod camera_bubble;
 pub mod capture_bar;
 pub mod editor;
+pub mod haptic;
 pub mod inspector;
 pub mod library;
+pub mod native;
 pub mod overlays;
 pub mod preview_card;
 pub mod settings;
+pub mod style;
+pub mod theme;
 pub mod timeline;
+pub mod toast;
 pub mod tools;
 pub mod view;

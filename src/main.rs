@@ -1,4 +1,6 @@
 mod app;
+mod camera;
+mod clipboard;
 mod cursor;
 mod export;
 mod fetch;
@@ -16,6 +18,8 @@ mod timeline;
 mod ui;
 
 use gpui_kit::*;
+
+actions!(rec, [Quit]);
 
 pub fn open_editor(dir: std::path::PathBuf, cx: &mut App) {
     let project = match store::load(&dir) {
@@ -67,8 +71,8 @@ fn open_library(cx: &mut App) {
 fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
     use menubar::MenuAction as M;
     use settings::GlobalAction as G;
-    let starts_capture = matches!(action, M::Bar(_) | M::Global(_))
-        && action != M::Global(G::StopRecording);
+    let starts_capture =
+        matches!(action, M::Bar(_) | M::Global(_)) && action != M::Global(G::StopRecording);
     if starts_capture && ui::capture_bar::is_recording(cx) {
         return ui::capture_bar::confirm_stop_recording(cx);
     }
@@ -103,6 +107,15 @@ fn main() {
         .with_assets(app::AppAssets::new())
         .run(move |cx| {
             init(cx);
+            ui::style::install_fonts(cx);
+            // ⌘Q quits from any Rec window, and from the app menu when Rec is frontmost.
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![Menu {
+                name: "Rec".into(),
+                items: vec![MenuItem::action("Quit Rec", Quit)],
+                disabled: false,
+            }]);
             cx.set_global(app::AppState::new());
             app::ensure_thumbs(cx.global::<app::AppState>().res.clone());
             // The menu bar item keeps the app running after its last window closes.
@@ -126,12 +139,14 @@ fn main() {
                 settings: loaded,
                 problem,
             });
+            ui::theme::sync(cx);
             cx.spawn(async move |cx| {
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(40))
                         .await;
                     cx.update(|cx| {
+                        ui::theme::sync(cx);
                         let hotkey = cx.try_global::<hotkeys::Hotkeys>().and_then(|h| h.poll());
                         if let Some(a) = hotkey {
                             ui::capture_bar::handle_hotkey(a, cx);

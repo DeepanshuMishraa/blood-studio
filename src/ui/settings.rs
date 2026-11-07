@@ -3,8 +3,8 @@
 use super::*;
 use crate::hotkeys::Hotkeys;
 use crate::settings::{
-    AppSettings, EditorCommand, GlobalAction, Mods, SOUND_CHOICES, Settings, Shortcut, SoundEvent,
-    sound_name,
+    AppSettings, EditorCommand, GlobalAction, HudEdge, Mods, SOUND_CHOICES, Settings, Shortcut,
+    SoundEvent, ThemePref, sound_name,
 };
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex};
@@ -245,9 +245,10 @@ impl SettingsView {
             .items_center()
             .rounded(px(8.))
             .cursor_pointer()
-            .bg(if on { c(0x3f3f46) } else { ca(0x00000000) })
-            .hover(|s| s.bg(c(if on { 0x3f3f46 } else { 0x27272a })))
-            .active(|s| s.bg(c(0x52525b)))
+            .when(on, |d| d.raised())
+            .when(!on, |d| d.hover(|s| s.raised()))
+            .active(|s| s.opacity(0.8))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(ic, 15.0, if on { TEXT } else { MUTED }))
             .child(
                 div()
@@ -270,9 +271,8 @@ impl SettingsView {
                 .h(px(22.))
                 .px(px(6.))
                 .rounded(px(5.))
-                .bg(c(0x3f3f46))
-                .border_b_1()
-                .border_color(c(0x18181b))
+                .font_family(MONO)
+                .raised()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -323,10 +323,9 @@ impl SettingsView {
                 if recording {
                     d.bg(c(ACCENT_DIM)).border_color(c(ACCENT))
                 } else {
-                    d.bg(c(0x27272a))
-                        .border_color(c(0x27272a))
+                    d.raised_on(0x27272a)
                         .hover(|s| s.border_color(c(0x52525b)))
-                        .active(|s| s.bg(c(0x3f3f46)))
+                        .active(|s| s.opacity(0.85))
                 }
             })
             .child(
@@ -374,7 +373,7 @@ impl SettingsView {
             .justify_center()
             .cursor_pointer()
             .when(!has, |d| d.invisible())
-            .hover(|s| s.bg(c(0x3f3f46)))
+            .hover(|s| s.raised())
             .child(icon("x", 13.0, FAINT))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Remove shortcut").build(window, cx)
@@ -448,9 +447,7 @@ impl SettingsView {
                     .px(px(14.))
                     .py(px(4.))
                     .rounded(px(12.))
-                    .bg(c(0x1f1f22))
-                    .border_1()
-                    .border_color(c(0x27272a))
+                    .floating(0x1f1f22)
                     .children(rows.into_iter().enumerate().map(move |(i, r)| {
                         div()
                             .when(i + 1 < n, |d| d.border_b_1().border_color(c(0x27272a)))
@@ -515,10 +512,11 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .bg(c(0x27272a))
+                        .raised_on(0x27272a)
                         .cursor_pointer()
-                        .hover(|s| s.bg(c(0x3f3f46)))
-                        .active(|s| s.bg(c(0x52525b)))
+                        .hover(|s| s.bg(style::hover_bg(0x27272a)))
+                        .active(|s| s.opacity(0.8))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(icon("rotate-ccw", 13.0, MUTED))
                         .child(div().text_size(px(12.)).child("Restore defaults"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -596,6 +594,7 @@ impl SettingsView {
                     .checked(enabled)
                     .on_change(cx.listener(|_, v: &bool, _, cx| {
                         let v = *v;
+                        haptic::tap();
                         update_settings(cx, |s| s.sounds.enabled = v);
                     })),
             )
@@ -637,8 +636,9 @@ impl SettingsView {
                                         .justify_center()
                                         .cursor_pointer()
                                         .when(cur2.is_none(), |d| d.invisible())
-                                        .hover(|s| s.bg(c(0x3f3f46)))
-                                        .active(|s| s.bg(c(0x52525b)))
+                                        .hover(|s| s.raised())
+                                        .active(|s| s.opacity(0.8))
+                                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                         .child(icon("play", 12.0, MUTED))
                                         .on_click(move |_, _, _| {
                                             if let Some(f) = &cur2 {
@@ -656,9 +656,10 @@ impl SettingsView {
                                         .items_center()
                                         .justify_between()
                                         .rounded(px(8.))
-                                        .bg(c(if open { 0x3f3f46 } else { 0x27272a }))
+                                        .raised_on(if open { 0x3f3f46 } else { 0x27272a })
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(c(0x3f3f46)))
+                                        .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                         .child(div().text_size(px(12.)).child(label))
                                         .child(icon(
                                             if open { "chevron-up" } else { "chevron-down" },
@@ -693,11 +694,10 @@ impl SettingsView {
                                 .items_center()
                                 .rounded(px(13.))
                                 .cursor_pointer()
-                                .border_1()
-                                .border_color(c(if sel { ACCENT } else { 0x3f3f46 }))
-                                .bg(c(if sel { ACCENT_DIM } else { 0x27272a }))
-                                .hover(|s| s.bg(c(if sel { ACCENT_DIM } else { 0x3f3f46 })))
+                                .raised_on(if sel { ACCENT_DIM } else { 0x27272a })
+                                .when(sel, |d| d.border_color(c(ACCENT)))
                                 .active(|s| s.opacity(0.8))
+                                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                 .text_size(px(11.))
                                 .text_color(c(if sel { ACCENT } else { TEXT }))
                                 .child(name)
@@ -729,7 +729,7 @@ impl SettingsView {
 
     fn capture_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = settings(cx);
-        let mut seg = h_flex().gap_1().p(px(3.)).rounded(px(9.)).bg(c(0x09090b));
+        let mut seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
         for (i, (label, secs)) in [("Off", 0u32), ("3s", 3), ("5s", 5), ("10s", 10)]
             .into_iter()
             .enumerate()
@@ -745,7 +745,8 @@ impl SettingsView {
                     .items_center()
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .bg(if on { c(0x3f3f46) } else { ca(0x00000000) })
+                    .when(on, |d| d.raised())
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
                     .child(label)
@@ -770,6 +771,135 @@ impl SettingsView {
             )
             .child(seg)
             .into_any_element();
+        let toggle_row = |id: &'static str,
+                          title: &'static str,
+                          sub: &'static str,
+                          on: bool,
+                          set: fn(&mut Settings, bool),
+                          cx: &mut Context<Self>| {
+            h_flex()
+                .min_h(px(48.))
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .child(div().text_size(px(13.)).child(title))
+                        .child(div().text_size(px(11.)).text_color(c(FAINT)).child(sub)),
+                )
+                .child(Switch::new(id).checked(on).on_change(cx.listener(
+                    move |_, v: &bool, _, cx| {
+                        let v = *v;
+                        haptic::tap();
+                        update_settings(cx, |s| set(s, v));
+                    },
+                )))
+                .into_any_element()
+        };
+        let auto_copy = toggle_row(
+            "auto-copy",
+            "Copy screenshots automatically",
+            "Every new screenshot goes straight to the clipboard.",
+            s.auto_copy_screenshot,
+            |s, v| s.auto_copy_screenshot = v,
+            cx,
+        );
+        let cam_preview = toggle_row(
+            "cam-preview",
+            "Camera preview",
+            "Show a live, movable camera bubble when a camera is selected.",
+            s.camera_preview,
+            |s, v| s.camera_preview = v,
+            cx,
+        );
+        let mut edge_seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
+        for (i, (label, edge)) in [("Left", HudEdge::Left), ("Right", HudEdge::Right)]
+            .into_iter()
+            .enumerate()
+        {
+            let on = s.hud_edge == edge;
+            edge_seg = edge_seg.child(
+                div()
+                    .id(("edge", i))
+                    .h(px(26.))
+                    .px_3()
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(on, |d| d.raised())
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .hover(|st| st.text_color(c(TEXT)))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.hud_edge = edge)),
+                    ),
+            );
+        }
+        let edge_row = h_flex()
+            .min_h(px(48.))
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .child(div().text_size(px(13.)).child("Recording controls"))
+                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child(
+                        "Screen edge for the recording indicator. You can drag it anywhere.",
+                    )),
+            )
+            .child(edge_seg)
+            .into_any_element();
+        let mut theme_seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
+        for (i, (label, ic, pref)) in [
+            ("System", "monitor", ThemePref::System),
+            ("Light", "sun", ThemePref::Light),
+            ("Dark", "moon", ThemePref::Dark),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = s.theme == pref;
+            theme_seg = theme_seg.child(
+                h_flex()
+                    .id(("theme", i))
+                    .h(px(26.))
+                    .px_3()
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(on, |d| d.raised())
+                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .hover(|st| st.text_color(c(TEXT)))
+                    .child(icon(ic, 13.0, if on { TEXT } else { MUTED }))
+                    .child(label)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if !on {
+                            haptic::tap();
+                        }
+                        update_settings(cx, |s| s.theme = pref);
+                        super::theme::sync(cx);
+                    })),
+            );
+        }
+        let theme_row = h_flex()
+            .min_h(px(48.))
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .child(div().text_size(px(13.)).child("Theme"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(FAINT))
+                            .child("System follows macOS as it switches between light and dark."),
+                    ),
+            )
+            .child(theme_seg)
+            .into_any_element();
         let path = Settings::path().display().to_string();
         let info = h_flex()
             .min_h(px(44.))
@@ -778,11 +908,14 @@ impl SettingsView {
             .child(div().text_size(px(13.)).child("Settings file"))
             .child(div().text_size(px(11.)).text_color(c(FAINT)).child(path))
             .into_any_element();
-        v_flex().gap_6().child(Self::group(
-            "Capture",
-            "Defaults for new captures.",
-            vec![row, info],
-        ))
+        v_flex()
+            .gap_6()
+            .child(Self::group("Appearance", "How Rec looks.", vec![theme_row]))
+            .child(Self::group(
+                "Capture",
+                "Defaults for new captures.",
+                vec![row, auto_copy, cam_preview, edge_row, info],
+            ))
     }
 }
 
@@ -807,6 +940,7 @@ impl Render for SettingsView {
         };
         h_flex()
             .id("settings-root")
+            .font_family(SANS)
             .size_full()
             .bg(c(BASE))
             .text_color(c(TEXT))
