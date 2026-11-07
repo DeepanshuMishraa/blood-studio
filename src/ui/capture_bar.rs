@@ -36,7 +36,11 @@ enum BarMenu {
     Mic,
     Timer,
     Windows,
+    WebSize,
+    WebConfig,
 }
+
+const WEB_SIZES: [(u32, u32); 3] = [(1280, 800), (1440, 900), (1920, 1080)];
 
 pub struct CaptureBar {
     mode: CaptureMode,
@@ -49,14 +53,18 @@ pub struct CaptureBar {
     menu: Option<BarMenu>,
     busy: Option<String>,
     web_input: Entity<gpui_kit::component::input::InputState>,
+    web_size: (u32, u32),
+    web_scroll: bool,
+    web_dark: bool,
+    web_chat: bool,
+    web_cookies: bool,
     focus: FocusHandle,
 }
 
 impl CaptureBar {
     pub fn new(mode: CaptureMode, window: &mut Window, cx: &mut Context<Self>) -> CaptureBar {
         let web_input = cx.new(|cx| {
-            gpui_kit::component::input::InputState::new(window, cx)
-                .placeholder("https://example.com")
+            gpui_kit::component::input::InputState::new(window, cx).placeholder("Enter URL...")
         });
         let timer = cx
             .try_global::<AppSettings>()
@@ -73,6 +81,11 @@ impl CaptureBar {
             menu: None,
             busy: None,
             web_input,
+            web_size: (1920, 1080),
+            web_scroll: false,
+            web_dark: false,
+            web_chat: false,
+            web_cookies: false,
             focus: cx.focus_handle(),
         };
         bar.refresh_devices(cx);
@@ -174,10 +187,13 @@ impl CaptureBar {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.mode = mode;
                 this.menu = None;
                 this.sync_bubble(cx);
+                if mode == CaptureMode::Web {
+                    window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
+                }
                 cx.notify();
             }))
     }
@@ -407,6 +423,85 @@ impl CaptureBar {
                 }
                 v.into_any_element()
             }
+            BarMenu::WebSize => {
+                let mut v = v_flex().min_w(px(160.));
+                for (i, (w, h)) in WEB_SIZES.into_iter().enumerate() {
+                    let on = self.web_size == (w, h);
+                    v = v.child(
+                        self.menu_item(("web-size", i), format!("{w} × {h}"), on)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.web_size = (w, h);
+                                this.menu = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+                v.into_any_element()
+            }
+            BarMenu::WebConfig => {
+                let row = |id: &'static str, label: &'static str, on: bool| {
+                    h_flex()
+                        .id(id)
+                        .w(px(220.))
+                        .h(px(36.))
+                        .px(px(8.))
+                        .items_center()
+                        .justify_between()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(
+                            div()
+                                .text_size(px(T_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(36.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .bg(c(if on { MODE_ON } else { 0x3f3f46 }))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.))
+                                        .left(px(if on { 16. } else { 2. }))
+                                        .size(px(18.))
+                                        .rounded_full()
+                                        .bg(c(0xffffff))
+                                        .shadow_sm(),
+                                ),
+                        )
+                };
+                v_flex()
+                    .p(px(4.))
+                    .gap(px(2.))
+                    .child(row("web-dark", "Dark mode", self.web_dark).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.web_dark = !this.web_dark;
+                            cx.notify();
+                        },
+                    )))
+                    .child(row("web-chat", "Chat widgets", self.web_chat).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.web_chat = !this.web_chat;
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        row("web-cookies", "Cookie banners", self.web_cookies).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.web_cookies = !this.web_cookies;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element()
+            }
             BarMenu::Windows => {
                 let mut v = v_flex()
                     .id("win-list")
@@ -534,32 +629,101 @@ impl Render for CaptureBar {
                 }))
             })
             .when(self.mode == CaptureMode::Web, |d| {
-                d.child(div().w(px(300.)).child(gpui_kit::component::input::Input::new(&self.web_input)))
+                let (ww, wh) = self.web_size;
+                let size_open = menu == Some(BarMenu::WebSize);
+                // Horizontal, and not allowed to shrink: the old 58px column wrapped
+                // "1920 × 1080" so each digit sat on its own line.
+                let size_btn = h_flex()
+                    .id("web-size")
+                    .h(px(36.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .when(size_open, |d| d.raised_on(BAR_OPEN))
+                    .when(!size_open, |d| d.hover(|s| s.raised()))
+                    .active(|s| s.opacity(0.8))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(icon("monitor", 16.0, ICON_IDLE))
                     .child(
                         div()
-                            .id("web-go")
-                            .h(px(34.))
-                            .px_3()
-                            .ml_1()
-                            .rounded(px(9.))
-                            .flex()
-                            .items_center()
-                            .raised_on(MODE_ON)
-                            .text_color(c(0xffffff))
-                            .text_size(px(T_BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(style::hover_bg(MODE_ON)))
-                            .active(|s| s.opacity(0.8))
-                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child("Capture page")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let url = this.web_input.read(cx).value().to_string();
-                                this.begin_web(url, window, cx);
-                            })),
+                            .whitespace_nowrap()
+                            .text_size(px(T_SMALL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(ICON_IDLE))
+                            .child(format!("{ww} × {wh}")),
                     )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BarMenu::WebSize, cx)));
+                let config_btn = self.target_btn(
+                    "web-config",
+                    "settings-2",
+                    "Config".into(),
+                    false,
+                    menu == Some(BarMenu::WebConfig),
+                    cx,
+                    |this, _, cx| this.toggle_menu(BarMenu::WebConfig, cx),
+                );
+                d.child(
+                    div()
+                        .id("web-url")
+                        .w(px(260.))
+                        .h(px(36.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
+                        }))
+                        .child(
+                            gpui_kit::component::input::Input::new(&self.web_input)
+                                .appearance(false)
+                                .w_full(),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("web-go")
+                        .size(px(36.))
+                        .ml(px(2.))
+                        .rounded(px(10.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c(MODE_ON))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .active(|s| s.opacity(0.8))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(icon("scan", 16.0, 0xffffff))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Capture page").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let url = this.web_input.read(cx).value().to_string();
+                            this.begin_web(url, window, cx);
+                        })),
+                )
+                .child(vdiv())
+                .child(self.anchored(size_btn, BarMenu::WebSize, false, cx))
+                .child(
+                    self.target_btn(
+                        "web-scroll",
+                        "chevrons-up-down",
+                        "Scroll".into(),
+                        self.web_scroll,
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            this.web_scroll = !this.web_scroll;
+                            this.menu = None;
+                            cx.notify();
+                        },
+                    ),
+                )
+                .child(self.anchored(config_btn, BarMenu::WebConfig, true, cx))
             })
-            .child(vdiv())
             .when(video, |d| {
                 let cam = self.icon_btn(
                     "b-cam",
@@ -594,9 +758,11 @@ impl Render for CaptureBar {
                             cx.notify();
                         },
                     ))
-                    .child(vdiv())
             })
-            .child(self.anchored(timer_btn, BarMenu::Timer, true, cx))
+            .when(self.mode != CaptureMode::Web, |d| {
+                d.child(vdiv())
+                    .child(self.anchored(timer_btn, BarMenu::Timer, true, cx))
+            })
             .child(vdiv())
             .child(
                 div()
@@ -658,13 +824,27 @@ impl Render for CaptureBar {
 
 impl CaptureBar {
     fn begin_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            self.devices_error = Some("Enter a page address first.".into());
+            cx.notify();
+            return;
+        }
         let url = if url.starts_with("http") {
             url
         } else {
             format!("https://{url}")
         };
+        let opt = media::WebOptions {
+            width: self.web_size.0,
+            height: self.web_size.1,
+            full_page: self.web_scroll,
+            dark: self.web_dark,
+            hide_chat: self.web_chat,
+            hide_cookies: self.web_cookies,
+        };
         self.close(false, window, cx);
-        run_web(url, cx);
+        run_web(url, opt, cx);
     }
 }
 
@@ -865,7 +1045,7 @@ fn run_screenshot(target: Target, cx: &mut App) {
     .detach();
 }
 
-fn run_web(url: String, cx: &mut App) {
+fn run_web(url: String, opt: media::WebOptions, cx: &mut App) {
     cx.spawn(async move |cx| {
         let dir = match store::new_capture_dir(SourceKind::Screenshot) {
             Ok(d) => d,
@@ -875,7 +1055,7 @@ fn run_web(url: String, cx: &mut App) {
         };
         let out = store::screenshot_file(&dir);
         let res = cx
-            .background_spawn(async move { media::webshot(&url, &out) })
+            .background_spawn(async move { media::webshot(&url, &out, &opt) })
             .await;
         match res {
             Ok((w, h)) => match store::import_screenshot(&dir, w, h) {
@@ -1639,9 +1819,14 @@ pub fn open_capture_bar_with(mode: CaptureMode, cx: &mut App) {
     let _ = cx.open_window(opts, |window, cx| {
         native::frameless(window);
         let bar = cx.new(|cx| CaptureBar::new(mode, window, cx));
-        window.focus(&bar.read(cx).focus.clone(), cx);
+        if mode == CaptureMode::Web {
+            window.focus(&bar.read(cx).web_input.read(cx).focus_handle(cx), cx);
+        } else {
+            window.focus(&bar.read(cx).focus.clone(), cx);
+        }
         bar
     });
+    cx.activate(true);
 }
 
 #[allow(dead_code)]

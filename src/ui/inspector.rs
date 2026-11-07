@@ -794,83 +794,124 @@ impl Editor {
             });
 
         let ss = a.scene_shadow;
-        let scene = v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        self.tile(
-                            "ss-none",
-                            ss.is_none(),
-                            54.,
-                            40.,
-                            icon("ban", 16.0, if ss.is_none() { ACCENT } else { MUTED }),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.edit(cx, |p| p.appearance.scene_shadow = None)
-                        })),
-                    )
-                    .children((0..SHADOW_COUNT).map(|i| {
-                        let on = ss.map(|s| s.pattern as usize == i).unwrap_or(false);
-                        self.tile(
-                            ("ss", i),
-                            on,
-                            54.,
-                            40.,
-                            img(app::shadow_thumb_path(i))
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit(cx, |p| {
-                                let cur = p.appearance.scene_shadow;
-                                p.appearance.scene_shadow = Some(SceneShadow {
-                                    pattern: i as u8,
-                                    opacity: cur.map(|c| c.opacity).unwrap_or(20.0),
-                                    overlay: cur.map(|c| c.overlay).unwrap_or(true),
-                                });
-                            })
-                        }))
-                    })),
-            )
-            .when(ss.is_some(), |d| {
-                d.child(self.slider(Param::SceneShadowOpacity, cx)).child(
-                    h_flex()
-                        .gap_2()
-                        .children([("Overlay", true), ("Underlay", false)].map(
-                            |(label, overlay)| {
-                                let on = ss.map(|s| s.overlay == overlay).unwrap_or(false);
-                                div()
-                                    .id(label)
-                                    .flex_1()
-                                    .h(px(54.))
-                                    .rounded(px(8.))
-                                    .flex()
-                                    .items_end()
-                                    .justify_center()
-                                    .pb_1()
-                                    .cursor_pointer()
-                                    .bg(c(0x1f1f23))
-                                    .border_2()
-                                    .border_color(c(if on { ACCENT } else { 0x1f1f23 }))
-                                    .shadow(style::lift())
-                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .text_size(px(T_MICRO))
-                                    .text_color(c(MUTED))
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit(cx, |p| {
-                                            if let Some(s) = p.appearance.scene_shadow.as_mut() {
-                                                s.overlay = overlay;
-                                            }
-                                        })
-                                    }))
-                            },
-                        )),
+        let shadow_cell = |id: ElementId,
+                           on: bool,
+                           body: AnyElement,
+                           cx: &mut Context<Self>,
+                           click: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(58.))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c(0x2a2a2e))
+                .border_2()
+                .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
+                .shadow(style::lift())
+                .hover(|s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
+                .active(|s| s.opacity(0.88))
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(body)
+                .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+        };
+        let mut cells: Vec<AnyElement> = vec![shadow_cell(
+            "ss-none".into(),
+            ss.is_none(),
+            icon("ban", 16.0, if ss.is_none() { ACCENT } else { MUTED }).into_any_element(),
+            cx,
+            Box::new(|this, cx| this.edit(cx, |p| p.appearance.scene_shadow = None)),
+        )
+        .into_any_element()];
+        for i in 0..SHADOW_COUNT {
+            let on = ss.map(|s| s.pattern as usize == i).unwrap_or(false);
+            let path = app::shadow_preview_path(&self.app.res, i);
+            cells.push(
+                shadow_cell(
+                    ("ss", i).into(),
+                    on,
+                    img(path)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
+                    cx,
+                    Box::new(move |this, cx| {
+                        this.edit(cx, |p| {
+                            let cur = p.appearance.scene_shadow;
+                            p.appearance.scene_shadow = Some(SceneShadow {
+                                pattern: i as u8,
+                                opacity: cur.map(|c| c.opacity).unwrap_or(56.0),
+                                overlay: cur.map(|c| c.overlay).unwrap_or(true),
+                            });
+                        })
+                    }),
                 )
-            });
+                .into_any_element(),
+            );
+        }
+        let mut rows = Vec::new();
+        let mut rest = cells;
+        while !rest.is_empty() {
+            let n = rest.len().min(3);
+            let chunk: Vec<_> = rest.drain(0..n).collect();
+            let mut line = h_flex().gap(px(8.)).w_full();
+            for cell in chunk {
+                line = line.child(cell);
+            }
+            rows.push(line);
+        }
+        let place_card = |label: &'static str,
+                          file: &'static str,
+                          overlay: bool,
+                          cx: &mut Context<Self>| {
+            let on = ss.map(|s| s.overlay == overlay).unwrap_or(false);
+            let path = self.app.res.path(file);
+            v_flex()
+                .id(label)
+                .flex_1()
+                .gap(px(4.))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(
+                    div()
+                        .h(px(78.))
+                        .w_full()
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_2()
+                        .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
+                        .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+                )
+                .child(
+                    div()
+                        .text_size(px(T_MICRO))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(if on { TEXT } else { MUTED }))
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |p| {
+                        if let Some(s) = p.appearance.scene_shadow.as_mut() {
+                            s.overlay = overlay;
+                        }
+                    })
+                }))
+        };
+        let scene = v_flex()
+            .gap(px(8.))
+            .children(rows)
+            .when(ss.is_some(), |d| {
+            d.child(self.slider(Param::SceneShadowOpacity, cx)).child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(place_card("Overlay", "ui/Shadow-Overlay.png", true, cx))
+                    .child(place_card("Underlay", "ui/Shadow-Underlay.png", false, cx)),
+            )
+        });
         v_flex()
             .gap_4()
             .child(self.section("shadow", "Shadow", shadow, cx))

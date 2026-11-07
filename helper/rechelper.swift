@@ -162,15 +162,23 @@ func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target 
             let h = Double(parts[5]), let d = content.displays.first(where: { $0.displayID == id })
         else { fail("Bad area target '\(spec)'. Expected area:DISPLAY:x:y:w:h.") }
         let s = scaleFor(d.displayID)
+        // Snap to whole points, and to an even pixel size. A fractional or odd-sized source
+        // rect makes ScreenCaptureKit letterbox the content, leaving transparent (or, in
+        // video, black) columns along the edge.
+        let rx = x.rounded(.down), ry = y.rounded(.down)
+        var rw = (x + w).rounded() - rx, rh = (y + h).rounded() - ry
+        if Int(rw * s) % 2 != 0 { rw -= 1 }
+        if Int(rh * s) % 2 != 0 { rh -= 1 }
+        rw = max(rw, 2); rh = max(rh, 2)
         return Target(
             filter: excludeParent
                 ? SCContentFilter(display: d, excludingApplications: ours, exceptingWindows: [])
                 : SCContentFilter(display: d, excludingWindows: []),
             excludedApps: ours.count,
-            width: Int(w * s) & ~1, height: Int(h * s) & ~1,
-            sourceRect: CGRect(x: x, y: y, width: w, height: h), displayId: d.displayID, scale: s,
-            origin: CGPoint(x: d.frame.origin.x + x, y: d.frame.origin.y + y),
-            sizePoints: CGSize(width: w, height: h))
+            width: Int(rw * s), height: Int(rh * s),
+            sourceRect: CGRect(x: rx, y: ry, width: rw, height: rh), displayId: d.displayID, scale: s,
+            origin: CGPoint(x: d.frame.origin.x + rx, y: d.frame.origin.y + ry),
+            sizePoints: CGSize(width: rw, height: rh))
     default:
         fail("Unknown target '\(spec)'.")
     }
@@ -685,37 +693,120 @@ final class WebShot: NSObject, WKNavigationDelegate {
     let web: WKWebView
     let window: NSWindow
     let out: String
-    var finished = false
-    init(url: URL, out: String, width: CGFloat) {
+    let viewport: CGFloat
+    let full: Bool
+    let hideChat: Bool
+    let hideCookies: Bool
+    init(url: URL, out: String, width: CGFloat, height: CGFloat, full: Bool, dark: Bool, hideChat: Bool, hideCookies: Bool) {
         self.out = out
-        web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 900))
-        window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: width, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        self.viewport = height
+        self.full = full
+        self.hideChat = hideChat
+        self.hideCookies = hideCookies
+        let config = WKWebViewConfiguration()
+        if dark {
+            let js = """
+            (function(){
+              try {
+                var s = document.createElement('style');
+                s.textContent = ':root { color-scheme: dark !important; }';
+                (document.head || document.documentElement).appendChild(s);
+              } catch (e) {}
+              var orig = window.matchMedia.bind(window);
+              window.matchMedia = function(q) {
+                var query = String(q);
+                if (query.indexOf('prefers-color-scheme') !== -1) {
+                  return { matches: query.indexOf('dark') !== -1, media: query, onchange: null,
+                    addListener: function(){}, removeListener: function(){},
+                    addEventListener: function(){}, removeEventListener: function(){},
+                    dispatchEvent: function(){ return false; } };
+                }
+                return orig(query);
+              };
+            })();
+            """
+            config.userContentController.addUserScript(
+                WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: config)
+        window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: width, height: height),
+            styleMask: [.borderless], backing: .buffered, defer: false)
         super.init()
+        if dark {
+            let appearance = NSAppearance(named: .darkAqua)
+            window.appearance = appearance
+            web.appearance = appearance
+        }
         window.contentView = web
         window.orderFrontRegardless()
         web.navigationDelegate = self
         web.load(URLRequest(url: url))
     }
+
+    /// Best-effort removal of common chat launchers and cookie banners.
+    func hideSource() -> String? {
+        var selectors: [String] = []
+        if hideChat {
+            selectors += [
+                "#intercom-container", ".intercom-lightweight-app", ".intercom-launcher",
+                "#drift-widget", "#hubspot-messages-iframe-container", "#crisp-chatbox",
+                "#tawkchat-container", ".tawk-min-container", "#launcher",
+                "[id*='chat-widget']", "[class*='chat-widget']", "[id*='livechat']",
+            ]
+        }
+        if hideCookies {
+            selectors += [
+                "#onetrust-consent-sdk", "#onetrust-banner-sdk", "#CybotCookiebotDialog",
+                "#usercentrics-root", ".cky-consent-container", ".cc-window",
+                "#cookie-banner", "#cookie-consent", "[id*='cookie-banner']",
+                "[class*='cookie-banner']", "[id*='cookie-consent']", "[class*='cookie-consent']",
+                "[id*='consent-banner']",
+            ]
+        }
+        guard !selectors.isEmpty else { return nil }
+        let sel = selectors.joined(separator: ",")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+        return """
+        (function(){ try { document.querySelectorAll('\(sel)').forEach(function(n){ n.remove(); }); } catch (e) {} })();
+        """
+    }
+
+    func snapshot() {
+        let cfg = WKSnapshotConfiguration()
+        cfg.rect = web.bounds
+        cfg.snapshotWidth = NSNumber(value: Double(web.frame.width))
+        web.takeSnapshot(with: cfg) { [self] img, err in
+            guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                let png = rep.representation(using: .png, properties: [:])
+            else { fail("The page could not be rendered: \(err?.localizedDescription ?? "no image")") }
+            do { try png.write(to: URL(fileURLWithPath: out)) } catch { fail("Cannot write \(out): \(error.localizedDescription)") }
+            emit(["event": "webshot", "path": out, "width": rep.pixelsWide, "height": rep.pixelsHigh])
+            exit(0)
+        }
+    }
+
+    func sizeAndSnap() {
+        guard full else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in self.snapshot() }
+            return
+        }
+        web.evaluateJavaScript("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0)") { [self] h, _ in
+            let measured = (h as? NSNumber)?.doubleValue ?? viewport
+            let height = min(max(measured, viewport), 16000)
+            web.frame = NSRect(x: 0, y: 0, width: web.frame.width, height: height)
+            window.setContentSize(web.frame.size)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in self.snapshot() }
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // Give late-loading content a moment, then size to the full document height.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
-            web.evaluateJavaScript("Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)") { [self] h, _ in
-                let height = min(max((h as? CGFloat) ?? 900, 600), 16000)
-                web.frame = NSRect(x: 0, y: 0, width: web.frame.width, height: height)
-                window.setContentSize(web.frame.size)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in
-                    let cfg = WKSnapshotConfiguration()
-                    cfg.rect = web.bounds
-                    cfg.snapshotWidth = NSNumber(value: Double(web.frame.width))
-                    web.takeSnapshot(with: cfg) { [self] img, err in
-                        guard let img = img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-                            let png = rep.representation(using: .png, properties: [:])
-                        else { fail("The page could not be rendered: \(err?.localizedDescription ?? "no image")") }
-                        do { try png.write(to: URL(fileURLWithPath: out)) } catch { fail("Cannot write \(out): \(error.localizedDescription)") }
-                        emit(["event": "webshot", "path": out, "width": rep.pixelsWide, "height": rep.pixelsHigh])
-                        exit(0)
-                    }
-                }
+            if let js = hideSource() {
+                web.evaluateJavaScript(js) { [self] _, _ in self.sizeAndSnap() }
+            } else {
+                sizeAndSnap()
             }
         }
     }
@@ -731,7 +822,17 @@ var webShotKeeper: WebShot?
 
 func runWebshot() async {
     guard let u = arg("--url"), let out = arg("--out"), let url = URL(string: u) else { fail("webshot needs a valid --url and --out") }
-    await MainActor.run { webShotKeeper = WebShot(url: url, out: out, width: 1440) }
+    let width = CGFloat(Double(arg("--width") ?? "1920") ?? 1920)
+    let height = CGFloat(Double(arg("--height") ?? "1080") ?? 1080)
+    let full = flag("--full")
+    let dark = flag("--dark")
+    let hideChat = flag("--hide-chat")
+    let hideCookies = flag("--hide-cookies")
+    await MainActor.run {
+        webShotKeeper = WebShot(
+            url: url, out: out, width: width, height: height,
+            full: full, dark: dark, hideChat: hideChat, hideCookies: hideCookies)
+    }
     try? await Task.sleep(nanoseconds: 45_000_000_000)
     fail("Timed out after 45s waiting for \(u).")
 }

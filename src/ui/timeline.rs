@@ -179,11 +179,31 @@ impl Editor {
             TlDrag::ZoomResize { idx, left } => {
                 let src = self.out_to_src(t.clamp(0.0, total));
                 self.edit_continuing(cx, |p| {
+                    let limit = p.source.duration;
                     let b = &mut p.zoom.blocks[idx];
                     if left {
                         b.start = src.min(b.end - 0.3).max(0.0);
                     } else {
-                        b.end = src.max(b.start + 0.3);
+                        b.end = src.max(b.start + 0.3).min(limit.max(b.start + 0.3));
+                    }
+                });
+            }
+            TlDrag::ZoomCreate { idx, origin } => {
+                let src = self.out_to_src(t.clamp(0.0, total));
+                self.edit_continuing(cx, |p| {
+                    let Some(b) = p.zoom.blocks.get_mut(idx) else {
+                        return;
+                    };
+                    let limit = p.source.duration.max(origin + 0.3);
+                    if (src - origin).abs() < 0.12 {
+                        b.start = origin;
+                        b.end = (origin + NEW_ZOOM_LEN).min(limit);
+                    } else if src >= origin {
+                        b.start = origin;
+                        b.end = src.max(origin + 0.3).min(limit);
+                    } else {
+                        b.end = origin.min(limit);
+                        b.start = src.min(b.end - 0.3).max(0.0);
                     }
                 });
             }
@@ -382,6 +402,46 @@ impl Editor {
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
+            .when(!self.is_video() && self.project.mode == Mode::Motion, |d| {
+                let secs = self.project.source.duration.round() as u32;
+                let next = match secs {
+                    0..=3 => 5.0,
+                    4..=5 => 8.0,
+                    6..=8 => 10.0,
+                    _ => 3.0,
+                };
+                d.child(
+                    div()
+                        .id("still-length")
+                        .h(px(28.))
+                        .px(px(10.))
+                        .mr_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(icon("clock", 13.0, MUTED))
+                        .child(
+                            div()
+                                .text_size(px(T_SMALL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT))
+                                .child(format!("{secs}s")),
+                        )
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Motion length")
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |p| p.set_still_length(next));
+                            this.playhead = this.playhead.min(this.out_duration());
+                            this.tl_fit_pending = true;
+                        })),
+                )
+            })
             .child(
                 self.tl_tool_btn("tl-zout", "zoom-out", false, "Zoom out")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -580,6 +640,7 @@ impl Editor {
             let sel = matches!(self.sel, Some(Sel::Segment(x)) if x == i);
             let x = self.x_of(acc);
             let w = (len as f32 * pps).max(8.0);
+            let still = !self.is_video();
             seg_els.push(
                 div()
                     .id(("segment", i))
@@ -592,25 +653,43 @@ impl Editor {
                     .overflow_hidden()
                     .border_2()
                     .border_color(if sel { c(0xffffff) } else { ca(0x00000000) })
-                    .bg(clip_fill(CLIP_VIDEO))
+                    .bg(clip_fill(if still { 0x2f86ff } else { CLIP_VIDEO }))
+                    .when(still, |d| {
+                        d.child(
+                            h_flex()
+                                .absolute()
+                                .size_full()
+                                .px(px(12.))
+                                .items_center()
+                                .justify_end()
+                                .gap(px(10.))
+                                .text_size(px(T_MICRO))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(0xffffff))
+                                .child(format!("{:.1}s", len))
+                                .child(format!("{}x", s.speed)),
+                        )
+                    })
                     .shadow(style::lift())
                     .hover(|s| s.opacity(0.95))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(5.))
-                            .text_size(px(T_MICRO))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(0xffffff))
-                            .child(icon("video", 11.0, 0xffffff))
-                            .child(format!("{:.1}s", len))
-                            .child(icon("gauge", 11.0, 0xffffff))
-                            .child(format!("{}x", s.speed)),
-                    )
+                    .when(!still, |d| {
+                        d.child(
+                            h_flex()
+                                .absolute()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(5.))
+                                .text_size(px(T_MICRO))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(0xffffff))
+                                .child(icon("video", 11.0, 0xffffff))
+                                .child(format!("{:.1}s", len))
+                                .child(icon("gauge", 11.0, 0xffffff))
+                                .child(format!("{}x", s.speed)),
+                        )
+                    })
                     .child(
                         div()
                             .id(("trim-l", i))
@@ -808,7 +887,7 @@ impl Editor {
                                 .justify_center()
                                 .text_size(px(T_MICRO))
                                 .text_color(c(FAINT))
-                                .child("Click to add a zoom effect"),
+                                .child("Click or drag to add motion effects"),
                         )
                     })
                     .child(
@@ -834,7 +913,9 @@ impl Editor {
                                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                                     if let Some(t) = this.t_of_x(e.position.x) {
                                         this.tl_hover = None;
-                                        this.add_zoom_block(t, cx);
+                                        if let Some(i) = this.add_zoom_block(t, cx) {
+                                            this.begin_tl(TlDrag::ZoomCreate { idx: i, origin: t }, cx);
+                                        }
                                     }
                                 }),
                             ),
@@ -1030,7 +1111,8 @@ impl Editor {
         ((clip_x + self.tl_scroll) / self.tl_px_per_sec) as f64
     }
 
-    pub fn add_zoom_block(&mut self, t: f64, cx: &mut Context<Self>) {
+    pub fn add_zoom_block(&mut self, t: f64, cx: &mut Context<Self>) -> Option<usize> {
+        self.project.ensure_still_timeline();
         let src = self.out_to_src(t);
         // The add-surface sits under the blocks and also sees clicks on them: a click inside a
         // block selects it rather than stacking another one on top.
@@ -1044,7 +1126,7 @@ impl Editor {
             self.sel = Some(Sel::Zoom(i));
             self.panel = Panel::Zoom;
             cx.notify();
-            return;
+            return None;
         }
         // Stop short of the next block instead of overlapping it.
         let next = self
@@ -1077,7 +1159,9 @@ impl Editor {
         if let Some(i) = self.project.zoom.blocks.iter().position(|b| b.start == src) {
             self.sel = Some(Sel::Zoom(i));
             self.panel = Panel::Zoom;
+            return Some(i);
         }
+        None
     }
 
     /// Copy a zoom block's look (scale and focus) for "Paste effects".

@@ -341,11 +341,38 @@ pub fn frontmost_window() -> Result<u32, MediaError> {
         .ok_or_else(|| MediaError::Helper("The helper did not return a window id.".into()))
 }
 
-/// Render a full web page to a PNG with WebKit.
-pub fn webshot(url: &str, out: &Path) -> Result<(u32, u32), MediaError> {
-    let o = helper_cmd()?
-        .args(["webshot", "--url", url, "--out"])
+/// Options for a web-page capture. `full_page` scrolls the document; otherwise the viewport is `width`×`height`.
+pub struct WebOptions {
+    pub width: u32,
+    pub height: u32,
+    pub full_page: bool,
+    pub dark: bool,
+    pub hide_chat: bool,
+    pub hide_cookies: bool,
+}
+
+/// Render a web page to a PNG with WebKit.
+pub fn webshot(url: &str, out: &Path, opt: &WebOptions) -> Result<(u32, u32), MediaError> {
+    let mut cmd = helper_cmd()?;
+    cmd.args(["webshot", "--url", url, "--out"])
         .arg(out)
+        .arg("--width")
+        .arg(opt.width.to_string())
+        .arg("--height")
+        .arg(opt.height.to_string());
+    if opt.full_page {
+        cmd.arg("--full");
+    }
+    if opt.dark {
+        cmd.arg("--dark");
+    }
+    if opt.hide_chat {
+        cmd.arg("--hide-chat");
+    }
+    if opt.hide_cookies {
+        cmd.arg("--hide-cookies");
+    }
+    let o = cmd
         .output()
         .map_err(|source| MediaError::Spawn {
             tool: "rec-helper",

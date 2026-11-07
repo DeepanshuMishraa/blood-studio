@@ -706,11 +706,13 @@ impl Project {
     pub const STILL_MOTION_SECS: f64 = 5.0;
 
     /// Give a screenshot in Motion mode a clip to play; no-op when it already has one.
+    /// `source.duration` stays 0 for a still, which made zoom blocks clamp to nothing,
+    /// so the clip's end becomes the duration the timeline and the exporter share.
     pub fn ensure_still_timeline(&mut self) {
-        if self.source.kind == SourceKind::Screenshot
-            && self.mode == Mode::Motion
-            && self.segments.is_empty()
-        {
+        if self.source.kind != SourceKind::Screenshot || self.mode != Mode::Motion {
+            return;
+        }
+        if self.segments.is_empty() {
             self.segments.push(Segment {
                 start: 0.0,
                 end: Project::STILL_MOTION_SECS,
@@ -718,6 +720,27 @@ impl Project {
                 hide_cursor: false,
             });
         }
+        let end = self.segments.iter().fold(0.0f64, |m, s| m.max(s.end));
+        if self.source.duration < end {
+            self.source.duration = end;
+        }
+    }
+
+    /// Change how long a screenshot plays in Motion mode. Zoom blocks are pulled inside it.
+    pub fn set_still_length(&mut self, secs: f64) {
+        let secs = secs.clamp(1.0, 30.0);
+        self.ensure_still_timeline();
+        self.source.duration = secs;
+        if let Some(s) = self.segments.first_mut() {
+            s.start = 0.0;
+            s.end = secs;
+            s.speed = 1.0;
+        }
+        for b in &mut self.zoom.blocks {
+            b.start = b.start.min(secs - 0.3).max(0.0);
+            b.end = b.end.min(secs).max(b.start + 0.3);
+        }
+        self.zoom.blocks.retain(|b| b.end > b.start + 0.05);
     }
 
     pub fn fresh_id(&mut self) -> u64 {
@@ -850,6 +873,34 @@ mod tests {
         let (src, idx) = p.source_time(5.0).unwrap();
         assert_eq!(idx, 1);
         assert!((src - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn screenshot_motion_gets_a_playable_duration() {
+        let mut p = demo();
+        p.source.kind = SourceKind::Screenshot;
+        p.source.duration = 0.0;
+        p.mode = Mode::Static;
+        p.segments.clear();
+        p.ensure_still_timeline();
+        assert!(p.segments.is_empty());
+        assert_eq!(p.source.duration, 0.0);
+        p.mode = Mode::Motion;
+        p.ensure_still_timeline();
+        assert_eq!(p.segments.len(), 1);
+        assert!((p.segments[0].end - Project::STILL_MOTION_SECS).abs() < 1e-9);
+        assert!((p.source.duration - Project::STILL_MOTION_SECS).abs() < 1e-9);
+        p.zoom.blocks.push(ZoomBlock {
+            start: 1.0,
+            end: 4.0,
+            scale: 1.8,
+            focus: None,
+            disabled: false,
+        });
+        p.set_still_length(3.0);
+        assert!((p.source.duration - 3.0).abs() < 1e-9);
+        assert!((p.segments[0].end - 3.0).abs() < 1e-9);
+        assert!(p.zoom.blocks.iter().all(|b| b.end <= 3.0 + 1e-9 && b.end > b.start));
     }
 
     #[test]

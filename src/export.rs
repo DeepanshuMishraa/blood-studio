@@ -490,16 +490,33 @@ pub fn export_video(
     let total = (p.out_duration() * fps as f64).ceil().max(1.0) as u64;
     let out_secs = p.out_duration();
 
+    // A screenshot has no video to decode: every frame is the still, moved by the timeline.
+    let still = if p.source.kind == SourceKind::Screenshot {
+        Some(
+            renderer
+                .assets
+                .load_abs(&store::screenshot_file(dir))
+                .ok_or_else(|| {
+                    ExportError::Compose("The screenshot file is missing, so the motion export has nothing to play.")
+                })?,
+        )
+    } else {
+        None
+    };
     // Decode no larger than needed: zoomed views want up to ~2.2x the output width.
     let dec_w = p.source.width.min((w as f32 * 2.2) as u32).max(2);
     let dec_h = (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
-    let mut screen = Fetcher::new(
-        store::screen_video(dir),
-        dec_w,
-        dec_h,
-        p.source.fps.max(24.0).min(fps as f32),
-        p.source.duration,
-    );
+    let mut screen = if still.is_none() {
+        Some(Fetcher::new(
+            store::screen_video(dir),
+            dec_w,
+            dec_h,
+            p.source.fps.max(24.0).min(fps as f32),
+            p.source.duration,
+        ))
+    } else {
+        None
+    };
     let mut camera = if p.source.has_camera {
         let cp = media::probe(&store::camera_video(dir)).ok();
         cp.map(|cp| {
@@ -543,7 +560,7 @@ pub fn export_video(
         }
         _ => false,
     };
-    let graph = if s.format == VideoFormat::Mp4 {
+    let graph = if s.format == VideoFormat::Mp4 && still.is_none() {
         audio_graph(p, has_clicks)
     } else {
         None
@@ -628,15 +645,19 @@ pub fn export_video(
         }
         let t = i as f64 / fps as f64;
         let (scene, src_t) = timeline::scene_at(p, &prepared.tracks, t);
-        let frame = match screen.get(src_t) {
-            Ok(Some(f)) => f,
-            Ok(None) => {
-                result = Err(ExportError::Compose("no video frame available"));
-                break;
-            }
-            Err(e) => {
-                result = Err(e.into());
-                break;
+        let frame = if let Some(still) = &still {
+            still.clone()
+        } else {
+            match screen.as_mut().unwrap().get(src_t) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    result = Err(ExportError::Compose("no video frame available"));
+                    break;
+                }
+                Err(e) => {
+                    result = Err(e.into());
+                    break;
+                }
             }
         };
         let cam_t = (src_t - p.source.camera_offset).max(0.0);

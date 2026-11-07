@@ -450,7 +450,6 @@ impl Editor {
                 };
                 // The click marks the left edge of the text, vertically centred on the line.
                 let id = self.insert_text(n.0, n.1, false, time);
-                self.tool = Tool::Select;
                 self.begin_text_edit(id, window, cx);
             }
             Tool::Pen | Tool::Highlighter => {
@@ -614,8 +613,9 @@ impl Editor {
                     if a.rect.w.abs() < 0.004 && a.rect.h.abs() < 0.004 {
                         self.project.annotations.retain(|a| a.id != id);
                     } else {
+                        // Stay on the tool that drew this so the next stroke doesn't
+                        // require picking it again.
                         self.selected_annotation = Some(id);
-                        self.tool = Tool::Select;
                     }
                 }
             }

@@ -416,27 +416,45 @@ impl Renderer {
             }
         };
         // Edge to edge, a pan must never slide the screen off a canvas edge and reveal the
-        // background behind it.
+        // background behind it. A rect that already covers the frame is outset by a couple
+        // of pixels so rounding and the mask's antialiasing can't leave a hairline of the
+        // fill. Rounded corners are dropped in that case: they are the sliver of background
+        // that survived padding 0.
         let dev = if edge_to_edge {
             let cover = |pos: f32, len: f32, lo: f32, span: f32| {
-                if len >= span {
+                if len + 1.5 >= span {
                     pos.clamp(lo + span - len, lo)
                 } else {
                     pos
                 }
             };
-            R::new(
+            let d = R::new(
                 cover(dev.x, dev.w, area.x, area.w),
                 cover(dev.y, dev.h, area.y, area.h),
                 dev.w,
                 dev.h,
-            )
+            );
+            let flush = |pos: f32, len: f32, lo: f32, span: f32| -> (f32, f32) {
+                let gap_lo = pos - lo;
+                let gap_hi = (lo + span) - (pos + len);
+                if gap_lo > -1.0 && gap_lo < 2.0 && gap_hi > -1.0 && gap_hi < 2.0 {
+                    (lo - 2.0, span + 4.0)
+                } else {
+                    (pos, len)
+                }
+            };
+            let (x, w) = flush(d.x, d.w, area.x, area.w);
+            let (y, h) = flush(d.y, d.h, area.y, area.h);
+            R::new(x, y, w, h)
         } else {
             dev
         };
         let chrome_h = chrome_h0 * k;
         let screen_rect = R::new(dev.x, dev.y + chrome_h, dev.w, dev.h - chrome_h);
-        let radius = if app.browser.chrome == BrowserChrome::None {
+        let flush_frame = edge_to_edge && dev.w >= area.w && dev.h >= area.h;
+        let radius = if flush_frame {
+            0.0
+        } else if app.browser.chrome == BrowserChrome::None {
             app.border.radius * s * k
         } else {
             10.0 * s * k
@@ -1277,7 +1295,12 @@ fn chrome_height_frac(c: BrowserChrome) -> f32 {
 
 fn cover_draw(pm: &mut Pixmap, img: &Pixmap) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
-    let r = R::new(0.0, 0.0, w, h).cover(img.width() as f32 / img.height() as f32);
+    // Outset so bilinear filtering can't leave a clear pixel of whatever was underneath.
+    let mut r = R::new(0.0, 0.0, w, h).cover(img.width() as f32 / img.height() as f32);
+    r.x -= 1.0;
+    r.y -= 1.0;
+    r.w += 2.0;
+    r.h += 2.0;
     let paint = PixmapPaint {
         quality: FilterQuality::Bilinear,
         ..PixmapPaint::default()
@@ -1521,6 +1544,52 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.pixel(1, 1).unwrap().green(), 200);
+    }
+
+    #[test]
+    fn zero_padding_real_screenshot_sizes_leave_no_background_strip() {
+        // Default look (rounded corners, shadow) with padding 0, at the canvas size the
+        // editor asks for: only the rounded corners may show anything but the screen.
+        for (sw, sh, out_w) in [(1948u32, 954u32, 1794u32), (976, 324, 1400), (310, 192, 900)] {
+            let mut p = demo_project();
+            p.source.width = sw;
+            p.source.height = sh;
+            p.appearance.background.padding = 0.0;
+            let a = p.canvas_aspect();
+            let out_h = ((out_w as f32 * a.h as f32 / a.w as f32).round() as u32) & !1;
+            let screen = flat(sw, sh, [0, 200, 0, 255]);
+            let out = renderer()
+                .compose(
+                    &p,
+                    (out_w, out_h),
+                    &Inputs {
+                        screen: Some(&screen),
+                        camera: None,
+                        mask: None,
+                    },
+                    &Scene::still(),
+                )
+                .unwrap();
+            let inset = 40; // clear of the corner radius
+            for y in inset..out_h - inset {
+                for x in [0, out_w - 1] {
+                    assert_eq!(out.pixel(x, y).unwrap().green(), 200, "{sw}x{sh} at {x},{y}");
+                }
+            }
+            for x in inset..out_w - inset {
+                for y in [0, out_h - 1] {
+                    assert_eq!(out.pixel(x, y).unwrap().green(), 200, "{sw}x{sh} at {x},{y}");
+                }
+            }
+            // Corners too: padding 0 must not keep a wedge of the background.
+            for (x, y) in [(0, 0), (out_w - 1, 0), (0, out_h - 1), (out_w - 1, out_h - 1)] {
+                assert_eq!(
+                    out.pixel(x, y).unwrap().green(),
+                    200,
+                    "{sw}x{sh} corner {x},{y}"
+                );
+            }
+        }
     }
 
     #[test]

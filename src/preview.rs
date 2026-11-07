@@ -142,12 +142,19 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 );
             };
             screen_px = still;
-            let mut sc = Scene::still();
-            sc.zoom = p.zoom.scale;
-            sc.offset = p.zoom.position;
-            sc.camera_layout = p.camera.layout;
-            sc.camera_visible = false;
-            scene = sc;
+            // Motion plays the zoom blocks against the playhead. Static keeps the manual zoom.
+            scene = if p.mode == Mode::Motion {
+                let mut sc = timeline::scene_at(p, &Tracks::default(), req.t).0;
+                sc.camera_visible = false;
+                sc
+            } else {
+                let mut sc = Scene::still();
+                sc.zoom = p.zoom.scale;
+                sc.offset = p.zoom.position;
+                sc.camera_layout = p.camera.layout;
+                sc.camera_visible = false;
+                sc
+            };
         }
         SourceKind::Recording => {
             if s.motion != Some(p.cursor.motion) || s.tracks.cursor.is_none() && s.motion.is_none()

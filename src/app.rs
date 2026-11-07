@@ -38,7 +38,19 @@ pub fn wallpaper_thumb_path(i: usize) -> std::path::PathBuf {
 }
 
 pub fn shadow_thumb_path(i: usize) -> std::path::PathBuf {
-    thumb_dir().join(format!("shadow-{i:02}.png"))
+    // v3: coloured card on a photo, not the old grey flatten of the mask.
+    thumb_dir().join(format!("shadow-v3-{i:02}.png"))
+}
+
+/// Picker image for scene shadow `i`: the shipped colour thumbnail when one exists,
+/// otherwise the generated card preview.
+pub fn shadow_preview_path(res: &Resources, i: usize) -> std::path::PathBuf {
+    let bundled = res.path(&format!("ui/Shadow-thumb-{:02}.png", i + 1));
+    if bundled.exists() {
+        bundled
+    } else {
+        shadow_thumb_path(i)
+    }
 }
 
 /// Generate any missing picker thumbnails. Safe to call repeatedly; runs on a worker thread.
@@ -58,26 +70,48 @@ pub fn ensure_thumbs(res: Arc<Resources>) {
         }
         for i in 0..crate::resources::SHADOW_COUNT {
             let out = shadow_thumb_path(i);
-            if out.exists() {
+            if out.exists() || shadow_preview_path(&res, i) != out {
                 continue;
             }
-            if let Some(t) = res.thumb(&Resources::shadow_rel(i), 120) {
-                // Shadows are translucent greys; flatten on mid grey so the tile reads.
-                if let Some(mut bg) = tiny_skia::Pixmap::new(t.width(), t.height()) {
-                    bg.fill(tiny_skia::Color::from_rgba8(0xe8, 0xe8, 0xec, 255));
-                    bg.draw_pixmap(
-                        0,
-                        0,
-                        t.as_ref().as_ref(),
-                        &tiny_skia::PixmapPaint::default(),
-                        tiny_skia::Transform::identity(),
-                        None,
-                    );
-                    save(&bg, &out);
-                }
+            if let Some(preview) = scene_shadow_preview(&res, i) {
+                save(&preview, &out);
             }
         }
     });
+}
+
+/// How a scene shadow reads in the picker: the mask over a blue photo and a white card,
+/// the same arrangement as the overlay / underlay samples.
+fn scene_shadow_preview(res: &Resources, i: usize) -> Option<tiny_skia::Pixmap> {
+    use crate::project::Rgb;
+    use crate::render::gfx::{self, R};
+    use tiny_skia::*;
+
+    let (w, h) = (168u32, 126u32);
+    let mut pm = crate::render::wallpaper::linear(Rgb(0x14, 0x5c, 0x9e), Rgb(0x9a, 0xd0, 0xee), w, h)?;
+    let card = R::new(w as f32 * 0.30, h as f32 * 0.08, w as f32 * 0.40, h as f32 * 0.84);
+    gfx::fill_rounded(
+        &mut pm,
+        card,
+        10.0,
+        &gfx::paint_color(gfx::color(Rgb::WHITE, 1.0)),
+        None,
+    );
+    let mask = res.load(&Resources::shadow_rel(i))?;
+    let paint = PixmapPaint {
+        opacity: 0.92,
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pm.draw_pixmap(
+        0,
+        0,
+        Pixmap::as_ref(&mask),
+        &paint,
+        Transform::from_scale(w as f32 / mask.width() as f32, h as f32 / mask.height() as f32),
+        None,
+    );
+    Some(pm)
 }
 
 /// Asset source: full Lucide set from `assets/icons`, falling back to the Kit's bundled assets.

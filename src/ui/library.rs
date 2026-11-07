@@ -15,9 +15,6 @@ use std::time::Duration;
 enum Filter {
     Recent,
     Oldest,
-    Reminders,
-    Notes,
-    Shared,
 }
 
 pub struct Library {
@@ -26,6 +23,7 @@ pub struct Library {
     query: String,
     filter: Filter,
     menu_for: Option<usize>,
+    menu_pos: Point<Pixels>,
     confirm_delete: Option<usize>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -50,6 +48,7 @@ impl Library {
             query: String::new(),
             filter: Filter::Recent,
             menu_for: None,
+            menu_pos: point(px(0.), px(0.)),
             confirm_delete: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
@@ -116,10 +115,8 @@ impl Library {
             .enumerate()
             .filter(|(_, c)| self.query.is_empty() || c.name.to_lowercase().contains(&self.query))
             .collect();
-        match self.filter {
-            Filter::Recent => {}
-            Filter::Oldest => v.reverse(),
-            Filter::Reminders | Filter::Notes | Filter::Shared => v.clear(),
+        if self.filter == Filter::Oldest {
+            v.reverse();
         }
         v
     }
@@ -134,13 +131,6 @@ impl Library {
     ) -> impl IntoElement + use<> {
         let on = self.filter == f || (f == Filter::Recent && self.filter == Filter::Oldest);
         let recent = f == Filter::Recent;
-        // Chip colours from the reference tokens: reminders emerald, notes orange, shared sky.
-        let tint = match f {
-            Filter::Reminders => 0x00bc7d,
-            Filter::Notes => 0xff6900,
-            Filter::Shared => 0x00a6f4,
-            Filter::Recent | Filter::Oldest => MUTED,
-        };
         let label_el = div()
             .text_size(px(T_LABEL))
             .font_weight(FontWeight::MEDIUM)
@@ -158,7 +148,6 @@ impl Library {
             .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
             .active(|s| s.opacity(0.85))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .when(!recent, |d| d.child(icon(icon_name, 16.0, tint)))
             .child(label_el)
             .when(recent, |d| d.child(icon(icon_name, 14.0, MUTED)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -178,7 +167,6 @@ impl Library {
         let thumb = thumb_path(&cap.dir);
         let has_thumb = thumb.exists();
         let dir_open = cap.dir.clone();
-        let menu_open = self.menu_for == Some(idx);
         v_flex()
             .id(("card", idx))
             .flex_1()
@@ -279,67 +267,83 @@ impl Library {
                                     .cursor_pointer()
                                     .hover(|s| s.raised())
                                     .child(icon("ellipsis", 14.0, MUTED))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                         this.menu_for = if this.menu_for == Some(idx) {
                                             None
                                         } else {
                                             Some(idx)
                                         };
+                                        this.menu_pos = e.position();
                                         cx.notify();
                                     })),
                             ),
                     ),
             )
-            .when(menu_open, |d| {
-                let dir_a = cap.dir.clone();
-                d.child(
-                    v_flex()
-                        .p(px(5.))
-                        .rounded(px(10.))
-                        .floating(0x121214)
-                        .child(
-                            div()
-                                .id(("reveal", idx))
-                                .h(px(30.))
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .text_size(px(T_BODY))
-                                .cursor_pointer()
-                                .hover(|s| s.raised())
-                                .child("Reveal in Finder")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = std::process::Command::new("open")
-                                        .arg("-R")
-                                        .arg(&dir_a)
-                                        .spawn();
-                                    this.menu_for = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(("delete", idx))
-                                .h(px(30.))
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .text_size(px(T_BODY))
-                                .text_color(c(DANGER))
-                                .cursor_pointer()
-                                .hover(|s| s.raised())
-                                .child("Delete")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.confirm_delete = Some(idx);
-                                    this.menu_for = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .into_any_element()
+    }
+
+    /// Popover for the card "…" menu. Anchored at the click so it doesn't push the grid.
+    fn card_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let idx = self.menu_for?;
+        let cap = self.captures.get(idx)?;
+        let dir_a = cap.dir.clone();
+        let x = f32::from(self.menu_pos.x);
+        let y = f32::from(self.menu_pos.y);
+        Some(
+            v_flex()
+                .id(("card-menu", idx))
+                .occlude()
+                .absolute()
+                .left(px((x - 176.0).max(8.0)))
+                .top(px(y + 6.0))
+                .w(px(188.))
+                .p(px(5.))
+                .rounded(px(10.))
+                .floating(0x121214)
+                .child(
+                    div()
+                        .id(("reveal", idx))
+                        .h(px(30.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_size(px(T_BODY))
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .child("Reveal in Finder")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = std::process::Command::new("open")
+                                .arg("-R")
+                                .arg(&dir_a)
+                                .spawn();
+                            this.menu_for = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("delete", idx))
+                        .h(px(30.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_size(px(T_BODY))
+                        .text_color(c(DANGER))
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .child("Delete")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_delete = Some(idx);
+                            this.menu_for = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn sidebar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -407,37 +411,7 @@ impl Library {
                 true,
                 ACCENT,
             ))
-            .child(nav("nav-shared", "cloud", "Shared", 0, false, ACCENT))
-            .child(
-                h_flex()
-                    .px_3()
-                    .pt_5()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(T_LABEL))
-                            .text_color(c(MUTED))
-                            .child("Folders"),
-                    )
-                    .child(icon("plus", 16.0, MUTED)),
-            )
             .child(div().flex_1())
-            .child(
-                h_flex()
-                    .h(px(42.))
-                    .px_3()
-                    .gap_3()
-                    .items_center()
-                    .child(icon("circle-question-mark", 18.0, MUTED))
-                    .child(
-                        div()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(MUTED))
-                            .child("Feedback"),
-                    ),
-            )
             .child(
                 h_flex()
                     .id("open-settings")
@@ -529,23 +503,32 @@ impl Render for Library {
                                     .gap_2()
                                     .items_center()
                                     .rounded(px(12.))
-                                    .raised_on(ACCENT)
+                                    .raised()
                                     .cursor_pointer()
-.hover(|s| s.bg(style::hover_bg(ACCENT)))
-.active(|s| s.opacity(0.85))
-.on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .child(icon("scan", 18.0, 0xffffff))
-                                    .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child("Capture"))
+                                    .hover(|s| s.bg(style::hover_bg(STACK)))
+                                    .active(|s| s.opacity(0.85))
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(icon("scan", 18.0, TEXT))
+                                    .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child("Capture"))
                                     .on_click(cx.listener(|_, _, _, cx| super::capture_bar::open_capture_bar(cx))),
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .child(self.pill("f-recent", if self.filter == Filter::Oldest { "arrow-up" } else { "chevron-down" }, if self.filter == Filter::Oldest { "Oldest" } else { "Recent" }, Filter::Recent, cx))
-                            .child(self.pill("f-rem", "bell", "Reminders", Filter::Reminders, cx))
-                            .child(self.pill("f-notes", "message-square", "Notes", Filter::Notes, cx))
-                            .child(self.pill("f-shared", "cloud", "Shared", Filter::Shared, cx)),
+                        h_flex().gap_3().child(self.pill(
+                            "f-recent",
+                            if self.filter == Filter::Oldest {
+                                "arrow-up"
+                            } else {
+                                "chevron-down"
+                            },
+                            if self.filter == Filter::Oldest {
+                                "Oldest"
+                            } else {
+                                "Recent"
+                            },
+                            Filter::Recent,
+                            cx,
+                        )),
                     )
                     .child(
                         div().id("grid").flex_1().min_h_0().overflow_y_scroll().pb_6().child(if empty {
@@ -555,6 +538,7 @@ impl Render for Library {
                         }),
                     ),
             )
+            .children(self.card_menu(cx))
             .children(delete_name.map(|name| {
                 div().absolute().size_full().flex().items_center().justify_center().bg(ca(0x000000a0)).child(
                     v_flex()

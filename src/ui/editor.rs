@@ -75,6 +75,8 @@ pub enum TlDrag {
     Playhead,
     ZoomMove { idx: usize, grab: f64 },
     ZoomResize { idx: usize, left: bool },
+    /// Dragging out a new zoom block. A click that barely moves keeps the default length.
+    ZoomCreate { idx: usize, origin: f64 },
     TextMove { id: u64, grab: f64 },
     TextResize { id: u64, left: bool },
     ClipMove { idx: usize, grab: f64 },
