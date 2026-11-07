@@ -1,0 +1,327 @@
+//! Every numeric control in the inspector, as data: label, range, getter, setter.
+
+use crate::project::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Param {
+    Padding,
+    BgBlur,
+    BgNoise,
+    Radius,
+    BorderThickness,
+    ShadowOpacity,
+    ShadowBlur,
+    ZoomScale,
+    PosX,
+    PosY,
+    RotX,
+    RotY,
+    RotZ,
+    AutoZoomScale,
+    BrowserSize,
+    SceneShadowOpacity,
+    WatermarkSize,
+    WatermarkInset,
+    CursorSize,
+    CursorRotate,
+    ClickVolume,
+    Tilt,
+    Snappiness,
+    Drag,
+    Weight,
+    ShrinkSize,
+    Roundness,
+    CamSize,
+    CamPadding,
+    PopOut,
+    CamBgBlur,
+    EdgeSoftness,
+    EdgeInset,
+    CamBorderThickness,
+}
+
+impl Param {
+    pub fn label(self) -> &'static str {
+        use Param::*;
+        match self {
+            Padding => "Padding",
+            BgBlur | CamBgBlur => "Background blur",
+            BgNoise => "Noise",
+            Radius => "Radius",
+            BorderThickness | CamBorderThickness => "Thickness",
+            ShadowOpacity | SceneShadowOpacity => "Opacity",
+            ShadowBlur => "Blur",
+            ZoomScale | AutoZoomScale => "Scale",
+            PosX | RotX => "X",
+            PosY | RotY => "Y",
+            RotZ => "Z",
+            BrowserSize | WatermarkSize | CursorSize | CamSize => "Size",
+            WatermarkInset => "Inset",
+            CursorRotate => "Rotate",
+            ClickVolume => "Volume",
+            Tilt => "Tilt",
+            Snappiness => "Snappiness",
+            Drag => "Drag",
+            Weight => "Weight",
+            ShrinkSize => "Shrink size",
+            Roundness => "Roundness",
+            CamPadding => "Padding",
+            PopOut => "Pop-out amount",
+            EdgeSoftness => "Edge softness",
+            EdgeInset => "Edge inset",
+        }
+    }
+
+    pub fn range(self) -> (f32, f32) {
+        use Param::*;
+        match self {
+            Padding => (0.0, 40.0),
+            BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity | ClickVolume
+            | PopOut | CamBgBlur | EdgeSoftness | EdgeInset | WatermarkInset => (0.0, 100.0),
+            Radius => (0.0, 80.0),
+            BorderThickness | CamBorderThickness => (0.0, 40.0),
+            ZoomScale => (0.5, 4.0),
+            AutoZoomScale => (1.1, 4.0),
+            PosX | PosY => (-1500.0, 1500.0),
+            RotX | RotY | RotZ => (-60.0, 60.0),
+            BrowserSize => (0.6, 1.8),
+            WatermarkSize => (5.0, 100.0),
+            CursorSize => (0.5, 3.0),
+            CursorRotate => (-180.0, 180.0),
+            Tilt => (0.0, 200.0),
+            Snappiness => (60.0, 800.0),
+            Drag => (4.0, 100.0),
+            Weight => (0.2, 4.0),
+            ShrinkSize => (30.0, 100.0),
+            Roundness => (0.0, 100.0),
+            CamSize => (10.0, 90.0),
+            CamPadding => (0.0, 100.0),
+        }
+    }
+
+    pub fn step(self) -> f32 {
+        use Param::*;
+        match self {
+            ZoomScale | AutoZoomScale | CursorSize | BrowserSize | Weight => 0.01,
+            _ => 1.0,
+        }
+    }
+
+    pub fn fmt(self, v: f32) -> String {
+        use Param::*;
+        match self {
+            ZoomScale | AutoZoomScale | CursorSize | BrowserSize | Weight => format!("{v:.2}x"),
+            Padding | BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity
+            | ClickVolume | ShrinkSize | Roundness | CamSize | PopOut | CamBgBlur
+            | EdgeSoftness | EdgeInset | WatermarkSize | WatermarkInset => {
+                format!("{}%", v.round() as i32)
+            }
+            Tilt => format!("{}%", v.round() as i32),
+            _ => format!("{}", v.round() as i32),
+        }
+    }
+
+    pub fn get(self, p: &Project) -> f32 {
+        use Param::*;
+        let a = &p.appearance;
+        let c = &p.camera;
+        match self {
+            Padding => a.background.padding,
+            BgBlur => a.background.blur,
+            BgNoise => a.background.noise,
+            Radius => a.border.radius,
+            BorderThickness => a.border.thickness,
+            ShadowOpacity => a.shadow.opacity,
+            ShadowBlur => a.shadow.blur,
+            ZoomScale => p.zoom.scale,
+            PosX => p.zoom.position.0,
+            PosY => p.zoom.position.1,
+            RotX => p.zoom.rotation.x,
+            RotY => p.zoom.rotation.y,
+            RotZ => p.zoom.rotation.z,
+            AutoZoomScale => p.zoom.auto_scale,
+            BrowserSize => a.browser.size,
+            SceneShadowOpacity => a.scene_shadow.map(|s| s.opacity).unwrap_or(20.0),
+            WatermarkSize => a.watermark.as_ref().map(|w| w.size).unwrap_or(100.0),
+            WatermarkInset => a.watermark.as_ref().map(|w| w.inset).unwrap_or(0.0),
+            CursorSize => p.cursor.size,
+            CursorRotate => p.cursor.rotate,
+            ClickVolume => p.cursor.click_sound.map(|s| s.1).unwrap_or(25.0),
+            Tilt => p.cursor.motion.tilt,
+            Snappiness => p.cursor.motion.snappiness,
+            Drag => p.cursor.motion.drag,
+            Weight => p.cursor.motion.weight,
+            ShrinkSize => c.shrink_during_zoom.unwrap_or(70.0),
+            Roundness => c.roundness,
+            CamSize => c.size,
+            CamPadding => c.padding,
+            PopOut => c.removal.pop_out,
+            CamBgBlur => c.removal.replacement_blur,
+            EdgeSoftness => c.removal.edge_softness,
+            EdgeInset => c.removal.edge_inset,
+            CamBorderThickness => c.border.as_ref().map(|b| b.thickness).unwrap_or(6.0),
+        }
+    }
+
+    pub fn set(self, p: &mut Project, v: f32) {
+        use Param::*;
+        let (lo, hi) = self.range();
+        let v = v.clamp(lo, hi);
+        let a = &mut p.appearance;
+        match self {
+            Padding => a.background.padding = v,
+            BgBlur => a.background.blur = v,
+            BgNoise => a.background.noise = v,
+            Radius => a.border.radius = v,
+            BorderThickness => a.border.thickness = v,
+            ShadowOpacity => a.shadow.opacity = v,
+            ShadowBlur => a.shadow.blur = v,
+            ZoomScale => p.zoom.scale = v,
+            PosX => p.zoom.position.0 = v,
+            PosY => p.zoom.position.1 = v,
+            RotX => p.zoom.rotation.x = v,
+            RotY => p.zoom.rotation.y = v,
+            RotZ => p.zoom.rotation.z = v,
+            AutoZoomScale => p.zoom.auto_scale = v,
+            BrowserSize => a.browser.size = v,
+            SceneShadowOpacity => {
+                if let Some(s) = a.scene_shadow.as_mut() {
+                    s.opacity = v;
+                }
+            }
+            WatermarkSize => {
+                if let Some(w) = a.watermark.as_mut() {
+                    w.size = v;
+                }
+            }
+            WatermarkInset => {
+                if let Some(w) = a.watermark.as_mut() {
+                    w.inset = v;
+                }
+            }
+            CursorSize => p.cursor.size = v,
+            CursorRotate => p.cursor.rotate = v,
+            ClickVolume => {
+                if let Some(s) = p.cursor.click_sound.as_mut() {
+                    s.1 = v;
+                }
+            }
+            Tilt => p.cursor.motion.tilt = v,
+            Snappiness => p.cursor.motion.snappiness = v,
+            Drag => p.cursor.motion.drag = v,
+            Weight => p.cursor.motion.weight = v,
+            ShrinkSize => p.camera.shrink_during_zoom = Some(v),
+            Roundness => p.camera.roundness = v,
+            CamSize => p.camera.size = v,
+            CamPadding => p.camera.padding = v,
+            PopOut => p.camera.removal.pop_out = v,
+            CamBgBlur => p.camera.removal.replacement_blur = v,
+            EdgeSoftness => p.camera.removal.edge_softness = v,
+            EdgeInset => p.camera.removal.edge_inset = v,
+            CamBorderThickness => {
+                if let Some(b) = p.camera.border.as_mut() {
+                    b.thickness = v;
+                }
+            }
+        }
+    }
+
+    /// Whether changing this control changes how the cursor spring behaves (needs a track rebuild).
+    pub fn affects_cursor_track(self) -> bool {
+        matches!(self, Param::Snappiness | Param::Drag | Param::Weight)
+    }
+
+    pub fn affects_masks(self) -> bool {
+        matches!(self, Param::PopOut | Param::CamBgBlur)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p() -> Project {
+        Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Screenshot,
+                width: 10,
+                height: 10,
+                fps: 0.0,
+                duration: 0.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        )
+    }
+
+    #[test]
+    fn set_clamps_and_get_reads_back() {
+        let mut pr = p();
+        Param::Padding.set(&mut pr, 999.0);
+        assert_eq!(Param::Padding.get(&pr), 40.0);
+        Param::RotY.set(&mut pr, -20.0);
+        assert_eq!(pr.zoom.rotation.y, -20.0);
+        assert_eq!(Param::RotY.get(&pr), -20.0);
+    }
+
+    #[test]
+    fn every_param_default_is_inside_its_range() {
+        use Param::*;
+        let pr = p();
+        for param in [
+            Padding,
+            BgBlur,
+            BgNoise,
+            Radius,
+            BorderThickness,
+            ShadowOpacity,
+            ShadowBlur,
+            ZoomScale,
+            PosX,
+            PosY,
+            RotX,
+            RotY,
+            RotZ,
+            AutoZoomScale,
+            BrowserSize,
+            SceneShadowOpacity,
+            WatermarkSize,
+            WatermarkInset,
+            CursorSize,
+            CursorRotate,
+            ClickVolume,
+            Tilt,
+            Snappiness,
+            Drag,
+            Weight,
+            ShrinkSize,
+            Roundness,
+            CamSize,
+            CamPadding,
+            PopOut,
+            CamBgBlur,
+            EdgeSoftness,
+            EdgeInset,
+            CamBorderThickness,
+        ] {
+            let (lo, hi) = param.range();
+            let v = param.get(&pr);
+            assert!(
+                v >= lo && v <= hi,
+                "{param:?} default {v} outside {lo}..{hi}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_matches_reference_style() {
+        assert_eq!(Param::ZoomScale.fmt(1.0), "1.00x");
+        assert_eq!(Param::Padding.fmt(10.0), "10%");
+        assert_eq!(Param::PosX.fmt(-533.0), "-533");
+    }
+}

@@ -1,0 +1,886 @@
+//! Settings window: customizable global + editor shortcuts, sounds and countdown.
+
+use super::*;
+use crate::hotkeys::Hotkeys;
+use crate::settings::{
+    AppSettings, EditorCommand, GlobalAction, Mods, SOUND_CHOICES, Settings, Shortcut, SoundEvent,
+    sound_name,
+};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Shortcuts,
+    Sounds,
+    Capture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Global(GlobalAction),
+    Editor(EditorCommand),
+}
+
+/// A shortcut being recorded: modifiers currently held, and the full chord once a key is pressed.
+/// The chord is saved when every key is released.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Recording {
+    target: Target,
+    held: Mods,
+    chord: Option<Shortcut>,
+}
+
+impl Recording {
+    fn new(target: Target) -> Recording {
+        Recording {
+            target,
+            held: Mods::NONE,
+            chord: None,
+        }
+    }
+}
+
+pub struct SettingsView {
+    tab: Tab,
+    recording: Option<Recording>,
+    notice: Option<(Target, String, Instant)>,
+    open_sound: Option<SoundEvent>,
+    volume_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    dragging_volume: bool,
+    focus: FocusHandle,
+}
+
+pub fn open_settings(cx: &mut App) {
+    // One settings window at a time.
+    for w in cx.windows() {
+        if w.downcast::<SettingsView>().is_some() {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+    }
+    let opts = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(16.))),
+            title: Some("Settings".into()),
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(760.), px(600.)),
+            cx,
+        ))),
+        ..Default::default()
+    };
+    let _ = cx.open_window(opts, |window, cx| {
+        let view = cx.new(|cx| SettingsView {
+            tab: Tab::Shortcuts,
+            recording: None,
+            notice: None,
+            open_sound: None,
+            volume_bounds: Rc::new(RefCell::new(None)),
+            dragging_volume: false,
+            focus: cx.focus_handle(),
+        });
+        window.focus(&view.read(cx).focus.clone(), cx);
+        view
+    });
+}
+
+fn settings(cx: &App) -> Settings {
+    cx.try_global::<AppSettings>()
+        .map(|s| s.settings.clone())
+        .unwrap_or_default()
+}
+
+/// Apply a change to the shared settings, persist it and re-register global shortcuts.
+pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+    if cx.try_global::<AppSettings>().is_none() {
+        cx.set_global(AppSettings {
+            settings: Settings::default(),
+            problem: None,
+        });
+    }
+    let snapshot = cx.update_global::<AppSettings, _>(|s, _| {
+        f(&mut s.settings);
+        s.problem = s.settings.save().err();
+        s.settings.clone()
+    });
+    if cx.try_global::<Hotkeys>().is_some() {
+        cx.update_global::<Hotkeys, _>(|h, _| h.apply(&snapshot));
+    }
+    cx.refresh_windows();
+}
+
+impl SettingsView {
+    fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(rec) = &mut self.recording else {
+            return;
+        };
+        let target = rec.target;
+        let ks = &e.keystroke;
+        if ks.key == "escape" && !ks.modifiers.modified() {
+            self.recording = None;
+            cx.notify();
+            return;
+        }
+        rec.held = Mods::from_gpui(&ks.modifiers);
+        let Some(sc) = Shortcut::from_keystroke(ks) else {
+            // Bare modifier or a key we can't bind; keep listening.
+            cx.notify();
+            return;
+        };
+        let s = settings(cx);
+        let problem = match target {
+            Target::Global(a) => {
+                if !sc.mods.any() && !sc.key.starts_with('F') {
+                    Some("Global shortcuts need \u{2318}, \u{2325}, \u{2303} or \u{21e7} so they don't swallow typing in other apps.".to_string())
+                } else {
+                    s.global_conflict(&sc, a).map(|o| {
+                        format!(
+                            "{} is already used by \u{201c}{}\u{201d}.",
+                            sc.display(),
+                            o.label()
+                        )
+                    })
+                }
+            }
+            Target::Editor(c) => s.editor_conflict(&sc, c).map(|o| {
+                format!(
+                    "{} is already used by \u{201c}{}\u{201d}.",
+                    sc.display(),
+                    o.label()
+                )
+            }),
+        };
+        if let Some(msg) = problem {
+            rec.chord = None;
+            self.notice = Some((target, msg, Instant::now()));
+            self.schedule_notice_clear(cx);
+            cx.notify();
+            return;
+        }
+        rec.chord = Some(sc);
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// The key itself was released: save once no modifiers are still held.
+    fn key_up(&mut self, e: &KeyUpEvent, cx: &mut Context<Self>) {
+        if !e.keystroke.modifiers.modified() {
+            self.commit(cx);
+        }
+    }
+
+    /// Show held modifiers live; macOS often drops key-up for ⌘ chords, so releasing
+    /// the last modifier also saves.
+    fn modifiers_changed(&mut self, e: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        let Some(rec) = &mut self.recording else {
+            return;
+        };
+        rec.held = Mods::from_gpui(&e.modifiers);
+        if rec.held.any() {
+            cx.notify();
+        } else {
+            self.commit(cx);
+        }
+    }
+
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        let Some(rec) = &mut self.recording else {
+            return;
+        };
+        let Some(sc) = rec.chord.take() else {
+            cx.notify();
+            return;
+        };
+        let target = rec.target;
+        self.recording = None;
+        update_settings(cx, |st| match target {
+            Target::Global(a) => {
+                st.global.insert(a, Some(sc));
+            }
+            Target::Editor(c) => {
+                st.editor.insert(c, Some(sc));
+            }
+        });
+        cx.notify();
+    }
+
+    fn schedule_notice_clear(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(4200))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.notice
+                    .as_ref()
+                    .is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(4))
+                {
+                    v.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn nav(
+        &self,
+        tab: Tab,
+        ic: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let on = self.tab == tab;
+        h_flex()
+            .id(label)
+            .h(px(32.))
+            .px_2()
+            .gap_2()
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .bg(if on { c(0x3f3f46) } else { ca(0x00000000) })
+            .hover(|s| s.bg(c(if on { 0x3f3f46 } else { 0x27272a })))
+            .active(|s| s.bg(c(0x52525b)))
+            .child(icon(ic, 15.0, if on { TEXT } else { MUTED }))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .child(label),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tab = tab;
+                this.recording = None;
+                cx.notify();
+            }))
+    }
+
+    fn keycaps(glyphs: Vec<String>) -> impl IntoElement + use<> {
+        h_flex().gap(px(3.)).children(glyphs.into_iter().map(|g| {
+            div()
+                .min_w(px(22.))
+                .h(px(22.))
+                .px(px(6.))
+                .rounded(px(5.))
+                .bg(c(0x3f3f46))
+                .border_b_1()
+                .border_color(c(0x18181b))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(TEXT))
+                .child(g)
+        }))
+    }
+
+    fn shortcut_row(
+        &self,
+        target: Target,
+        label: &'static str,
+        current: Option<Shortcut>,
+        warning: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let live = self.recording.as_ref().filter(|r| r.target == target);
+        let recording = live.is_some();
+        // While recording: the chord if a key is down, otherwise the modifiers held so far.
+        let live_glyphs = live.map(|r| match &r.chord {
+            Some(sc) => sc.glyphs(),
+            None => r.held.glyphs(),
+        });
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(t, _, _)| *t == target)
+            .map(|(_, m, _)| m.clone());
+        let id_n = match target {
+            Target::Global(a) => a as usize,
+            Target::Editor(c) => 100 + c as usize,
+        };
+        let has = current.is_some();
+        let chip = div()
+            .id(("chip", id_n))
+            .h(px(30.))
+            .min_w(px(132.))
+            .px(px(6.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .border_1()
+            .map(|d| {
+                if recording {
+                    d.bg(c(ACCENT_DIM)).border_color(c(ACCENT))
+                } else {
+                    d.bg(c(0x27272a))
+                        .border_color(c(0x27272a))
+                        .hover(|s| s.border_color(c(0x52525b)))
+                        .active(|s| s.bg(c(0x3f3f46)))
+                }
+            })
+            .child(
+                if let Some(glyphs) = live_glyphs.filter(|g| !g.is_empty()) {
+                    Self::keycaps(glyphs).into_any_element()
+                } else if recording {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(ACCENT))
+                        .child("Press keys\u{2026}")
+                        .with_animation(
+                            ("rec-pulse", id_n),
+                            Animation::new(Duration::from_millis(1100))
+                                .repeat()
+                                .with_easing(pulsating_between(0.45, 1.0)),
+                            |d, t| d.opacity(t),
+                        )
+                        .into_any_element()
+                } else if let Some(sc) = &current {
+                    Self::keycaps(sc.glyphs()).into_any_element()
+                } else {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(FAINT))
+                        .child("Record shortcut")
+                        .into_any_element()
+                },
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.recording = if recording {
+                    None
+                } else {
+                    Some(Recording::new(target))
+                };
+                this.notice = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }));
+        let clear = div()
+            .id(("clear", id_n))
+            .size(px(24.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(!has, |d| d.invisible())
+            .hover(|s| s.bg(c(0x3f3f46)))
+            .child(icon("x", 13.0, FAINT))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Remove shortcut").build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.recording = None;
+                update_settings(cx, |st| match target {
+                    Target::Global(a) => {
+                        st.global.insert(a, None);
+                    }
+                    Target::Editor(c) => {
+                        st.editor.insert(c, None);
+                    }
+                });
+                cx.notify();
+            }));
+        v_flex()
+            .py(px(6.))
+            .child(
+                h_flex()
+                    .min_h(px(34.))
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(13.)).text_color(c(TEXT)).child(label))
+                    .child(h_flex().gap_1().items_center().child(chip).child(clear)),
+            )
+            .children(notice.map(|m| {
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(icon("circle-alert", 12.0, DANGER))
+                    .child(div().text_size(px(11.)).text_color(c(0xf87171)).child(m))
+                    .with_animation(
+                        "notice-in",
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t).mt(px(4.0 * t)),
+                    )
+            }))
+            .children(
+                warning
+                    .filter(|_| notice_is_none(&self.notice, target))
+                    .map(|w| {
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(icon("triangle-alert", 12.0, ORANGE))
+                            .child(div().text_size(px(11.)).text_color(c(0xfbbf24)).child(w))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn group(title: &'static str, sub: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
+        let n = rows.len();
+        v_flex()
+            .gap_2()
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
+                            .child(title),
+                    )
+                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child(sub)),
+            )
+            .child(
+                v_flex()
+                    .px(px(14.))
+                    .py(px(4.))
+                    .rounded(px(12.))
+                    .bg(c(0x1f1f22))
+                    .border_1()
+                    .border_color(c(0x27272a))
+                    .children(rows.into_iter().enumerate().map(move |(i, r)| {
+                        div()
+                            .when(i + 1 < n, |d| d.border_b_1().border_color(c(0x27272a)))
+                            .child(r)
+                    })),
+            )
+    }
+
+    fn shortcuts_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let s = settings(cx);
+        let failures: Vec<(GlobalAction, String)> = cx
+            .try_global::<Hotkeys>()
+            .map(|h| h.failed.clone())
+            .unwrap_or_default();
+        let global_rows: Vec<AnyElement> = GlobalAction::ALL
+            .into_iter()
+            .map(|a| {
+                let warn = failures
+                    .iter()
+                    .find(|(x, _)| *x == a)
+                    .map(|(_, m)| m.clone());
+                self.shortcut_row(
+                    Target::Global(a),
+                    a.label(),
+                    s.global.get(&a).cloned().flatten(),
+                    warn,
+                    cx,
+                )
+            })
+            .collect();
+        let editor_rows: Vec<AnyElement> = EditorCommand::ALL
+            .into_iter()
+            .map(|c| {
+                self.shortcut_row(
+                    Target::Editor(c),
+                    c.label(),
+                    s.editor.get(&c).cloned().flatten(),
+                    None,
+                    cx,
+                )
+            })
+            .collect();
+        v_flex()
+            .gap_6()
+            .child(Self::group(
+                "Global",
+                "Work from any app while Rec is running.",
+                global_rows,
+            ))
+            .child(Self::group(
+                "Editor",
+                "Work while an editor window is focused.",
+                editor_rows,
+            ))
+            .child(
+                h_flex().justify_end().child(
+                    div()
+                        .id("reset-shortcuts")
+                        .h(px(30.))
+                        .px_3()
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(c(0x27272a))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(0x3f3f46)))
+                        .active(|s| s.bg(c(0x52525b)))
+                        .child(icon("rotate-ccw", 13.0, MUTED))
+                        .child(div().text_size(px(12.)).child("Restore defaults"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.recording = None;
+                            update_settings(cx, |st| st.reset_shortcuts());
+                            cx.notify();
+                        })),
+                ),
+            )
+    }
+
+    fn volume_slider(
+        &self,
+        volume: f32,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let b = self.volume_bounds.clone();
+        slider_body(
+            volume,
+            self.dragging_volume,
+            "Volume".into(),
+            format!("{}%", (volume * 100.0).round() as i32).into(),
+        )
+        .id("volume")
+        .when(!enabled, |d| d.opacity(0.4))
+        .child(
+            canvas(
+                move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                this.dragging_volume = true;
+                this.set_volume_from(e.position.x, cx);
+            }),
+        )
+    }
+
+    fn set_volume_from(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(b) = *self.volume_bounds.borrow() else {
+            return;
+        };
+        let f = ((f32::from(x) - f32::from(b.origin.x)) / f32::from(b.size.width).max(1.0))
+            .clamp(0.0, 1.0);
+        let f = (f * 20.0).round() / 20.0;
+        update_settings(cx, |s| s.sounds.volume = f);
+        cx.notify();
+    }
+
+    fn sounds_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let s = settings(cx).sounds;
+        let enabled = s.enabled;
+        let volume = s.volume;
+        let master = h_flex()
+            .min_h(px(44.))
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .child(div().text_size(px(13.)).child("Play sounds"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(FAINT))
+                            .child("Shutter, countdown, recording and export cues."),
+                    ),
+            )
+            .child(
+                Switch::new("sounds-on")
+                    .checked(enabled)
+                    .on_change(cx.listener(|_, v: &bool, _, cx| {
+                        let v = *v;
+                        update_settings(cx, |s| s.sounds.enabled = v);
+                    })),
+            )
+            .into_any_element();
+        let vol = div()
+            .py_2()
+            .child(self.volume_slider(volume, enabled, cx))
+            .into_any_element();
+        let mut rows = vec![master, vol];
+        for ev in SoundEvent::ALL {
+            let current = s.file_for(ev);
+            let open = self.open_sound == Some(ev);
+            let label = current
+                .as_deref()
+                .map(sound_name)
+                .unwrap_or("None")
+                .to_string();
+            let cur2 = current.clone();
+            let row = v_flex()
+                .py(px(6.))
+                .when(!enabled, |d| d.opacity(0.45))
+                .child(
+                    h_flex()
+                        .min_h(px(34.))
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(px(13.)).child(ev.label()))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(("play", ev as usize))
+                                        .size(px(28.))
+                                        .rounded(px(7.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(cur2.is_none(), |d| d.invisible())
+                                        .hover(|s| s.bg(c(0x3f3f46)))
+                                        .active(|s| s.bg(c(0x52525b)))
+                                        .child(icon("play", 12.0, MUTED))
+                                        .on_click(move |_, _, _| {
+                                            if let Some(f) = &cur2 {
+                                                crate::sound::play_file(f, volume.max(0.15));
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id(("pick", ev as usize))
+                                        .h(px(28.))
+                                        .min_w(px(132.))
+                                        .px_3()
+                                        .gap_2()
+                                        .items_center()
+                                        .justify_between()
+                                        .rounded(px(8.))
+                                        .bg(c(if open { 0x3f3f46 } else { 0x27272a }))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(0x3f3f46)))
+                                        .child(div().text_size(px(12.)).child(label))
+                                        .child(icon(
+                                            if open { "chevron-up" } else { "chevron-down" },
+                                            12.0,
+                                            MUTED,
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_sound = if this.open_sound == Some(ev) {
+                                                None
+                                            } else {
+                                                Some(ev)
+                                            };
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .when(open, |d| {
+                    let mut grid = h_flex().flex_wrap().gap(px(6.)).pt_2().pb_1();
+                    let opts: Vec<(Option<&'static str>, &'static str)> =
+                        std::iter::once((None, "None"))
+                            .chain(SOUND_CHOICES.iter().map(|(f, n)| (Some(*f), *n)))
+                            .collect();
+                    for (i, (file, name)) in opts.into_iter().enumerate() {
+                        let sel = current.as_deref() == file;
+                        grid = grid.child(
+                            h_flex()
+                                .id(("opt", ev as usize * 100 + i))
+                                .h(px(26.))
+                                .px_3()
+                                .gap_1()
+                                .items_center()
+                                .rounded(px(13.))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(c(if sel { ACCENT } else { 0x3f3f46 }))
+                                .bg(c(if sel { ACCENT_DIM } else { 0x27272a }))
+                                .hover(|s| s.bg(c(if sel { ACCENT_DIM } else { 0x3f3f46 })))
+                                .active(|s| s.opacity(0.8))
+                                .text_size(px(11.))
+                                .text_color(c(if sel { ACCENT } else { TEXT }))
+                                .child(name)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    if let Some(f) = file {
+                                        crate::sound::play_file(f, volume.max(0.15));
+                                    }
+                                    update_settings(cx, |s| {
+                                        s.sounds.events.insert(ev, file.map(str::to_string));
+                                    });
+                                })),
+                        );
+                    }
+                    d.child(grid.with_animation(
+                        ("grid-in", ev as usize),
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t),
+                    ))
+                })
+                .into_any_element();
+            rows.push(row);
+        }
+        v_flex().gap_6().child(Self::group(
+            "Sounds",
+            "Choose what Rec plays for each event.",
+            rows,
+        ))
+    }
+
+    fn capture_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let s = settings(cx);
+        let mut seg = h_flex().gap_1().p(px(3.)).rounded(px(9.)).bg(c(0x09090b));
+        for (i, (label, secs)) in [("Off", 0u32), ("3s", 3), ("5s", 5), ("10s", 10)]
+            .into_iter()
+            .enumerate()
+        {
+            let on = s.countdown == secs;
+            seg = seg.child(
+                div()
+                    .id(("cd", i))
+                    .h(px(26.))
+                    .px_3()
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .bg(if on { c(0x3f3f46) } else { ca(0x00000000) })
+                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .hover(|st| st.text_color(c(TEXT)))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.countdown = secs)),
+                    ),
+            );
+        }
+        let row = h_flex()
+            .min_h(px(48.))
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .child(div().text_size(px(13.)).child("Countdown before capture"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(FAINT))
+                            .child("Also set from the Timer button in the capture bar."),
+                    ),
+            )
+            .child(seg)
+            .into_any_element();
+        let path = Settings::path().display().to_string();
+        let info = h_flex()
+            .min_h(px(44.))
+            .items_center()
+            .justify_between()
+            .child(div().text_size(px(13.)).child("Settings file"))
+            .child(div().text_size(px(11.)).text_color(c(FAINT)).child(path))
+            .into_any_element();
+        v_flex().gap_6().child(Self::group(
+            "Capture",
+            "Defaults for new captures.",
+            vec![row, info],
+        ))
+    }
+}
+
+fn notice_is_none(n: &Option<(Target, String, Instant)>, t: Target) -> bool {
+    !n.as_ref().is_some_and(|(x, _, _)| *x == t)
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let problem = cx
+            .try_global::<AppSettings>()
+            .and_then(|s| s.problem.clone());
+        let body = match self.tab {
+            Tab::Shortcuts => self.shortcuts_tab(cx).into_any_element(),
+            Tab::Sounds => self.sounds_tab(cx).into_any_element(),
+            Tab::Capture => self.capture_tab(cx).into_any_element(),
+        };
+        let title = match self.tab {
+            Tab::Shortcuts => "Shortcuts",
+            Tab::Sounds => "Sounds",
+            Tab::Capture => "Capture",
+        };
+        h_flex()
+            .id("settings-root")
+            .size_full()
+            .bg(c(BASE))
+            .text_color(c(TEXT))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key_down(e, cx)))
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| this.key_up(e, cx)))
+            .on_modifiers_changed(
+                cx.listener(|this, e: &ModifiersChangedEvent, _, cx| this.modifiers_changed(e, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.dragging_volume {
+                    this.set_volume_from(e.position.x, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.dragging_volume {
+                        this.dragging_volume = false;
+                        let v = settings(cx).sounds.volume;
+                        crate::sound::play_file("timer-tick.mp3", v);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dragging_volume = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                v_flex()
+                    .w(px(200.))
+                    .h_full()
+                    .pt(px(52.))
+                    .px(px(12.))
+                    .gap_1()
+                    .bg(c(0x111113))
+                    .border_r_1()
+                    .border_color(c(0x27272a))
+                    .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
+                    .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
+                    .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
+            )
+            .child(
+                v_flex()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .px(px(28.))
+                    .pt(px(44.))
+                    .pb(px(28.))
+                    .gap_5()
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(problem.map(|p| {
+                        div()
+                            .p_3()
+                            .rounded(px(10.))
+                            .bg(c(0x2a1a12))
+                            .border_1()
+                            .border_color(c(0x7c2d12))
+                            .text_size(px(12.))
+                            .text_color(c(0xfdba74))
+                            .child(p)
+                    }))
+                    .child(body),
+            )
+    }
+}

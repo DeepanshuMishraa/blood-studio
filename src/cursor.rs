@@ -1,0 +1,316 @@
+//! Recorded pointer track: spring smoothing, click detection, auto-zoom blocks.
+
+use crate::project::{CursorMotion, Source, ZoomBlock};
+use serde::Deserialize;
+use std::path::Path;
+
+#[derive(Deserialize)]
+struct RawFile {
+    events: Vec<RawEvent>,
+}
+
+#[derive(Deserialize)]
+struct RawEvent {
+    t: f64,
+    x: f32,
+    y: f32,
+    k: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pt {
+    pub t: f64,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Sample {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+}
+
+const HZ: f64 = 240.0;
+
+pub struct CursorTrack {
+    pub raw: Vec<Pt>,
+    pub clicks: Vec<Pt>,
+    pub releases: Vec<Pt>,
+    smooth: Vec<Sample>,
+    follow: Vec<(f32, f32)>,
+    motion: Option<CursorMotion>,
+    duration: f64,
+}
+
+impl CursorTrack {
+    pub fn load(path: &Path, src: &Source) -> Option<CursorTrack> {
+        let f: RawFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        Some(CursorTrack::from_events(
+            f.events.into_iter().map(|e| (e.t, e.x, e.y, e.k)).collect(),
+            src,
+        ))
+    }
+
+    pub fn from_events(events: Vec<(f64, f32, f32, String)>, src: &Source) -> CursorTrack {
+        let (pw, ph) = (src.points_w.max(1.0), src.points_h.max(1.0));
+        let mut raw = vec![];
+        let mut clicks = vec![];
+        let mut releases = vec![];
+        for (t, x, y, k) in events {
+            let p = Pt {
+                t,
+                x: (x / pw).clamp(0.0, 1.0),
+                y: (y / ph).clamp(0.0, 1.0),
+            };
+            match k.as_str() {
+                "down" => clicks.push(p),
+                "up" => releases.push(p),
+                _ => {}
+            }
+            if k != "scroll" {
+                raw.push(p);
+            }
+        }
+        raw.sort_by(|a, b| a.t.total_cmp(&b.t));
+        CursorTrack {
+            raw,
+            clicks,
+            releases,
+            smooth: vec![],
+            follow: vec![],
+            motion: None,
+            duration: src.duration,
+        }
+    }
+
+    fn raw_at(&self, t: f64) -> (f32, f32) {
+        if self.raw.is_empty() {
+            return (0.5, 0.5);
+        }
+        let i = self.raw.partition_point(|p| p.t <= t);
+        if i == 0 {
+            return (self.raw[0].x, self.raw[0].y);
+        }
+        if i >= self.raw.len() {
+            let l = self.raw[self.raw.len() - 1];
+            return (l.x, l.y);
+        }
+        let (a, b) = (self.raw[i - 1], self.raw[i]);
+        let f = ((t - a.t) / (b.t - a.t).max(1e-6)) as f32;
+        (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+    }
+
+    /// Run the spring (and the slower camera-follow filter) over the whole recording.
+    pub fn rebuild(&mut self, m: CursorMotion) {
+        if self.motion == Some(m) && !self.smooth.is_empty() {
+            return;
+        }
+        let n = (self.duration * HZ).ceil() as usize + 1;
+        let dt = (1.0 / HZ) as f32;
+        let k = m.snappiness.max(1.0);
+        let c = m.drag.max(0.0);
+        let mass = m.weight.max(0.05);
+        let (x0, y0) = self.raw_at(0.0);
+        let mut s = Sample {
+            x: x0,
+            y: y0,
+            vx: 0.0,
+            vy: 0.0,
+        };
+        let mut f = (x0, y0);
+        self.smooth = Vec::with_capacity(n);
+        self.follow = Vec::with_capacity(n);
+        for i in 0..n {
+            let (tx, ty) = self.raw_at(i as f64 / HZ);
+            // Sub-step for stability at high stiffness.
+            for _ in 0..2 {
+                let h = dt / 2.0;
+                let ax = (k * (tx - s.x) - c * s.vx) / mass;
+                let ay = (k * (ty - s.y) - c * s.vy) / mass;
+                s.vx += ax * h;
+                s.vy += ay * h;
+                s.x += s.vx * h;
+                s.y += s.vy * h;
+            }
+            // Camera follow: exponential low-pass, tau ~0.45 s.
+            let a = 1.0 - (-dt / 0.45).exp();
+            f.0 += (s.x - f.0) * a;
+            f.1 += (s.y - f.1) * a;
+            self.smooth.push(s);
+            self.follow.push(f);
+        }
+        self.motion = Some(m);
+    }
+
+    fn idx(&self, t: f64) -> (usize, f32) {
+        let p = (t.max(0.0) * HZ).min((self.smooth.len().max(1) - 1) as f64);
+        let i = p.floor() as usize;
+        (i, (p - i as f64) as f32)
+    }
+
+    /// Smoothed position (source-normalised) and velocity (per second).
+    pub fn at(&self, t: f64) -> Option<(f32, f32, f32, f32)> {
+        if self.smooth.is_empty() {
+            return None;
+        }
+        let (i, f) = self.idx(t);
+        let a = self.smooth[i];
+        let b = self.smooth[(i + 1).min(self.smooth.len() - 1)];
+        Some((
+            a.x + (b.x - a.x) * f,
+            a.y + (b.y - a.y) * f,
+            a.vx + (b.vx - a.vx) * f,
+            a.vy + (b.vy - a.vy) * f,
+        ))
+    }
+
+    pub fn follow_at(&self, t: f64) -> Option<(f32, f32)> {
+        if self.follow.is_empty() {
+            return None;
+        }
+        let (i, f) = self.idx(t);
+        let a = self.follow[i];
+        let b = self.follow[(i + 1).min(self.follow.len() - 1)];
+        Some((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f))
+    }
+
+    pub fn pressed(&self, t: f64) -> bool {
+        let down = self.clicks.partition_point(|c| c.t <= t);
+        if down == 0 {
+            return false;
+        }
+        let last = self.clicks[down - 1].t;
+        !self.releases.iter().any(|r| r.t > last && r.t <= t)
+    }
+
+    /// Click ripples alive at `t`: (x, y, age 0..1).
+    pub fn ripples(&self, t: f64) -> Vec<(f32, f32, f32)> {
+        const LIFE: f64 = 0.55;
+        self.clicks
+            .iter()
+            .filter(|c| t >= c.t && t - c.t < LIFE)
+            .map(|c| (c.x, c.y, ((t - c.t) / LIFE) as f32))
+            .collect()
+    }
+
+    /// Zoom regions around click activity: clicks closer than 2.5s share one block.
+    pub fn auto_blocks(&self, duration: f64, scale: f32) -> Vec<ZoomBlock> {
+        let mut blocks: Vec<ZoomBlock> = vec![];
+        for c in &self.clicks {
+            let (s, e) = ((c.t - 0.7).max(0.0), (c.t + 1.6).min(duration));
+            if e - s < 0.3 {
+                continue;
+            }
+            match blocks.last_mut() {
+                Some(b) if s <= b.end + 1.0 => b.end = e.max(b.end),
+                _ => blocks.push(ZoomBlock {
+                    start: s,
+                    end: e,
+                    scale,
+                    focus: None,
+                }),
+            }
+        }
+        blocks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::SourceKind;
+
+    fn src() -> Source {
+        Source {
+            kind: SourceKind::Recording,
+            width: 100,
+            height: 100,
+            fps: 60.0,
+            duration: 10.0,
+            has_camera: false,
+            camera_offset: 0.0,
+            has_system_audio: false,
+            has_mic: false,
+            points_w: 100.0,
+            points_h: 100.0,
+        }
+    }
+
+    fn track(events: &[(f64, f32, f32, &str)]) -> CursorTrack {
+        CursorTrack::from_events(
+            events
+                .iter()
+                .map(|(t, x, y, k)| (*t, *x, *y, k.to_string()))
+                .collect(),
+            &src(),
+        )
+    }
+
+    #[test]
+    fn spring_converges_to_target() {
+        let mut t = track(&[(0.0, 10.0, 10.0, "move"), (0.1, 90.0, 90.0, "move")]);
+        t.rebuild(CursorMotion::DEFAULT);
+        let (x, y, _, _) = t.at(3.0).unwrap();
+        assert!(
+            (x - 0.9).abs() < 0.01 && (y - 0.9).abs() < 0.01,
+            "got {x},{y}"
+        );
+    }
+
+    #[test]
+    fn spring_lags_behind_raw_motion() {
+        let mut t = track(&[(0.0, 0.0, 0.0, "move"), (0.05, 100.0, 100.0, "move")]);
+        t.rebuild(CursorMotion::DEFAULT);
+        let (x, _, vx, _) = t.at(0.05).unwrap();
+        assert!(
+            x < 0.9,
+            "smoothed cursor should trail the raw jump, got {x}"
+        );
+        assert!(vx > 0.0);
+    }
+
+    #[test]
+    fn weight_slows_response() {
+        let ev = [(0.0, 0.0, 0.0, "move"), (0.01, 100.0, 0.0, "move")];
+        let mut light = track(&ev);
+        let mut heavy = track(&ev);
+        light.rebuild(CursorMotion {
+            weight: 0.5,
+            ..CursorMotion::DEFAULT
+        });
+        heavy.rebuild(CursorMotion {
+            weight: 2.4,
+            ..CursorMotion::DEFAULT
+        });
+        assert!(light.at(0.2).unwrap().0 > heavy.at(0.2).unwrap().0);
+    }
+
+    #[test]
+    fn pressed_tracks_down_and_up() {
+        let t = track(&[(1.0, 5.0, 5.0, "down"), (2.0, 5.0, 5.0, "up")]);
+        assert!(!t.pressed(0.5));
+        assert!(t.pressed(1.5));
+        assert!(!t.pressed(2.5));
+    }
+
+    #[test]
+    fn nearby_clicks_merge_into_one_zoom_block() {
+        let t = track(&[
+            (2.0, 1.0, 1.0, "down"),
+            (3.0, 1.0, 1.0, "down"),
+            (8.0, 1.0, 1.0, "down"),
+        ]);
+        let b = t.auto_blocks(10.0, 1.8);
+        assert_eq!(b.len(), 2);
+        assert!(b[0].end >= 4.5);
+    }
+
+    #[test]
+    fn ripples_expire() {
+        let t = track(&[(1.0, 50.0, 50.0, "down")]);
+        assert_eq!(t.ripples(1.2).len(), 1);
+        assert!(t.ripples(2.0).is_empty());
+    }
+}

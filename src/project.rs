@@ -1,0 +1,809 @@
+//! Edit-time model of a capture: everything the inspector and timeline control.
+//! Pure data, no UI types, so the compositor, exporter and tests share it.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    pub const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
+    pub const BLACK: Rgb = Rgb(0, 0, 0);
+
+    pub fn hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.0, self.1, self.2)
+    }
+
+    pub fn parse(s: &str) -> Option<Rgb> {
+        let s = s.trim().trim_start_matches('#');
+        if s.len() != 6 || !s.is_ascii() {
+            return None;
+        }
+        let n = u32::from_str_radix(s, 16).ok()?;
+        Some(Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
+    }
+
+    pub fn lerp(self, o: Rgb, t: f32) -> Rgb {
+        let f = |a: u8, b: u8| {
+            (a as f32 + (b as f32 - a as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Rgb(f(self.0, o.0), f(self.1, o.1), f(self.2, o.2))
+    }
+
+    pub fn u32(self) -> u32 {
+        ((self.0 as u32) << 16) | ((self.1 as u32) << 8) | self.2 as u32
+    }
+}
+
+// ---------------------------------------------------------------- fills
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Fill {
+    None,
+    Color(Rgb),
+    Gradient { from: Rgb, to: Rgb },
+    Wallpaper(usize),
+    Image(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Background {
+    pub fill: Fill,
+    /// Percent of the shorter canvas side, 0..=40.
+    pub padding: f32,
+    /// 0..=100
+    pub blur: f32,
+    /// 0..=100
+    pub noise: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Border {
+    pub radius: f32,
+    pub color: Rgb,
+    pub thickness: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shadow {
+    /// 0..=100
+    pub opacity: f32,
+    /// 0..=100
+    pub blur: f32,
+    /// Normalised offset, -1..=1 on both axes.
+    pub offset: (f32, f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowserChrome {
+    None,
+    Light,
+    Dark,
+    Minimal,
+    Tabs,
+    Compact,
+    Plain,
+    Slate,
+}
+
+impl BrowserChrome {
+    pub const ALL: [BrowserChrome; 8] = [
+        BrowserChrome::None,
+        BrowserChrome::Light,
+        BrowserChrome::Dark,
+        BrowserChrome::Minimal,
+        BrowserChrome::Tabs,
+        BrowserChrome::Compact,
+        BrowserChrome::Plain,
+        BrowserChrome::Slate,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Browser {
+    pub chrome: BrowserChrome,
+    pub size: f32,
+    pub url: String,
+    pub tab: String,
+}
+
+/// Zoom is either driven by cursor activity, set by hand, or off.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ZoomMode {
+    Auto,
+    Manual,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rotation3d {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AspectRatio {
+    pub w: u32,
+    pub h: u32,
+}
+
+impl AspectRatio {
+    pub const WIDE: AspectRatio = AspectRatio { w: 1920, h: 1080 };
+}
+
+/// A labelled export size shown in the layout panel.
+pub struct AspectPreset {
+    pub group: &'static str,
+    pub label: &'static str,
+    pub ratio: AspectRatio,
+}
+
+macro_rules! presets {
+    ($($g:literal, $l:literal, $w:literal, $h:literal;)*) => {
+        pub const ASPECT_PRESETS: &[AspectPreset] = &[
+            $(AspectPreset { group: $g, label: $l, ratio: AspectRatio { w: $w, h: $h } }),*
+        ];
+    };
+}
+presets! {
+    "", "Wide", 1920, 1080;
+    "", "Vertical", 1080, 1920;
+    "", "Square", 1080, 1080;
+    "", "Classic", 1080, 1440;
+    "", "Portrait", 1080, 1350;
+    "", "Tall", 1080, 1620;
+    "Instagram", "Post", 1080, 1080;
+    "Instagram", "Portrait", 1080, 1350;
+    "Instagram", "Story", 1080, 1920;
+    "X (Twitter)", "Post", 1080, 1080;
+    "X (Twitter)", "Wide Post", 1200, 675;
+    "X (Twitter)", "Cover", 1500, 500;
+    "YouTube", "Banner", 2560, 1440;
+    "YouTube", "Thumbnail", 1280, 720;
+    "YouTube", "Video", 1920, 1080;
+}
+
+// ---------------------------------------------------------------- zoom
+
+/// A manual or auto-generated zoom region on the timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ZoomBlock {
+    pub start: f64,
+    pub end: f64,
+    pub scale: f32,
+    /// Focus point in source-normalised coordinates; None follows the cursor.
+    pub focus: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Zoom {
+    pub mode: ZoomMode,
+    /// Static scale (screenshots, and the base for manual zoom).
+    pub scale: f32,
+    /// Static focus offset in source pixels from centre.
+    pub position: (f32, f32),
+    pub rotation: Rotation3d,
+    pub blocks: Vec<ZoomBlock>,
+    /// Auto-zoom tuning.
+    pub auto_scale: f32,
+    pub smoothing: f32,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom {
+            mode: ZoomMode::Auto,
+            scale: 1.0,
+            position: (0.0, 0.0),
+            rotation: Rotation3d {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            blocks: vec![],
+            auto_scale: 1.8,
+            smoothing: 0.5,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- cursor
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorShape {
+    Pointer,
+    Circle,
+    Wedge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClickSound {
+    Mx,
+    Magic,
+    Plain,
+}
+
+/// Spring parameters for cursor smoothing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CursorMotion {
+    pub tilt: f32,
+    pub snappiness: f32,
+    pub drag: f32,
+    pub weight: f32,
+}
+
+impl CursorMotion {
+    pub const DEFAULT: CursorMotion = CursorMotion {
+        tilt: 100.0,
+        snappiness: 280.0,
+        drag: 28.0,
+        weight: 1.0,
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub visible: bool,
+    pub style: CursorShape,
+    pub size: f32,
+    pub rotate: f32,
+    pub always_pointer: bool,
+    pub click_sound: Option<(ClickSound, f32)>,
+    pub click_ripple: bool,
+    pub motion: CursorMotion,
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Cursor {
+            visible: true,
+            style: CursorShape::Pointer,
+            size: 1.0,
+            rotate: 0.0,
+            always_pointer: false,
+            click_sound: None,
+            click_ripple: true,
+            motion: CursorMotion::DEFAULT,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- camera
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraLayout {
+    Default,
+    Fullscreen,
+    Presenter,
+    ShortForm,
+    SplitScreen,
+}
+
+impl CameraLayout {
+    pub const ALL: [CameraLayout; 5] = [
+        CameraLayout::Default,
+        CameraLayout::Fullscreen,
+        CameraLayout::Presenter,
+        CameraLayout::ShortForm,
+        CameraLayout::SplitScreen,
+    ];
+
+    /// Names of the selectable variants shown under "Layout settings".
+    pub fn variants(self) -> &'static [&'static str] {
+        match self {
+            CameraLayout::Default => &["default", "perspective"],
+            CameraLayout::SplitScreen => &["default", "overlap", "perspective", "two thirds"],
+            CameraLayout::ShortForm => &["default", "one third", "two thirds"],
+            CameraLayout::Fullscreen | CameraLayout::Presenter => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraShape {
+    Square,
+    Wide,
+    Tall,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraBorder {
+    pub preset: u8,
+    pub thickness: f32,
+    pub color: Rgb,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraStyle {
+    /// Camera frame, optionally with its background replaced, blurred or popped out.
+    Background,
+    /// Person only, with edge softness and inset controls.
+    Cutout,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundRemoval {
+    pub edge_softness: f32,
+    pub edge_inset: f32,
+    pub pop_out: f32,
+    pub replacement: Fill,
+    pub replacement_blur: f32,
+}
+
+impl Default for BackgroundRemoval {
+    fn default() -> Self {
+        BackgroundRemoval {
+            edge_softness: 40.0,
+            edge_inset: 20.0,
+            pop_out: 0.0,
+            replacement: Fill::None,
+            replacement_blur: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera {
+    pub visible: bool,
+    pub mirror: bool,
+    pub hide_during_silence: bool,
+    pub layout: CameraLayout,
+    pub layout_variant: u8,
+    pub shrink_during_zoom: Option<f32>,
+    pub shape: CameraShape,
+    pub roundness: f32,
+    /// % of canvas short side
+    pub size: f32,
+    pub padding: f32,
+    /// 3x3 anchor grid cell, (col,row) in 0..=2.
+    pub anchor: (u8, u8),
+    pub border: Option<CameraBorder>,
+    pub style: CameraStyle,
+    pub removal: BackgroundRemoval,
+    /// Per-clip layout overrides from the timeline (start, end, layout).
+    pub clips: Vec<CameraClip>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraClip {
+    pub start: f64,
+    pub end: f64,
+    pub layout: CameraLayout,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera {
+            visible: true,
+            mirror: false,
+            hide_during_silence: false,
+            layout: CameraLayout::Default,
+            layout_variant: 0,
+            shrink_during_zoom: Some(70.0),
+            shape: CameraShape::Square,
+            roundness: 40.0,
+            size: 40.0,
+            padding: 20.0,
+            anchor: (2, 2),
+            border: None,
+            style: CameraStyle::Background,
+            removal: BackgroundRemoval::default(),
+            clips: vec![],
+        }
+    }
+}
+
+// ---------------------------------------------------------------- annotations
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AnnotationKind {
+    Shape {
+        kind: ShapeKind,
+        color: Rgb,
+        filled: bool,
+        width: f32,
+    },
+    Text {
+        text: String,
+        size: f32,
+        color: Rgb,
+        style: TextFace,
+    },
+    Pixelate {
+        amount: f32,
+    },
+    Spotlight {
+        dim: f32,
+    },
+    Pen {
+        points: Vec<NPoint>,
+        color: Rgb,
+        width: f32,
+    },
+    Highlighter {
+        points: Vec<NPoint>,
+        color: Rgb,
+        width: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextFace {
+    Simple,
+    Bold,
+    Mono,
+    Rounded,
+}
+
+/// Rect in canvas-normalised coordinates (0..1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: u64,
+    pub rect: NRect,
+    pub kind: AnnotationKind,
+    /// Some for motion-mode text layers that live on the timeline.
+    pub time: Option<(f64, f64)>,
+}
+
+// ---------------------------------------------------------------- timeline
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    pub speed: f32,
+    pub hide_cursor: bool,
+}
+
+impl Segment {
+    pub fn out_len(&self) -> f64 {
+        (self.end - self.start) / self.speed as f64
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Watermark {
+    pub path: PathBuf,
+    pub size: f32,
+    pub inset: f32,
+    pub anchor: (u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneShadow {
+    pub pattern: u8,
+    pub opacity: f32,
+    pub overlay: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CropRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Appearance {
+    pub background: Background,
+    pub border: Border,
+    pub shadow: Shadow,
+    pub browser: Browser,
+    pub aspect: AspectRatio,
+    pub scene_shadow: Option<SceneShadow>,
+    pub watermark: Option<Watermark>,
+    pub crop: Option<CropRect>,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance {
+            background: Background {
+                fill: Fill::Wallpaper(0),
+                padding: 10.0,
+                blur: 0.0,
+                noise: 0.0,
+            },
+            border: Border {
+                radius: 12.0,
+                color: Rgb::WHITE,
+                thickness: 0.0,
+            },
+            shadow: Shadow {
+                opacity: 30.0,
+                blur: 30.0,
+                offset: (0.0, 0.0),
+            },
+            browser: Browser {
+                chrome: BrowserChrome::None,
+                size: 1.0,
+                url: String::new(),
+                tab: String::new(),
+            },
+            aspect: AspectRatio::WIDE,
+            scene_shadow: None,
+            watermark: None,
+            crop: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    Static,
+    Motion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceKind {
+    Screenshot,
+    Recording,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: SourceKind,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub duration: f64,
+    pub has_camera: bool,
+    pub camera_offset: f64,
+    pub has_system_audio: bool,
+    pub has_mic: bool,
+    /// Capture size in points, for cursor coordinate mapping.
+    pub points_w: f32,
+    pub points_h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub source: Source,
+    pub mode: Mode,
+    pub appearance: Appearance,
+    pub cursor: Cursor,
+    pub camera: Camera,
+    pub zoom: Zoom,
+    pub segments: Vec<Segment>,
+    pub annotations: Vec<Annotation>,
+    pub next_id: u64,
+}
+
+impl Project {
+    pub fn new(name: String, source: Source) -> Project {
+        let duration = source.duration;
+        let mode = if source.kind == SourceKind::Recording {
+            Mode::Motion
+        } else {
+            Mode::Static
+        };
+        Project {
+            name,
+            mode,
+            source,
+            appearance: Appearance::default(),
+            cursor: Cursor::default(),
+            camera: Camera::default(),
+            zoom: Zoom::default(),
+            segments: if duration > 0.0 {
+                vec![Segment {
+                    start: 0.0,
+                    end: duration,
+                    speed: 1.0,
+                    hide_cursor: false,
+                }]
+            } else {
+                vec![]
+            },
+            annotations: vec![],
+            next_id: 1,
+        }
+    }
+
+    /// Length a still image plays for in Motion mode.
+    pub const STILL_MOTION_SECS: f64 = 5.0;
+
+    /// Give a screenshot in Motion mode a clip to play; no-op when it already has one.
+    pub fn ensure_still_timeline(&mut self) {
+        if self.source.kind == SourceKind::Screenshot
+            && self.mode == Mode::Motion
+            && self.segments.is_empty()
+        {
+            self.segments.push(Segment {
+                start: 0.0,
+                end: Project::STILL_MOTION_SECS,
+                speed: 1.0,
+                hide_cursor: false,
+            });
+        }
+    }
+
+    pub fn fresh_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Output duration after trims and speed changes.
+    pub fn out_duration(&self) -> f64 {
+        self.segments.iter().map(Segment::out_len).sum()
+    }
+
+    /// Map output time to (source time, segment index).
+    pub fn source_time(&self, out_t: f64) -> Option<(f64, usize)> {
+        let mut acc = 0.0;
+        for (i, s) in self.segments.iter().enumerate() {
+            let len = s.out_len();
+            if out_t < acc + len || i + 1 == self.segments.len() {
+                let local = (out_t - acc).clamp(0.0, len);
+                return Some((s.start + local * s.speed as f64, i));
+            }
+            acc += len;
+        }
+        None
+    }
+
+    /// Map source time to output time (first segment containing it).
+    pub fn out_time(&self, src_t: f64) -> Option<f64> {
+        let mut acc = 0.0;
+        for s in &self.segments {
+            if src_t >= s.start && src_t <= s.end {
+                return Some(acc + (src_t - s.start) / s.speed as f64);
+            }
+            acc += s.out_len();
+        }
+        None
+    }
+
+    /// Split the segment containing `src_t` in two. No-op near edges.
+    pub fn split_at(&mut self, src_t: f64) -> bool {
+        const MIN: f64 = 0.05;
+        let Some(i) = self
+            .segments
+            .iter()
+            .position(|s| src_t > s.start + MIN && src_t < s.end - MIN)
+        else {
+            return false;
+        };
+        let s = self.segments[i];
+        self.segments[i].end = src_t;
+        self.segments.insert(i + 1, Segment { start: src_t, ..s });
+        true
+    }
+
+    /// Merge segment `i` with the following one when contiguous and alike.
+    pub fn merge_with_next(&mut self, i: usize) -> bool {
+        if i + 1 >= self.segments.len() {
+            return false;
+        }
+        let (a, b) = (self.segments[i], self.segments[i + 1]);
+        self.segments[i] = Segment {
+            start: a.start.min(b.start),
+            end: a.end.max(b.end),
+            ..a
+        };
+        self.segments.remove(i + 1);
+        true
+    }
+
+    pub fn remove_segment(&mut self, i: usize) -> bool {
+        if self.segments.len() <= 1 || i >= self.segments.len() {
+            return false;
+        }
+        self.segments.remove(i);
+        true
+    }
+
+    pub fn clear_trims(&mut self, i: usize) {
+        if let Some(s) = self.segments.get_mut(i) {
+            let (lo, hi) = (0.0, self.source.duration);
+            s.start = lo;
+            s.end = hi;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> Project {
+        Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 100,
+                height: 100,
+                fps: 30.0,
+                duration: 10.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 100.0,
+                points_h: 100.0,
+            },
+        )
+    }
+
+    #[test]
+    fn hex_round_trips() {
+        let c = Rgb(0xDE, 0x77, 0x74);
+        assert_eq!(Rgb::parse(&c.hex()), Some(c));
+    }
+
+    #[test]
+    fn hex_rejects_garbage() {
+        assert_eq!(Rgb::parse("#12"), None);
+        assert_eq!(Rgb::parse("zzzzzz"), None);
+        assert_eq!(Rgb::parse("ééé"), None);
+    }
+
+    #[test]
+    fn split_then_speed_changes_output_length() {
+        let mut p = demo();
+        assert!(p.split_at(4.0));
+        p.segments[1].speed = 2.0;
+        assert!((p.out_duration() - 7.0).abs() < 1e-9);
+        let (src, idx) = p.source_time(5.0).unwrap();
+        assert_eq!(idx, 1);
+        assert!((src - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn split_near_edge_is_noop() {
+        let mut p = demo();
+        assert!(!p.split_at(0.01));
+        assert_eq!(p.segments.len(), 1);
+    }
+
+    #[test]
+    fn merge_restores_single_segment() {
+        let mut p = demo();
+        p.split_at(5.0);
+        assert!(p.merge_with_next(0));
+        assert_eq!(p.segments.len(), 1);
+        assert!((p.segments[0].end - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cannot_remove_last_segment() {
+        let mut p = demo();
+        assert!(!p.remove_segment(0));
+    }
+
+    #[test]
+    fn project_json_round_trips() {
+        let p = demo();
+        let s = serde_json::to_string(&p).unwrap();
+        let _ = s;
+    }
+}

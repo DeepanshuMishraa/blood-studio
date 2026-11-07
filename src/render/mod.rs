@@ -1,0 +1,1580 @@
+//! CPU compositor shared by the live preview and the exporter, so both match exactly.
+
+pub mod gfx;
+pub mod wallpaper;
+
+use crate::project::*;
+use crate::resources::Resources;
+use gfx::*;
+use std::sync::{Arc, Mutex};
+use tiny_skia::*;
+
+/// A single-channel person mask (0..255), as written by `rec-helper segment`.
+pub struct Mask8 {
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+}
+
+pub struct Ripple {
+    pub x: f32,
+    pub y: f32,
+    /// 0..1 progress of the ring animation.
+    pub age: f32,
+}
+
+pub struct CursorDraw {
+    /// Source-normalised position.
+    pub x: f32,
+    pub y: f32,
+    /// Lean in degrees from motion.
+    pub angle: f32,
+    pub pressed: bool,
+    pub ripples: Vec<Ripple>,
+}
+
+/// Per-frame dynamic state computed by the timeline.
+pub struct Scene {
+    pub time: f64,
+    pub zoom: f32,
+    /// Source-normalised point the zoom centres on (None: canvas centre).
+    pub focus: Option<(f32, f32)>,
+    /// Extra translation in reference pixels (static/manual position).
+    pub offset: (f32, f32),
+    /// 0..1: how far into a zoom we are, drives camera shrink.
+    pub zoom_amount: f32,
+    pub cursor: Option<CursorDraw>,
+    pub camera_visible: bool,
+    pub camera_layout: CameraLayout,
+}
+
+impl Scene {
+    pub fn still() -> Scene {
+        Scene {
+            time: 0.0,
+            zoom: 1.0,
+            focus: None,
+            offset: (0.0, 0.0),
+            zoom_amount: 0.0,
+            cursor: None,
+            camera_visible: true,
+            camera_layout: CameraLayout::Default,
+        }
+    }
+}
+
+pub struct Inputs<'a> {
+    pub screen: Option<&'a Pixmap>,
+    pub camera: Option<&'a Pixmap>,
+    pub mask: Option<&'a Mask8>,
+}
+
+pub struct Renderer {
+    pub assets: Arc<Resources>,
+    fonts: Fonts,
+    bg_cache: Mutex<Option<(String, Arc<Pixmap>)>>,
+}
+
+struct CamPlace {
+    rect: R,
+    radius: f32,
+}
+
+struct Placement {
+    screen_area: Option<R>,
+    camera: Option<CamPlace>,
+    /// Draw the camera before the device (full-bleed layouts).
+    camera_below: bool,
+    perspective: bool,
+}
+
+impl Renderer {
+    pub fn new(assets: Arc<Resources>) -> Renderer {
+        Renderer {
+            assets,
+            fonts: Fonts::load(),
+            bg_cache: Mutex::new(None),
+        }
+    }
+
+    fn background(&self, app: &Appearance, w: u32, h: u32) -> Option<Arc<Pixmap>> {
+        let b = &app.background;
+        let key = format!("{:?}|{w}x{h}|{}|{}", b.fill, b.blur as i32, b.noise as i32);
+        if let Ok(g) = self.bg_cache.lock() {
+            if let Some((k, p)) = g.as_ref() {
+                if *k == key {
+                    return Some(p.clone());
+                }
+            }
+        }
+        let mut pm = self.fill_pixmap(&b.fill, w, h, true)?;
+        if b.blur > 0.0 {
+            blur(&mut pm, b.blur / 100.0 * w.min(h) as f32 * 0.05);
+        }
+        add_noise(&mut pm, b.noise);
+        let arc = Arc::new(pm);
+        if let Ok(mut g) = self.bg_cache.lock() {
+            *g = Some((key, arc.clone()));
+        }
+        Some(arc)
+    }
+
+    /// Render a fill into a fresh pixmap. `opaque_fallback` paints dark grey for Fill::None.
+    pub fn fill_pixmap(
+        &self,
+        fill: &Fill,
+        w: u32,
+        h: u32,
+        opaque_fallback: bool,
+    ) -> Option<Pixmap> {
+        let mut pm = Pixmap::new(w, h)?;
+        match fill {
+            Fill::None => {
+                if opaque_fallback {
+                    pm.fill(Color::from_rgba8(0x1c, 0x1c, 0x1f, 255));
+                }
+            }
+            Fill::Color(c) => pm.fill(color(*c, 1.0)),
+            Fill::Gradient { from, to } => return wallpaper::linear(*from, *to, w, h),
+            Fill::Wallpaper(i) => {
+                let img = self.assets.load(&Resources::wallpaper_rel(*i));
+                match img {
+                    Some(img) => cover_draw(&mut pm, &img),
+                    None => {
+                        return wallpaper::linear(
+                            Rgb(0x1d, 0x6f, 0xdc),
+                            Rgb(0x0b, 0x2a, 0x9a),
+                            w,
+                            h,
+                        );
+                    }
+                }
+            }
+            Fill::Image(path) => match self.assets.load_abs(path) {
+                Some(img) => cover_draw(&mut pm, &img),
+                None => pm.fill(Color::from_rgba8(0x1c, 0x1c, 0x1f, 255)),
+            },
+        }
+        Some(pm)
+    }
+
+    fn placement(&self, p: &Project, scene: &Scene, w: f32, h: f32) -> Placement {
+        let s = w.min(h) / 1080.0;
+        let cam = &p.camera;
+        let canvas = R::new(0.0, 0.0, w, h);
+        let has_cam = cam.visible && scene.camera_visible;
+        let none = Placement {
+            screen_area: Some(canvas),
+            camera: None,
+            camera_below: false,
+            perspective: false,
+        };
+        if !has_cam {
+            return none;
+        }
+        let pad = cam.padding * s;
+        match scene.camera_layout {
+            CameraLayout::Default => {
+                let side = cam.size / 100.0 * w.min(h) * 0.9 * shrink(cam, scene);
+                let (cw, ch) = shape_size(cam.shape, side);
+                let rect = anchor_rect(canvas.inset(pad), cw, ch, cam.anchor);
+                Placement {
+                    screen_area: Some(canvas),
+                    camera: Some(CamPlace {
+                        rect,
+                        radius: cam.roundness / 100.0 * cw.min(ch) / 2.0,
+                    }),
+                    camera_below: false,
+                    perspective: cam.layout_variant == 1,
+                }
+            }
+            CameraLayout::Fullscreen => Placement {
+                screen_area: None,
+                camera: Some(CamPlace {
+                    rect: canvas,
+                    radius: 0.0,
+                }),
+                camera_below: false,
+                perspective: false,
+            },
+            CameraLayout::Presenter => {
+                // Camera full-bleed behind, screen as a small inset.
+                let inset = R::new(0.0, 0.0, w * 0.46, h * 0.46);
+                let area = anchor_rect(canvas.inset(pad.max(24.0 * s)), inset.w, inset.h, (0, 2));
+                Placement {
+                    screen_area: Some(area),
+                    camera: Some(CamPlace {
+                        rect: canvas,
+                        radius: 0.0,
+                    }),
+                    camera_below: true,
+                    perspective: false,
+                }
+            }
+            CameraLayout::SplitScreen => {
+                let two_thirds = cam.layout_variant == 3;
+                let overlap = cam.layout_variant == 1;
+                let frac = if two_thirds { 0.64 } else { 0.5 };
+                let gap = if overlap { -w * 0.04 } else { 0.0 };
+                let area = R::new(0.0, 0.0, w * frac + gap.min(0.0).abs() * 0.0, h);
+                let cam_rect = R::new(w * frac + gap, 0.0, w * (1.0 - frac) - gap, h);
+                let cam_rect = cam_rect.inset(if overlap { 0.0 } else { pad * 0.6 });
+                Placement {
+                    screen_area: Some(area),
+                    camera: Some(CamPlace {
+                        rect: cam_rect,
+                        radius: 18.0 * s,
+                    }),
+                    camera_below: false,
+                    perspective: cam.layout_variant == 2,
+                }
+            }
+            CameraLayout::ShortForm => {
+                let share = match cam.layout_variant {
+                    1 => 1.0 / 3.0,
+                    2 => 2.0 / 3.0,
+                    _ => 0.5,
+                };
+                let ch = h * share;
+                let area = R::new(0.0, 0.0, w, h - ch);
+                let cam_rect = R::new(0.0, h - ch, w, ch).inset(pad * 0.5);
+                Placement {
+                    screen_area: Some(area),
+                    camera: Some(CamPlace {
+                        rect: cam_rect,
+                        radius: 18.0 * s,
+                    }),
+                    camera_below: false,
+                    perspective: false,
+                }
+            }
+        }
+    }
+
+    pub fn compose(
+        &self,
+        p: &Project,
+        out: (u32, u32),
+        inp: &Inputs,
+        scene: &Scene,
+    ) -> Option<Pixmap> {
+        let (w, h) = out;
+        let (wf, hf) = (w as f32, h as f32);
+        let s = wf.min(hf) / 1080.0;
+        let app = &p.appearance;
+
+        let mut canvas = match self.background(app, w, h) {
+            Some(bg) => (*bg).clone(),
+            None => Pixmap::new(w, h)?,
+        };
+
+        let place = self.placement(p, scene, wf, hf);
+
+        if place.camera_below {
+            self.draw_camera(&mut canvas, p, scene, inp, &place);
+        }
+
+        if let (Some(area), Some(screen)) = (place.screen_area, inp.screen) {
+            if let Some(ss) = app.scene_shadow.filter(|s| !s.overlay) {
+                self.draw_scene_shadow(&mut canvas, ss);
+            }
+            let rot = p.zoom.rotation;
+            let (rx, ry, rz) = if place.perspective {
+                (rot.x - 8.0, rot.y + 14.0, rot.z)
+            } else {
+                (rot.x, rot.y, rot.z)
+            };
+            if rx.abs() > 0.01 || ry.abs() > 0.01 || rz.abs() > 0.01 {
+                let mut layer = Pixmap::new(w, h)?;
+                self.draw_device(&mut layer, p, scene, inp, screen, area, (w, h), s)?;
+                let quad = rotate_quad(wf as f64, hf as f64, rx as f64, ry as f64, rz as f64);
+                match warp_to_quad(&layer, quad) {
+                    Some(warped) => canvas.draw_pixmap(
+                        0,
+                        0,
+                        warped.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    ),
+                    None => canvas.draw_pixmap(
+                        0,
+                        0,
+                        layer.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    ),
+                }
+            } else {
+                self.draw_device(&mut canvas, p, scene, inp, screen, area, (w, h), s)?;
+            }
+        }
+
+        if let Some(ss) = app.scene_shadow.filter(|s| s.overlay) {
+            self.draw_scene_shadow(&mut canvas, ss);
+        }
+
+        if !place.camera_below {
+            self.draw_camera(&mut canvas, p, scene, inp, &place);
+        }
+
+        if let Some(wm) = &app.watermark {
+            self.draw_watermark(&mut canvas, wm);
+        }
+        self.draw_annotations(&mut canvas, p, scene);
+        Some(canvas)
+    }
+
+    /// Screen + browser chrome + border + cursor + shadow, positioned and 3D-rotated.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_device(
+        &self,
+        layer: &mut Pixmap,
+        p: &Project,
+        scene: &Scene,
+        inp: &Inputs,
+        screen: &Pixmap,
+        area: R,
+        (w, h): (u32, u32),
+        s: f32,
+    ) -> Option<()> {
+        let app = &p.appearance;
+        let (wf, hf) = (w as f32, h as f32);
+        let pad = app.background.padding / 100.0 * wf.min(hf);
+        let content = area.inset(pad);
+
+        // Source crop in pixels.
+        let crop = app.crop.unwrap_or(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+        let (sw, sh) = (screen.width() as f32, screen.height() as f32);
+        let (cx0, cy0, cw, ch) = (
+            crop.x * sw,
+            crop.y * sh,
+            (crop.w * sw).max(1.0),
+            (crop.h * sh).max(1.0),
+        );
+
+        let chrome_frac = chrome_height_frac(app.browser.chrome) * app.browser.size;
+        let aspect = cw / (ch + chrome_frac * cw);
+        let dev0 = content.fit(aspect);
+        let chrome_h0 = chrome_frac * dev0.w;
+
+        // Zoom transform on the device rect.
+        let z = scene.zoom.max(0.05);
+        let (dev, k) = {
+            let (mut cx, mut cy) = (area.cx(), area.cy());
+            if let Some((fx, fy)) = scene.focus {
+                let fxp = dev0.x + fx * dev0.w;
+                let fyp = dev0.y + chrome_h0 + fy * (dev0.h - chrome_h0);
+                // Keep the focus point at the area centre, clamped so edges stay covered.
+                let mut tx = area.cx() - fxp;
+                let mut ty = area.cy() - fyp;
+                tx = clamp_pan(tx, dev0.x, dev0.w, area.x, area.w, z, area.cx());
+                ty = clamp_pan(ty, dev0.y, dev0.h, area.y, area.h, z, area.cy());
+                cx += (tx) * 0.0; // translation applied below
+                cy += (ty) * 0.0;
+                let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z;
+                let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z;
+                (
+                    R::new(
+                        nx - dev0.w * z / 2.0,
+                        ny - dev0.h * z / 2.0,
+                        dev0.w * z,
+                        dev0.h * z,
+                    ),
+                    z,
+                )
+            } else {
+                let nx = cx + (dev0.cx() - cx) * z + scene.offset.0 * s;
+                let ny = cy + (dev0.cy() - cy) * z + scene.offset.1 * s;
+                (
+                    R::new(
+                        nx - dev0.w * z / 2.0,
+                        ny - dev0.h * z / 2.0,
+                        dev0.w * z,
+                        dev0.h * z,
+                    ),
+                    z,
+                )
+            }
+        };
+        let chrome_h = chrome_h0 * k;
+        let screen_rect = R::new(dev.x, dev.y + chrome_h, dev.w, dev.h - chrome_h);
+        let radius = if app.browser.chrome == BrowserChrome::None {
+            app.border.radius * s * k
+        } else {
+            10.0 * s * k
+        };
+
+        // Shadow: rendered and blurred at quarter resolution, then upscaled (16x less work).
+        if app.shadow.opacity > 0.0 {
+            const Q: u32 = 4;
+            let (qw, qh) = ((w / Q).max(1), (h / Q).max(1));
+            if let Some(mut sh_pm) = Pixmap::new(qw, qh) {
+                let qf = Q as f32;
+                let off = (
+                    app.shadow.offset.0 * 0.05 * wf,
+                    app.shadow.offset.1 * 0.05 * hf + 0.012 * hf,
+                );
+                let r = R::new(
+                    (dev.x + off.0) / qf,
+                    (dev.y + off.1) / qf,
+                    dev.w / qf,
+                    dev.h / qf,
+                );
+                fill_rounded(
+                    &mut sh_pm,
+                    r,
+                    radius / qf,
+                    &paint_color(color(Rgb::BLACK, app.shadow.opacity / 100.0)),
+                    None,
+                );
+                blur_passes(
+                    &mut sh_pm,
+                    (app.shadow.blur / 100.0 * wf.min(hf) * 0.05 / qf).max(0.0),
+                    2,
+                );
+                let paint = PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                };
+                layer.draw_pixmap(
+                    0,
+                    0,
+                    sh_pm.as_ref(),
+                    &paint,
+                    Transform::from_scale(w as f32 / qw as f32, h as f32 / qh as f32),
+                    None,
+                );
+            }
+        }
+
+        // Clip everything to the rounded device.
+        let mask = rounded_mask(w, h, dev, radius)?;
+
+        // Screen content.
+        let sx = screen_rect.w / cw;
+        let sy = screen_rect.h / ch;
+        let shader = Pattern::new(
+            screen.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.0,
+            Transform::from_row(
+                sx,
+                0.0,
+                0.0,
+                sy,
+                screen_rect.x - cx0 * sx,
+                screen_rect.y - cy0 * sy,
+            ),
+        );
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        layer.fill_rect(
+            screen_rect.skia()?,
+            &paint,
+            Transform::identity(),
+            Some(&mask),
+        );
+
+        if chrome_h > 0.0 {
+            self.draw_chrome(
+                layer,
+                &app.browser,
+                R::new(dev.x, dev.y, dev.w, chrome_h),
+                &mask,
+                s * k,
+            );
+        }
+
+        // Cursor (clipped to the device).
+        if let Some(c) = &scene.cursor {
+            self.draw_cursor(
+                layer,
+                &p.cursor,
+                c,
+                screen_rect,
+                &mask,
+                s * k,
+                (sw, sh),
+                crop,
+            );
+        }
+
+        // Border.
+        if app.border.thickness > 0.0 {
+            if let Some(path) =
+                rounded_rect_path(dev.inset(app.border.thickness * s * k / 2.0), radius)
+            {
+                let stroke = Stroke {
+                    width: app.border.thickness * s * k,
+                    ..Stroke::default()
+                };
+                layer.stroke_path(
+                    &path,
+                    &paint_color(color(app.border.color, 1.0)),
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+
+        Some(())
+    }
+
+    fn draw_chrome(&self, layer: &mut Pixmap, b: &Browser, bar: R, mask: &Mask, k: f32) {
+        let (bg, fg, pill) = match b.chrome {
+            BrowserChrome::Dark | BrowserChrome::Slate => (
+                Rgb(0x2a, 0x2b, 0x2e),
+                Rgb(0xe8, 0xe8, 0xea),
+                Rgb(0x3b, 0x3c, 0x40),
+            ),
+            _ => (
+                Rgb(0xee, 0xee, 0xf0),
+                Rgb(0x30, 0x30, 0x34),
+                Rgb(0xff, 0xff, 0xff),
+            ),
+        };
+        let bg = if b.chrome == BrowserChrome::Slate {
+            Rgb(0x1f, 0x29, 0x37)
+        } else {
+            bg
+        };
+        layer.fill_rect(
+            bar.skia()
+                .unwrap_or(Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()),
+            &paint_color(color(bg, 1.0)),
+            Transform::identity(),
+            Some(mask),
+        );
+        let cy = bar.cy();
+        let dot = 6.0 * k;
+        for (i, c) in [
+            Rgb(0xff, 0x5f, 0x57),
+            Rgb(0xfe, 0xbc, 0x2e),
+            Rgb(0x28, 0xc8, 0x40),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some(path) = ellipse_path(R::new(
+                bar.x + (14.0 + i as f32 * 20.0) * k,
+                cy - dot,
+                dot * 2.0,
+                dot * 2.0,
+            )) {
+                layer.fill_path(
+                    &path,
+                    &paint_color(color(*c, 1.0)),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    Some(mask),
+                );
+            }
+        }
+        if matches!(b.chrome, BrowserChrome::Minimal | BrowserChrome::Plain) {
+            return;
+        }
+        let pill_r = R::new(
+            bar.x + 90.0 * k,
+            cy - 11.0 * k,
+            (bar.w - 130.0 * k).max(10.0),
+            22.0 * k,
+        );
+        fill_rounded(
+            layer,
+            pill_r,
+            11.0 * k,
+            &paint_color(color(pill, 1.0)),
+            Some(mask),
+        );
+        if let Some(f) = &self.fonts.regular {
+            let url = if b.url.is_empty() {
+                "Search or enter URL"
+            } else {
+                b.url.as_str()
+            };
+            draw_text(
+                layer,
+                f,
+                url,
+                pill_r.x + 12.0 * k,
+                cy + 4.5 * k,
+                12.5 * k,
+                fg,
+                0.75,
+            );
+            if b.chrome == BrowserChrome::Tabs && !b.tab.is_empty() {
+                draw_text(
+                    layer,
+                    f,
+                    &b.tab,
+                    bar.x + 90.0 * k,
+                    bar.y + 14.0 * k,
+                    10.0 * k,
+                    fg,
+                    0.6,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cursor(
+        &self,
+        layer: &mut Pixmap,
+        cur: &Cursor,
+        c: &CursorDraw,
+        screen_rect: R,
+        mask: &Mask,
+        k: f32,
+        _src: (f32, f32),
+        crop: CropRect,
+    ) {
+        if !cur.visible {
+            return;
+        }
+        // Map source-normalised to the visible crop.
+        let nx = (c.x - crop.x) / crop.w;
+        let ny = (c.y - crop.y) / crop.h;
+        let (px, py) = (
+            screen_rect.x + nx * screen_rect.w,
+            screen_rect.y + ny * screen_rect.h,
+        );
+        if cur.click_ripple {
+            for r in &c.ripples {
+                let (rx, ry) = (
+                    screen_rect.x + (r.x - crop.x) / crop.w * screen_rect.w,
+                    screen_rect.y + (r.y - crop.y) / crop.h * screen_rect.h,
+                );
+                let rad = (10.0 + 38.0 * r.age) * k;
+                if let Some(path) = ellipse_path(R::new(rx - rad, ry - rad, rad * 2.0, rad * 2.0)) {
+                    let stroke = Stroke {
+                        width: 3.0 * k,
+                        ..Stroke::default()
+                    };
+                    layer.stroke_path(
+                        &path,
+                        &paint_color(color(Rgb::WHITE, 0.7 * (1.0 - r.age))),
+                        &stroke,
+                        Transform::identity(),
+                        Some(mask),
+                    );
+                }
+            }
+        }
+        let style = if cur.always_pointer {
+            CursorShape::Pointer
+        } else {
+            cur.style
+        };
+        let Some(img) = self.assets.cursor(style) else {
+            return;
+        };
+        // 600px art drawn at ~34px nominal height on a 1080p canvas.
+        let target = 34.0 * k * cur.size * if c.pressed { 0.9 } else { 1.0 };
+        let scale = target / img.pm.height() as f32
+            * if style == CursorShape::Circle {
+                1.6
+            } else {
+                1.0
+            };
+        let (hx, hy) = (
+            img.hot.0 * img.pm.width() as f32,
+            img.hot.1 * img.pm.height() as f32,
+        );
+        let angle = cur.rotate + c.angle * cur.motion.tilt / 100.0;
+        let t = Transform::from_translate(px, py)
+            .pre_concat(Transform::from_rotate(angle))
+            .pre_concat(Transform::from_scale(scale, scale))
+            .pre_concat(Transform::from_translate(-hx, -hy));
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        layer.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, Some(mask));
+    }
+
+    fn draw_scene_shadow(&self, canvas: &mut Pixmap, ss: SceneShadow) {
+        if let Some(tex) = self
+            .assets
+            .load(&Resources::shadow_rel(ss.pattern as usize))
+        {
+            let (w, h) = (canvas.width() as f32, canvas.height() as f32);
+            let sx = w / tex.width() as f32;
+            let sy = h / tex.height() as f32;
+            let paint = PixmapPaint {
+                opacity: ss.opacity / 100.0,
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            };
+            canvas.draw_pixmap(
+                0,
+                0,
+                Pixmap::as_ref(&tex),
+                &paint,
+                Transform::from_scale(sx, sy),
+                None,
+            );
+        }
+    }
+
+    fn draw_watermark(&self, canvas: &mut Pixmap, wm: &Watermark) {
+        let Some(img) = self.assets.load_abs(&wm.path) else {
+            return;
+        };
+        let (w, h) = (canvas.width() as f32, canvas.height() as f32);
+        let tw = wm.size / 100.0 * w * 0.25;
+        let th = tw * img.height() as f32 / img.width() as f32;
+        let inset = wm.inset / 100.0 * w.min(h) * 0.2;
+        let r = anchor_rect(
+            R::new(inset, inset, w - 2.0 * inset, h - 2.0 * inset),
+            tw,
+            th,
+            wm.anchor,
+        );
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        canvas.draw_pixmap(
+            0,
+            0,
+            Pixmap::as_ref(&img),
+            &paint,
+            Transform::from_row(
+                r.w / img.width() as f32,
+                0.0,
+                0.0,
+                r.h / img.height() as f32,
+                r.x,
+                r.y,
+            ),
+            None,
+        );
+    }
+
+    fn draw_camera(
+        &self,
+        canvas: &mut Pixmap,
+        p: &Project,
+        scene: &Scene,
+        inp: &Inputs,
+        place: &Placement,
+    ) {
+        let (Some(cam_px), Some(cp)) = (inp.camera, place.camera.as_ref()) else {
+            return;
+        };
+        let cam = &p.camera;
+        let (w, h) = (canvas.width(), canvas.height());
+        let s = w.min(h) as f32 / 1080.0;
+        let rect = cp.rect;
+        let Some(mask) = rounded_mask(w, h, rect, cp.radius) else {
+            return;
+        };
+
+        // Fit camera frame (cover) into rect, with optional mirror.
+        let cover = rect.cover(cam_px.width() as f32 / cam_px.height() as f32);
+        let mut sxy = (
+            cover.w / cam_px.width() as f32,
+            cover.h / cam_px.height() as f32,
+        );
+        let mut tx = cover.x;
+        if cam.mirror {
+            tx = cover.x + cover.w;
+            sxy.0 = -sxy.0;
+        }
+        let xf = Transform::from_row(sxy.0, 0.0, 0.0, sxy.1, tx, cover.y);
+        let q = FilterQuality::Bilinear;
+        let removal_active = cam.style == CameraStyle::Cutout
+            || cam.removal.pop_out > 0.0
+            || cam.removal.replacement_blur > 0.0
+            || cam.removal.replacement != Fill::None;
+        let person_mask = if removal_active { inp.mask } else { None };
+
+        match (person_mask, cam.style) {
+            (Some(m), style) => {
+                // Background layer inside the bubble.
+                if style == CameraStyle::Background {
+                    if cam.removal.replacement != Fill::None {
+                        if let Some(bg) = self.fill_pixmap(
+                            &cam.removal.replacement,
+                            rect.w.max(2.0) as u32,
+                            rect.h.max(2.0) as u32,
+                            false,
+                        ) {
+                            let mut bg = bg;
+                            blur(
+                                &mut bg,
+                                cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
+                            );
+                            canvas.draw_pixmap(
+                                rect.x as i32,
+                                rect.y as i32,
+                                Pixmap::as_ref(&bg),
+                                &PixmapPaint::default(),
+                                Transform::identity(),
+                                Some(&mask),
+                            );
+                        }
+                    } else {
+                        // Blur the original frame as the background.
+                        let mut bgp =
+                            Pixmap::new(w, h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+                        bgp.draw_pixmap(
+                            0,
+                            0,
+                            cam_px.as_ref(),
+                            &PixmapPaint {
+                                quality: q,
+                                ..PixmapPaint::default()
+                            },
+                            xf,
+                            Some(&mask),
+                        );
+                        blur(
+                            &mut bgp,
+                            cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
+                        );
+                        canvas.draw_pixmap(
+                            0,
+                            0,
+                            bgp.as_ref(),
+                            &PixmapPaint::default(),
+                            Transform::identity(),
+                            Some(&mask),
+                        );
+                    }
+                }
+                // Person cut-out.
+                let soft = if style == CameraStyle::Cutout {
+                    cam.removal.edge_softness
+                } else {
+                    30.0
+                };
+                let inset = if style == CameraStyle::Cutout {
+                    cam.removal.edge_inset
+                } else {
+                    20.0
+                };
+                if let Some(person) = person_pixmap(cam_px, m, soft, inset) {
+                    let pop = 1.0 + cam.removal.pop_out / 100.0 * 0.35;
+                    let pxf = Transform::from_translate(cover.cx(), rect.y + rect.h)
+                        .pre_scale(pop, pop)
+                        .pre_translate(-cover.cx(), -(rect.y + rect.h))
+                        .pre_concat(xf);
+                    let clip = if cam.removal.pop_out > 0.0 {
+                        None
+                    } else {
+                        Some(&mask)
+                    };
+                    canvas.draw_pixmap(
+                        0,
+                        0,
+                        person.as_ref(),
+                        &PixmapPaint {
+                            quality: q,
+                            ..PixmapPaint::default()
+                        },
+                        pxf,
+                        clip,
+                    );
+                }
+            }
+            (None, _) => {
+                canvas.draw_pixmap(
+                    0,
+                    0,
+                    cam_px.as_ref(),
+                    &PixmapPaint {
+                        quality: q,
+                        ..PixmapPaint::default()
+                    },
+                    xf,
+                    Some(&mask),
+                );
+            }
+        }
+
+        if let Some(b) = &cam.border {
+            if let Some(path) = rounded_rect_path(rect.inset(b.thickness * s / 2.0), cp.radius) {
+                let wpx = (b.thickness * s).max(1.0);
+                match b.preset {
+                    1 => {
+                        let st = Stroke {
+                            width: wpx * 0.5,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(
+                            &path,
+                            &paint_color(color(b.color, 1.0)),
+                            &st,
+                            Transform::identity(),
+                            None,
+                        );
+                        if let Some(inner) =
+                            rounded_rect_path(rect.inset(wpx * 1.4), (cp.radius - wpx).max(0.0))
+                        {
+                            canvas.stroke_path(
+                                &inner,
+                                &paint_color(color(b.color, 0.7)),
+                                &st,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                    2 => {
+                        for i in 0..4 {
+                            let st = Stroke {
+                                width: wpx * (1.0 + i as f32),
+                                ..Stroke::default()
+                            };
+                            canvas.stroke_path(
+                                &path,
+                                &paint_color(color(b.color, 0.18)),
+                                &st,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                    3 => {
+                        let st = Stroke {
+                            width: wpx,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(
+                            &path,
+                            &paint_color(color(b.color, 0.35)),
+                            &st,
+                            Transform::identity(),
+                            None,
+                        );
+                        let st2 = Stroke {
+                            width: wpx * 0.35,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(
+                            &path,
+                            &paint_color(color(Rgb::WHITE, 0.9)),
+                            &st2,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    _ => {
+                        let st = Stroke {
+                            width: wpx,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(
+                            &path,
+                            &paint_color(color(b.color, 1.0)),
+                            &st,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        let _ = scene;
+    }
+
+    fn draw_annotations(&self, canvas: &mut Pixmap, p: &Project, scene: &Scene) {
+        let (w, h) = (canvas.width() as f32, canvas.height() as f32);
+        let s = w.min(h) / 1080.0;
+        for a in &p.annotations {
+            if let Some((t0, t1)) = a.time {
+                if scene.time < t0 || scene.time > t1 {
+                    continue;
+                }
+            }
+            let r = R::new(a.rect.x * w, a.rect.y * h, a.rect.w * w, a.rect.h * h);
+            match &a.kind {
+                AnnotationKind::Shape {
+                    kind,
+                    color: c,
+                    filled,
+                    width,
+                } => {
+                    let paint = paint_color(gfx::color(*c, 1.0));
+                    let stroke = Stroke {
+                        width: width * s,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    match kind {
+                        ShapeKind::Rect => {
+                            if let Some(path) = rounded_rect_path(r, 6.0 * s) {
+                                if *filled {
+                                    canvas.fill_path(
+                                        &path,
+                                        &paint,
+                                        FillRule::Winding,
+                                        Transform::identity(),
+                                        None,
+                                    );
+                                } else {
+                                    canvas.stroke_path(
+                                        &path,
+                                        &paint,
+                                        &stroke,
+                                        Transform::identity(),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        ShapeKind::Ellipse => {
+                            if let Some(path) = ellipse_path(r) {
+                                if *filled {
+                                    canvas.fill_path(
+                                        &path,
+                                        &paint,
+                                        FillRule::Winding,
+                                        Transform::identity(),
+                                        None,
+                                    );
+                                } else {
+                                    canvas.stroke_path(
+                                        &path,
+                                        &paint,
+                                        &stroke,
+                                        Transform::identity(),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        ShapeKind::Line | ShapeKind::Arrow => {
+                            let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(x0, y0);
+                            pb.line_to(x1, y1);
+                            if *kind == ShapeKind::Arrow {
+                                let ang = (y1 - y0).atan2(x1 - x0);
+                                let hl = 18.0 * s + width * s;
+                                for da in [2.6f32, -2.6] {
+                                    pb.move_to(x1, y1);
+                                    pb.line_to(
+                                        x1 + hl * (ang + da).cos() * 0.8,
+                                        y1 + hl * (ang + da).sin() * 0.8,
+                                    );
+                                }
+                            }
+                            if let Some(path) = pb.finish() {
+                                canvas.stroke_path(
+                                    &path,
+                                    &paint,
+                                    &stroke,
+                                    Transform::identity(),
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
+                AnnotationKind::Text {
+                    text,
+                    size,
+                    color: c,
+                    style,
+                } => {
+                    let font = match style {
+                        TextFace::Simple => self.fonts.regular.as_ref(),
+                        TextFace::Bold => self.fonts.bold.as_ref(),
+                        TextFace::Mono => self.fonts.mono.as_ref(),
+                        TextFace::Rounded => self.fonts.rounded.as_ref(),
+                    };
+                    if let Some(f) = font.or(self.fonts.regular.as_ref()) {
+                        let px = size * s;
+                        draw_text(canvas, f, text, r.x, r.y + px * 0.85, px, *c, 1.0);
+                    }
+                }
+                AnnotationKind::Pixelate { amount } => {
+                    pixelate(canvas, r, (4.0 + amount * 0.4) as usize)
+                }
+                AnnotationKind::Spotlight { dim } => {
+                    let mut overlay = Pixmap::new(canvas.width(), canvas.height())
+                        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+                    overlay.fill(gfx::color(Rgb::BLACK, dim / 100.0));
+                    let mut m = Mask::new(canvas.width(), canvas.height())
+                        .unwrap_or_else(|| Mask::new(1, 1).unwrap());
+                    if let Some(path) = ellipse_path(r) {
+                        m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                        m.invert();
+                        canvas.draw_pixmap(
+                            0,
+                            0,
+                            overlay.as_ref(),
+                            &PixmapPaint::default(),
+                            Transform::identity(),
+                            Some(&m),
+                        );
+                    }
+                }
+                AnnotationKind::Pen {
+                    points,
+                    color: c,
+                    width,
+                }
+                | AnnotationKind::Highlighter {
+                    points,
+                    color: c,
+                    width,
+                } => {
+                    let hl = matches!(a.kind, AnnotationKind::Highlighter { .. });
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(points[0].x * w, points[0].y * h);
+                    for pt in &points[1..] {
+                        pb.line_to(pt.x * w, pt.y * h);
+                    }
+                    if let Some(path) = pb.finish() {
+                        let stroke = Stroke {
+                            width: width * s * if hl { 3.0 } else { 1.0 },
+                            line_cap: if hl { LineCap::Butt } else { LineCap::Round },
+                            line_join: LineJoin::Round,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(
+                            &path,
+                            &paint_color(gfx::color(*c, if hl { 0.4 } else { 1.0 })),
+                            &stroke,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shrink(cam: &Camera, scene: &Scene) -> f32 {
+    match cam.shrink_during_zoom {
+        Some(pct) => 1.0 + (pct / 100.0 - 1.0) * scene.zoom_amount.clamp(0.0, 1.0),
+        None => 1.0,
+    }
+}
+
+fn shape_size(shape: CameraShape, side: f32) -> (f32, f32) {
+    match shape {
+        CameraShape::Square => (side, side),
+        CameraShape::Wide => (side * 1.35, side * 0.85),
+        CameraShape::Tall => (side * 0.72, side * 1.15),
+    }
+}
+
+/// Place a w x h box inside `bounds` on a 3x3 grid cell.
+pub fn anchor_rect(bounds: R, w: f32, h: f32, anchor: (u8, u8)) -> R {
+    let x = bounds.x + (bounds.w - w) * anchor.0 as f32 / 2.0;
+    let y = bounds.y + (bounds.h - h) * anchor.1 as f32 / 2.0;
+    R::new(x, y, w, h)
+}
+
+fn chrome_height_frac(c: BrowserChrome) -> f32 {
+    match c {
+        BrowserChrome::None => 0.0,
+        BrowserChrome::Compact | BrowserChrome::Minimal => 0.026,
+        _ => 0.034,
+    }
+}
+
+fn cover_draw(pm: &mut Pixmap, img: &Pixmap) {
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let r = R::new(0.0, 0.0, w, h).cover(img.width() as f32 / img.height() as f32);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pm.draw_pixmap(
+        0,
+        0,
+        Pixmap::as_ref(&img),
+        &paint,
+        Transform::from_row(
+            r.w / img.width() as f32,
+            0.0,
+            0.0,
+            r.h / img.height() as f32,
+            r.x,
+            r.y,
+        ),
+        None,
+    );
+}
+
+/// Translation (before scaling about `pivot`) clamped so the scaled device still covers the area.
+fn clamp_pan(
+    t: f32,
+    dev_pos: f32,
+    dev_len: f32,
+    area_pos: f32,
+    area_len: f32,
+    z: f32,
+    pivot: f32,
+) -> f32 {
+    let scaled_len = dev_len * z;
+    if scaled_len <= area_len {
+        return 0.0; // device smaller than the area: keep it centred
+    }
+    // Edge positions after transform: pivot + (edge + t - pivot) * z.
+    let lo = (area_pos + area_len - pivot) / z + pivot - (dev_pos + dev_len); // right edge must stay >= area end
+    let hi = (area_pos - pivot) / z + pivot - dev_pos; // left edge must stay <= area start
+    t.clamp(lo.min(hi), hi.max(lo))
+}
+
+fn rotate_quad(w: f64, h: f64, rx: f64, ry: f64, rz: f64) -> [(f64, f64); 4] {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let d = w.max(h) * 1.6;
+    let (ax, ay, az) = (rx.to_radians(), ry.to_radians(), rz.to_radians());
+    let corners = [(-cx, -cy), (cx, -cy), (cx, cy), (-cx, cy)];
+    let mut out = [(0.0, 0.0); 4];
+    for (i, (x, y)) in corners.iter().enumerate() {
+        // rotate about X, then Y, then Z
+        let (y1, z1) = (y * ax.cos(), y * ax.sin());
+        let (x2, z2) = (x * ay.cos() + z1 * ay.sin(), -x * ay.sin() + z1 * ay.cos());
+        let (x3, y3) = (x2 * az.cos() - y1 * az.sin(), x2 * az.sin() + y1 * az.cos());
+        let f = d / (d - z2).max(d * 0.2);
+        out[i] = (cx + x3 * f, cy + y3 * f);
+    }
+    out
+}
+
+/// Camera frame with its alpha replaced by the (softened, inset) person mask.
+fn person_pixmap(cam: &Pixmap, m: &Mask8, softness: f32, inset: f32) -> Option<Pixmap> {
+    let mut out = cam.clone();
+    let (w, h) = (out.width() as usize, out.height() as usize);
+    let lo = (0.35 + inset / 100.0 * 0.4).clamp(0.0, 0.95);
+    let width = (0.04 + softness / 100.0 * 0.5).clamp(0.02, 0.6);
+    for y in 0..h {
+        let my = (y as f32 + 0.5) / h as f32 * m.h as f32 - 0.5;
+        for x in 0..w {
+            let mx = (x as f32 + 0.5) / w as f32 * m.w as f32 - 0.5;
+            let v = mask_sample(m, mx, my) / 255.0;
+            let a = smoothstep(lo - width / 2.0, lo + width / 2.0, v);
+            let i = (y * w + x) * 4;
+            let d = out.data_mut();
+            for c in 0..4 {
+                d[i + c] = (d[i + c] as f32 * a) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn mask_sample(m: &Mask8, x: f32, y: f32) -> f32 {
+    let (x0, y0) = (x.floor(), y.floor());
+    let (tx, ty) = (x - x0, y - y0);
+    let at = |xx: f32, yy: f32| -> f32 {
+        let xi = (xx as i32).clamp(0, m.w as i32 - 1) as usize;
+        let yi = (yy as i32).clamp(0, m.h as i32 - 1) as usize;
+        m.data[yi * m.w as usize + xi] as f32
+    };
+    let top = at(x0, y0) + (at(x0 + 1.0, y0) - at(x0, y0)) * tx;
+    let bot = at(x0, y0 + 1.0) + (at(x0 + 1.0, y0 + 1.0) - at(x0, y0 + 1.0)) * tx;
+    top + (bot - top) * ty
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo_project() -> Project {
+        Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Screenshot,
+                width: 400,
+                height: 250,
+                fps: 0.0,
+                duration: 0.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 400.0,
+                points_h: 250.0,
+            },
+        )
+    }
+
+    fn flat(w: u32, h: u32, c: [u8; 4]) -> Pixmap {
+        let mut pm = Pixmap::new(w, h).unwrap();
+        pm.fill(Color::from_rgba8(c[0], c[1], c[2], c[3]));
+        pm
+    }
+
+    fn renderer() -> Renderer {
+        Renderer::new(Arc::new(Resources::new()))
+    }
+
+    #[test]
+    fn screen_content_appears_inside_padding_and_background_outside() {
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Color(Rgb(10, 20, 30));
+        p.appearance.background.padding = 10.0;
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(400, 250, [250, 0, 0, 255]);
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &Scene::still(),
+            )
+            .unwrap();
+        let centre = out.pixel(240, 135).unwrap();
+        assert_eq!((centre.red(), centre.green()), (250, 0));
+        let corner = out.pixel(2, 2).unwrap();
+        assert_eq!((corner.red(), corner.green(), corner.blue()), (10, 20, 30));
+    }
+
+    #[test]
+    fn zero_padding_fills_canvas_edge_to_edge() {
+        let mut p = demo_project();
+        p.appearance.background.padding = 0.0;
+        p.appearance.border.radius = 0.0;
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(480, 270, [0, 200, 0, 255]);
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &Scene::still(),
+            )
+            .unwrap();
+        assert_eq!(out.pixel(1, 1).unwrap().green(), 200);
+    }
+
+    #[test]
+    fn zoom_scales_device_beyond_canvas() {
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Color(Rgb(0, 0, 0));
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(480, 270, [0, 0, 255, 255]);
+        let mut scene = Scene::still();
+        scene.zoom = 2.5;
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap();
+        assert_eq!(
+            out.pixel(5, 5).unwrap().blue(),
+            255,
+            "zoomed device should cover the canvas corner"
+        );
+    }
+
+    #[test]
+    fn rotation_leaves_background_visible_at_corners() {
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Color(Rgb(5, 5, 5));
+        p.appearance.shadow.opacity = 0.0;
+        p.appearance.background.padding = 0.0;
+        p.zoom.rotation = Rotation3d {
+            x: 0.0,
+            y: 30.0,
+            z: 0.0,
+        };
+        let screen = flat(480, 270, [255, 255, 255, 255]);
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &Scene::still(),
+            )
+            .unwrap();
+        let c = out.pixel(240, 135).unwrap();
+        assert!(c.red() > 200);
+        // The far (right) edge shrinks under perspective, exposing the background.
+        let corner = out.pixel(478, 1).unwrap();
+        assert!(
+            corner.red() < 40,
+            "far corner should be background, was {}",
+            corner.red()
+        );
+    }
+
+    #[test]
+    fn pixelate_annotation_averages_region() {
+        let mut p = demo_project();
+        p.appearance.background.padding = 0.0;
+        p.appearance.shadow.opacity = 0.0;
+        p.appearance.border.radius = 0.0;
+        let id = p.fresh_id();
+        p.annotations.push(Annotation {
+            id,
+            rect: NRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            kind: AnnotationKind::Pixelate { amount: 100.0 },
+            time: None,
+        });
+        let mut screen = Pixmap::new(480, 270).unwrap();
+        for (i, px) in screen.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = if (i / 3) % 2 == 0 { 0 } else { 255 };
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &Scene::still(),
+            )
+            .unwrap();
+        let a = out.pixel(10, 10).unwrap().red() as i32;
+        let b = out.pixel(11, 10).unwrap().red() as i32;
+        assert_eq!(a, b, "pixels inside a mosaic cell must match");
+    }
+
+    #[test]
+    fn camera_layout_split_screen_reserves_right_half() {
+        let mut p = demo_project();
+        p.camera.layout = CameraLayout::SplitScreen;
+        p.appearance.background.fill = Fill::Color(Rgb(0, 0, 0));
+        let screen = flat(480, 270, [255, 0, 0, 255]);
+        let cam = flat(320, 240, [0, 255, 0, 255]);
+        let mut scene = Scene::still();
+        scene.camera_layout = CameraLayout::SplitScreen;
+        let out = renderer()
+            .compose(
+                &p,
+                (960, 540),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: Some(&cam),
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap();
+        assert!(
+            out.pixel(240, 270).unwrap().red() > 200,
+            "screen on the left"
+        );
+        assert!(
+            out.pixel(720, 270).unwrap().green() > 200,
+            "camera on the right"
+        );
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore]
+    fn frame_time() {
+        let res = Arc::new(Resources::new());
+        let r = Renderer::new(res);
+        let mut p = Project::new(
+            "b".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 2940,
+                height: 1912,
+                fps: 60.0,
+                duration: 10.0,
+                has_camera: true,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 1470.0,
+                points_h: 956.0,
+            },
+        );
+        p.appearance.shadow.opacity = 40.0;
+        let mut screen = Pixmap::new(1920, 1248).unwrap();
+        screen.fill(Color::from_rgba8(60, 90, 200, 255));
+        let mut cam = Pixmap::new(640, 480).unwrap();
+        cam.fill(Color::from_rgba8(200, 150, 100, 255));
+        let mut scene = Scene::still();
+        for (w, h) in [(960u32, 540u32), (1440, 810), (1920, 1080)] {
+            // warm
+            let _ = r.compose(
+                &p,
+                (w, h),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: Some(&cam),
+                    mask: None,
+                },
+                &scene,
+            );
+            let t = Instant::now();
+            let n = 10;
+            for i in 0..n {
+                scene.zoom = 1.0 + i as f32 * 0.03;
+                scene.focus = Some((0.5, 0.5));
+                let _ = r.compose(
+                    &p,
+                    (w, h),
+                    &Inputs {
+                        screen: Some(&screen),
+                        camera: Some(&cam),
+                        mask: None,
+                    },
+                    &scene,
+                );
+            }
+            println!(
+                "{w}x{h}: {:.1} ms/frame",
+                t.elapsed().as_secs_f64() * 1000.0 / n as f64
+            );
+        }
+    }
+}

@@ -1,0 +1,824 @@
+//! Renders a project to MP4 / GIF / PNG / JPEG using the shared compositor.
+
+use crate::cursor::CursorTrack;
+use crate::fetch::Fetcher;
+use crate::media::{self, MaskTrack, MediaError};
+use crate::project::*;
+use crate::render::{Inputs, Renderer};
+use crate::resources::Resources;
+use crate::store;
+use crate::timeline::{self, Tracks};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use tiny_skia::Pixmap;
+
+#[derive(Debug)]
+pub enum ExportError {
+    Media(MediaError),
+    Compose(&'static str),
+    Encoder(String),
+    Io(std::io::Error),
+    Cancelled,
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExportError::Media(e) => write!(f, "{e}"),
+            ExportError::Compose(what) => write!(
+                f,
+                "Could not render a frame ({what}). Your project is unchanged; try a smaller export size."
+            ),
+            ExportError::Encoder(m) => write!(
+                f,
+                "The encoder stopped: {m}. Your project is unchanged and no partial file was kept."
+            ),
+            ExportError::Io(e) => write!(
+                f,
+                "Could not write the export: {e}. Your project is unchanged."
+            ),
+            ExportError::Cancelled => write!(
+                f,
+                "Export stopped. Your project is unchanged and no partial file was kept."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+impl From<MediaError> for ExportError {
+    fn from(e: MediaError) -> Self {
+        ExportError::Media(e)
+    }
+}
+impl From<std::io::Error> for ExportError {
+    fn from(e: std::io::Error) -> Self {
+        ExportError::Io(e)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoFormat {
+    Mp4,
+    Gif,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VideoSettings {
+    pub format: VideoFormat,
+    pub fps: u32,
+    /// Multiplier on the aspect size (1.0 = 1920x1080 for Wide).
+    pub scale: f32,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        VideoSettings {
+            format: VideoFormat::Mp4,
+            fps: 60,
+            scale: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    pub bytes: u64,
+    pub remaining_secs: f64,
+}
+
+pub fn output_size(p: &Project, scale: f32) -> (u32, u32) {
+    let a = p.appearance.aspect;
+    let even = |v: f32| ((v.round() as u32).max(2)) & !1;
+    (even(a.w as f32 * scale), even(a.h as f32 * scale))
+}
+
+// ------------------------------------------------------------------ stills
+
+pub fn render_still(
+    renderer: &Renderer,
+    dir: &Path,
+    p: &Project,
+    size: (u32, u32),
+) -> Result<Pixmap, ExportError> {
+    let screen = match p.source.kind {
+        SourceKind::Screenshot => renderer
+            .assets
+            .load_abs(&store::screenshot_file(dir))
+            .ok_or(ExportError::Compose("screenshot file missing"))?,
+        SourceKind::Recording => {
+            let t = p.segments.first().map(|s| s.start).unwrap_or(0.0);
+            let (w, h) = (
+                p.source.width.min(size.0 * 2),
+                p.source.height.min(size.1 * 2),
+            );
+            Arc::new(
+                media::frame_at(&store::screen_video(dir), t, w, h)
+                    .ok_or(ExportError::Compose("could not decode a frame"))?,
+            )
+        }
+    };
+    let mut scene = crate::render::Scene::still();
+    scene.zoom = p.zoom.scale;
+    scene.offset = p.zoom.position;
+    scene.camera_layout = p.camera.layout;
+    scene.camera_visible = false;
+    renderer
+        .compose(
+            p,
+            size,
+            &Inputs {
+                screen: Some(&screen),
+                camera: None,
+                mask: None,
+            },
+            &scene,
+        )
+        .ok_or(ExportError::Compose("canvas allocation failed"))
+}
+
+pub fn export_image(
+    renderer: &Renderer,
+    dir: &Path,
+    p: &Project,
+    scale: f32,
+    format: ImageFormat,
+    out: &Path,
+) -> Result<(), ExportError> {
+    let pm = render_still(renderer, dir, p, output_size(p, scale))?;
+    write_image(&pm, format, out)
+}
+
+pub fn write_image(pm: &Pixmap, format: ImageFormat, out: &Path) -> Result<(), ExportError> {
+    let (w, h) = (pm.width(), pm.height());
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in pm.pixels() {
+        let c = px.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    let img = image::RgbaImage::from_raw(w, h, rgba)
+        .ok_or(ExportError::Compose("pixel buffer size mismatch"))?;
+    match format {
+        ImageFormat::Png => img.save_with_format(out, image::ImageFormat::Png),
+        ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(img)
+            .to_rgb8()
+            .save_with_format(out, image::ImageFormat::Jpeg),
+    }
+    .map_err(|e| ExportError::Encoder(e.to_string()))
+}
+
+/// Put a PNG on the macOS clipboard.
+pub fn copy_png_to_clipboard(png: &Path) -> Result<(), ExportError> {
+    let script = format!(
+        "set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)",
+        png.display()
+    );
+    let st = Command::new("osascript").args(["-e", &script]).status()?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(ExportError::Encoder(
+            "osascript could not set the clipboard".into(),
+        ))
+    }
+}
+
+// ------------------------------------------------------------------ audio
+
+const SAMPLE_RATE: usize = 48_000;
+
+fn decode_sound(renderer_assets: &Resources, name: &str) -> Option<Vec<f32>> {
+    let path = renderer_assets.path(&format!("sounds/{name}"));
+    let ff = media::ffmpeg_path()?;
+    let out = Command::new(ff)
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-f",
+            "f32le",
+            "-ar",
+            &SAMPLE_RATE.to_string(),
+            "-ac",
+            "2",
+            "-",
+        ])
+        .output()
+        .ok()?;
+    Some(
+        out.stdout
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect(),
+    )
+}
+
+pub fn click_sound_files(c: ClickSound) -> (&'static str, &'static str) {
+    match c {
+        ClickSound::Mx => ("mx-master-4-press.wav", "mx-master-4-release.wav"),
+        ClickSound::Magic => ("magic-press.wav", "magic-release.wav"),
+        ClickSound::Plain => ("trackpad-press.wav", "trackpad-release.wav"),
+    }
+}
+
+/// Mix press/release sounds at click times (output timeline) into a raw f32le stereo file.
+fn build_click_track(
+    assets: &Resources,
+    p: &Project,
+    track: &CursorTrack,
+    total_secs: f64,
+    out: &Path,
+) -> Option<()> {
+    let (kind, vol) = p.cursor.click_sound?;
+    let (press_n, release_n) = click_sound_files(kind);
+    let press = decode_sound(assets, press_n)?;
+    let release = decode_sound(assets, release_n)?;
+    let len = (total_secs * SAMPLE_RATE as f64) as usize * 2 + 2;
+    let mut buf = vec![0f32; len];
+    let gain = (vol / 100.0).clamp(0.0, 1.0);
+    let mut mix = |at: f64, snd: &[f32]| {
+        let Some(out_t) = p.out_time(at) else { return };
+        let start = (out_t * SAMPLE_RATE as f64) as usize * 2;
+        for (i, s) in snd.iter().enumerate() {
+            if let Some(d) = buf.get_mut(start + i) {
+                *d += s * gain;
+            }
+        }
+    };
+    for c in &track.clicks {
+        mix(c.t, &press);
+    }
+    for r in &track.releases {
+        mix(r.t, &release);
+    }
+    let bytes: Vec<u8> = buf
+        .iter()
+        .flat_map(|f| f.clamp(-1.0, 1.0).to_le_bytes())
+        .collect();
+    std::fs::write(out, bytes).ok()
+}
+
+/// Chain of atempo filters (each limited to 0.5..=2.0).
+fn atempo_chain(speed: f32) -> String {
+    let mut s = speed;
+    let mut parts = vec![];
+    while s > 2.0 {
+        parts.push("atempo=2.0".to_string());
+        s /= 2.0;
+    }
+    parts.push(format!("atempo={s:.4}"));
+    parts.join(",")
+}
+
+fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
+    let mut stream_labels = vec![];
+    let mut idx = 0;
+    if p.source.has_system_audio {
+        stream_labels.push(idx);
+        idx += 1;
+    }
+    if p.source.has_mic {
+        stream_labels.push(idx);
+    }
+    if stream_labels.is_empty() && !has_clicks {
+        return None;
+    }
+    let mut g = String::new();
+    let mut mix_inputs = vec![];
+    for (n, s) in stream_labels.iter().enumerate() {
+        let mut seg_labels = String::new();
+        for (i, seg) in p.segments.iter().enumerate() {
+            g.push_str(&format!(
+                "[1:a:{s}]atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}[s{n}_{i}];",
+                seg.start,
+                seg.end,
+                atempo_chain(seg.speed)
+            ));
+            seg_labels.push_str(&format!("[s{n}_{i}]"));
+        }
+        g.push_str(&format!(
+            "{seg_labels}concat=n={}:v=0:a=1[a{n}];",
+            p.segments.len()
+        ));
+        mix_inputs.push(format!("[a{n}]"));
+    }
+    if has_clicks {
+        mix_inputs.push("[2:a]".into());
+    }
+    g.push_str(&format!(
+        "{}amix=inputs={}:normalize=0:duration=longest[aout]",
+        mix_inputs.join(""),
+        mix_inputs.len()
+    ));
+    Some(g)
+}
+
+// ------------------------------------------------------------------ video
+
+pub struct Prepared {
+    pub tracks: Tracks,
+    pub mask: Option<MaskTrack>,
+}
+
+/// Load cursor/silence/mask data. Runs person segmentation if the project needs it and it is missing.
+pub fn prepare(dir: &Path, p: &Project) -> Result<Prepared, MediaError> {
+    let mut cursor = CursorTrack::load(&store::cursor_file(dir), &p.source);
+    if let Some(c) = cursor.as_mut() {
+        c.rebuild(p.cursor.motion);
+    }
+    let mic_idx = if p.source.has_system_audio { 1 } else { 0 };
+    let silence = if p.source.has_mic && p.camera.hide_during_silence {
+        media::silence_spans(&store::screen_video(dir), mic_idx)
+    } else {
+        vec![]
+    };
+    let needs_mask = p.source.has_camera
+        && (p.camera.style == CameraStyle::Cutout
+            || p.camera.removal.pop_out > 0.0
+            || p.camera.removal.replacement != Fill::None
+            || p.camera.removal.replacement_blur > 0.0);
+    let mask_path = store::mask_file(dir);
+    if needs_mask && !mask_path.exists() {
+        media::segment(&store::camera_video(dir), &mask_path)?;
+    }
+    Ok(Prepared {
+        tracks: Tracks { cursor, silence },
+        mask: MaskTrack::load(&mask_path),
+    })
+}
+
+pub fn export_video(
+    renderer: &Renderer,
+    dir: &Path,
+    p: &Project,
+    s: &VideoSettings,
+    out: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<(), ExportError> {
+    let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
+    let prepared = prepare(dir, p)?;
+    let (w, h) = output_size(p, s.scale);
+    let fps = if s.format == VideoFormat::Gif {
+        s.fps.min(20)
+    } else {
+        s.fps
+    };
+    let total = (p.out_duration() * fps as f64).ceil().max(1.0) as u64;
+    let out_secs = p.out_duration();
+
+    // Decode no larger than needed: zoomed views want up to ~2.2x the output width.
+    let dec_w = p.source.width.min((w as f32 * 2.2) as u32).max(2);
+    let dec_h = (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
+    let mut screen = Fetcher::new(
+        store::screen_video(dir),
+        dec_w,
+        dec_h,
+        p.source.fps.max(24.0).min(fps as f32),
+        p.source.duration,
+    );
+    let mut camera = if p.source.has_camera {
+        let cp = media::probe(&store::camera_video(dir)).ok();
+        cp.map(|cp| {
+            let cw = cp.width.min(960);
+            let ch = (cw as f32 * cp.height as f32 / cp.width as f32).round() as u32;
+            Fetcher::new(
+                store::camera_video(dir),
+                cw,
+                ch,
+                cp.fps.max(24.0).min(fps as f32),
+                cp.duration,
+            )
+        })
+    } else {
+        None
+    };
+
+    let tmp_out = out.with_extension("part");
+    let mut cmd = Command::new(&ff);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        &format!("{w}x{h}"),
+        "-r",
+        &fps.to_string(),
+        "-i",
+        "-",
+    ]);
+
+    let clicks_path = out.with_extension("clicks.raw");
+    let has_clicks = match (&prepared.tracks.cursor, p.cursor.click_sound) {
+        (Some(c), Some(_)) if s.format == VideoFormat::Mp4 => {
+            build_click_track(&renderer.assets, p, c, out_secs, &clicks_path).is_some()
+        }
+        _ => false,
+    };
+    let graph = if s.format == VideoFormat::Mp4 {
+        audio_graph(p, has_clicks)
+    } else {
+        None
+    };
+
+    match s.format {
+        VideoFormat::Mp4 => {
+            if graph.is_some() {
+                cmd.arg("-i").arg(store::screen_video(dir));
+                if has_clicks {
+                    cmd.args([
+                        "-f",
+                        "f32le",
+                        "-ar",
+                        &SAMPLE_RATE.to_string(),
+                        "-ac",
+                        "2",
+                        "-i",
+                    ])
+                    .arg(&clicks_path);
+                } else {
+                    // keep input numbering stable for the filter graph
+                }
+                cmd.args([
+                    "-filter_complex",
+                    graph.as_deref().unwrap_or(""),
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "[aout]",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                ]);
+            }
+            let bitrate = ((w as u64 * h as u64 * fps as u64) as f64 * 0.09) as u64;
+            cmd.args([
+                "-c:v",
+                "h264_videotoolbox",
+                "-b:v",
+                &bitrate.to_string(),
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ]);
+        }
+        VideoFormat::Gif => {
+            cmd.args([
+                "-filter_complex",
+                &format!("[0:v]fps={fps},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"),
+                "-f",
+                "gif",
+            ]);
+        }
+    }
+    cmd.arg(&tmp_out);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| MediaError::Spawn {
+            tool: "ffmpeg",
+            source,
+        })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| ExportError::Encoder("no encoder stdin".into()))?;
+
+    let started = Instant::now();
+    let mut result: Result<(), ExportError> = Ok(());
+    let mut mask_cache: Option<(i64, crate::render::Mask8)> = None;
+    for i in 0..total {
+        if cancel.load(Ordering::Relaxed) {
+            result = Err(ExportError::Cancelled);
+            break;
+        }
+        let t = i as f64 / fps as f64;
+        let (scene, src_t) = timeline::scene_at(p, &prepared.tracks, t);
+        let frame = match screen.get(src_t) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                result = Err(ExportError::Compose("no video frame available"));
+                break;
+            }
+            Err(e) => {
+                result = Err(e.into());
+                break;
+            }
+        };
+        let cam_t = (src_t - p.source.camera_offset).max(0.0);
+        let cam_frame = match (&mut camera, scene.camera_visible) {
+            (Some(c), true) => c.get(cam_t).ok().flatten(),
+            _ => None,
+        };
+        let mask_ref = match (&prepared.mask, cam_frame.is_some()) {
+            (Some(m), true) => {
+                let key = (cam_t * m.fps as f64) as i64;
+                if mask_cache.as_ref().map(|(k, _)| *k) != Some(key) {
+                    mask_cache = m.at(cam_t).map(|mm| (key, mm));
+                }
+                mask_cache.as_ref().map(|(_, mm)| mm)
+            }
+            _ => None,
+        };
+        let Some(px) = renderer.compose(
+            p,
+            (w, h),
+            &Inputs {
+                screen: Some(&frame),
+                camera: cam_frame.as_deref(),
+                mask: mask_ref,
+            },
+            &scene,
+        ) else {
+            result = Err(ExportError::Compose("canvas allocation failed"));
+            break;
+        };
+        if stdin.write_all(px.data()).is_err() {
+            result = Err(ExportError::Encoder(
+                "encoder closed its input early".into(),
+            ));
+            break;
+        }
+        if i % 4 == 0 || i + 1 == total {
+            let el = started.elapsed().as_secs_f64();
+            let rate = (i + 1) as f64 / el.max(1e-3);
+            on_progress(Progress {
+                done: i + 1,
+                total,
+                bytes: std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0),
+                remaining_secs: (total - i - 1) as f64 / rate,
+            });
+        }
+    }
+    drop(stdin);
+    let status = child.wait()?;
+    let _ = std::fs::remove_file(&clicks_path);
+    if result.is_ok() && !status.success() {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+        }
+        result = Err(ExportError::Encoder(
+            err.lines().last().unwrap_or("ffmpeg failed").to_string(),
+        ));
+    }
+    match result {
+        Ok(()) => {
+            std::fs::rename(&tmp_out, out)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_out);
+            Err(e)
+        }
+    }
+}
+
+pub fn default_export_path(p: &Project, ext: &str) -> PathBuf {
+    let base = dirs::document_dir().unwrap_or_else(std::env::temp_dir);
+    let safe: String = p
+        .name
+        .chars()
+        .map(|c| if c == '/' || c == ':' { '-' } else { c })
+        .collect();
+    base.join(format!("{safe}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_size_follows_aspect_and_scale() {
+        let mut p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Screenshot,
+                width: 10,
+                height: 10,
+                fps: 0.0,
+                duration: 0.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        );
+        assert_eq!(output_size(&p, 1.0), (1920, 1080));
+        p.appearance.aspect = AspectRatio { w: 1080, h: 1350 };
+        assert_eq!(output_size(&p, 0.5), (540, 674)); // 675 rounds down to an even height
+    }
+
+    #[test]
+    fn atempo_splits_fast_speeds() {
+        assert_eq!(atempo_chain(1.0), "atempo=1.0000");
+        assert_eq!(atempo_chain(4.0), "atempo=2.0,atempo=2.0000");
+    }
+
+    #[test]
+    fn audio_graph_absent_without_audio_or_clicks() {
+        let p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 10,
+                height: 10,
+                fps: 30.0,
+                duration: 5.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        );
+        assert!(audio_graph(&p, false).is_none());
+        let g = audio_graph(&p, true).unwrap();
+        assert!(g.contains("[2:a]") && g.contains("amix=inputs=1"));
+    }
+}
+
+#[cfg(test)]
+mod e2e {
+    use super::*;
+    use crate::media::{RecordOptions, Recording, Target};
+
+    /// Needs Screen Recording permission and ffmpeg: `cargo test e2e -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn record_import_export_round_trip() {
+        let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/rec-helper");
+        unsafe { std::env::set_var("REC_HELPER", &helper) };
+        let lib = std::env::var("REC_LIBRARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::env::temp_dir().join(format!("rec-e2e-{}", std::process::id()))
+            });
+        unsafe { std::env::set_var("REC_LIBRARY", &lib) };
+
+        let devices = media::list_devices().expect("list devices");
+        let display = devices.displays.first().expect("a display").id;
+
+        // Screenshot -> still export
+        let sdir = store::new_capture_dir(SourceKind::Screenshot).unwrap();
+        let (w, h) = media::screenshot(&Target::Display(display), &store::screenshot_file(&sdir))
+            .expect("screenshot");
+        let sp = store::import_screenshot(&sdir, w, h).unwrap();
+        let renderer = Renderer::new(Arc::new(Resources::new()));
+        let png = lib.join("still.png");
+        export_image(&renderer, &sdir, &sp, 0.5, ImageFormat::Png, &png).expect("still export");
+        assert!(std::fs::metadata(&png).unwrap().len() > 10_000);
+
+        // Recording -> video export
+        let rdir = store::new_capture_dir(SourceKind::Recording).unwrap();
+        let rec = Recording::start(
+            &Target::Display(display),
+            &rdir,
+            &RecordOptions {
+                fps: 30,
+                ..Default::default()
+            },
+        )
+        .expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        rec.stop().expect("stop");
+        let mut rp = store::import_recording(&rdir, false, false).expect("import");
+        assert!(rp.source.duration > 1.0, "duration {}", rp.source.duration);
+        rp.segments[0].speed = 2.0;
+        let out = lib.join("out.mp4");
+        let mut last = None;
+        export_video(
+            &renderer,
+            &rdir,
+            &rp,
+            &VideoSettings {
+                format: VideoFormat::Mp4,
+                fps: 30,
+                scale: 0.5,
+            },
+            &out,
+            &AtomicBool::new(false),
+            &mut |pr| last = Some(pr),
+        )
+        .expect("video export");
+        let pr = last.expect("progress reported");
+        assert_eq!(pr.done, pr.total);
+        let probed = media::probe(&out).expect("probe output");
+        assert_eq!((probed.width, probed.height), (960, 540));
+        assert!(
+            (probed.duration - rp.out_duration()).abs() < 0.35,
+            "dur {} vs {}",
+            probed.duration,
+            rp.out_duration()
+        );
+        println!(
+            "exported {} bytes, {}s",
+            std::fs::metadata(&out).unwrap().len(),
+            probed.duration
+        );
+        if std::env::var("REC_KEEP").is_err() {
+            let _ = std::fs::remove_dir_all(lib);
+        }
+    }
+}
+
+#[cfg(test)]
+mod samples {
+    use super::*;
+
+    /// Visual check: `REC_SAMPLE_SRC=shot.png REC_SAMPLE_OUT=dir cargo test samples -- --ignored`.
+    #[test]
+    #[ignore]
+    fn render_sample_stills() {
+        let (Ok(src), Ok(out)) = (
+            std::env::var("REC_SAMPLE_SRC"),
+            std::env::var("REC_SAMPLE_OUT"),
+        ) else {
+            return;
+        };
+        let dir = PathBuf::from(&out).join("cap");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&src, store::screenshot_file(&dir)).unwrap();
+        let img = image::open(&src).unwrap();
+        let mut p = store::import_screenshot(&dir, img.width(), img.height()).unwrap();
+        let r = Renderer::new(Arc::new(Resources::new()));
+        export_image(
+            &r,
+            &dir,
+            &p,
+            0.6,
+            ImageFormat::Png,
+            &PathBuf::from(&out).join("a-default.png"),
+        )
+        .unwrap();
+        p.appearance.browser.chrome = BrowserChrome::Light;
+        p.appearance.browser.url = "shotbase.app".into();
+        p.appearance.background.fill = Fill::Wallpaper(8);
+        p.appearance.background.padding = 12.0;
+        p.appearance.shadow.opacity = 60.0;
+        p.appearance.scene_shadow = Some(SceneShadow {
+            pattern: 2,
+            opacity: 40.0,
+            overlay: true,
+        });
+        p.zoom.rotation = Rotation3d {
+            x: 8.0,
+            y: -18.0,
+            z: 2.0,
+        };
+        p.appearance.border.thickness = 6.0;
+        let id = p.fresh_id();
+        p.annotations.push(Annotation {
+            id,
+            rect: NRect {
+                x: 0.1,
+                y: 0.08,
+                w: 0.3,
+                h: 0.1,
+            },
+            kind: AnnotationKind::Text {
+                text: "Hello rec".into(),
+                size: 54.0,
+                color: Rgb::WHITE,
+                style: TextFace::Bold,
+            },
+            time: None,
+        });
+        export_image(
+            &r,
+            &dir,
+            &p,
+            0.6,
+            ImageFormat::Png,
+            &PathBuf::from(&out).join("b-styled.png"),
+        )
+        .unwrap();
+        p.camera.layout = CameraLayout::Default;
+    }
+}

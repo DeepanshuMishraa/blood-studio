@@ -1,0 +1,1290 @@
+//! Right-hand inspector panels.
+
+use super::editor::*;
+use super::params::Param;
+use super::*;
+use crate::app;
+use crate::project::*;
+use crate::project::{Fill, Mode};
+use crate::render::wallpaper::GRADIENTS;
+use crate::resources::{SHADOW_COUNT, WALLPAPER_COUNT};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorTarget {
+    Fill,
+    GradFrom,
+    GradTo,
+    Border,
+    CamBorder,
+    CamFill,
+    CamGradFrom,
+    CamGradTo,
+    Annotation,
+}
+
+impl Editor {
+    pub fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body: AnyElement = match self.panel {
+            Panel::Zoom => self.zoom_panel(cx).into_any_element(),
+            Panel::Background => self.background_panel(cx).into_any_element(),
+            Panel::Window => self.window_panel(cx).into_any_element(),
+            Panel::Cursor => self.cursor_panel(cx).into_any_element(),
+            Panel::Camera => self.camera_panel(cx).into_any_element(),
+            Panel::Layout => self.layout_panel(cx).into_any_element(),
+            Panel::Audio => div().into_any_element(),
+        };
+        v_flex().gap_4().child(body).into_any_element()
+    }
+
+    // ------------------------------------------------------------ zoom
+
+    fn zoom_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mode = self.project.zoom.mode;
+        let motion = self.project.mode == Mode::Motion;
+        let (px_, py_) = {
+            let (cw, ch) = (
+                self.project.source.width.min(1920) as f32 * 1.2,
+                self.project.source.height.min(1080) as f32 * 1.2,
+            );
+            (
+                (self.project.zoom.position.0 / cw + 0.5).clamp(0.0, 1.0),
+                (self.project.zoom.position.1 / ch + 0.5).clamp(0.0, 1.0),
+            )
+        };
+        let thumb = match &self.frame {
+            Some(f) => img(f.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let body = v_flex()
+            .gap_3()
+            .when(motion, |d| {
+                d.child(self.segmented(
+                    "zoom-mode",
+                    [
+                        ("Auto", mode == ZoomMode::Auto),
+                        ("Manual", mode == ZoomMode::Manual),
+                        ("None", mode == ZoomMode::None),
+                    ],
+                    cx,
+                    |this, i, cx| {
+                        let m = [ZoomMode::Auto, ZoomMode::Manual, ZoomMode::None][i];
+                        this.set_zoom_mode(m, cx);
+                    },
+                ))
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(110.))
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .bg(c(0x101012))
+                    .child(thumb)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(px_))
+                            .top(relative(py_))
+                            .ml(px(-7.))
+                            .mt(px(-7.))
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(c(ACCENT))
+                            .border_2()
+                            .border_color(c(0xe4e4e7)),
+                    ),
+            )
+            .child(self.slider(
+                if mode == ZoomMode::Auto && motion {
+                    Param::AutoZoomScale
+                } else {
+                    Param::ZoomScale
+                },
+                cx,
+            ));
+        let position = v_flex()
+            .gap_2()
+            .child(self.pos_grid(PosTarget::ZoomPosition, (px_, py_), false, cx))
+            .child(self.slider(Param::PosX, cx))
+            .child(self.slider(Param::PosY, cx));
+        let rotation = v_flex()
+            .gap_2()
+            .child(self.slider(Param::RotX, cx))
+            .child(self.slider(Param::RotY, cx))
+            .child(self.slider(Param::RotZ, cx));
+        v_flex()
+            .gap_4()
+            .child(self.section("zoom", "Zoom", body, cx))
+            .child(self.section("position", "Position", position, cx))
+            .child(self.section("rotation", "Rotation", rotation, cx))
+    }
+
+    pub fn set_zoom_mode(&mut self, m: ZoomMode, cx: &mut Context<Self>) {
+        let dir = self.dir.clone();
+        self.edit(cx, |p| {
+            p.zoom.mode = m;
+            if m == ZoomMode::Auto {
+                if let Some(t) =
+                    crate::cursor::CursorTrack::load(&crate::store::cursor_file(&dir), &p.source)
+                {
+                    p.zoom.blocks = t.auto_blocks(p.source.duration, p.zoom.auto_scale);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ background
+
+    pub fn color_field(
+        &self,
+        id: &'static str,
+        target: ColorTarget,
+        color: Rgb,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .h(px(30.))
+            .px_2()
+            .rounded(px(8.))
+            .bg(c(STACK))
+            .child(
+                div()
+                    .id(id)
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(c(color.u32()))
+                    .border_1()
+                    .border_color(c(0x71717a))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_color_picker(target, id, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(MUTED))
+                    .child(color.hex()),
+            )
+    }
+
+    fn fill_rows(
+        &self,
+        current: &Fill,
+        kind: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sel = match current {
+            Fill::None => "None",
+            Fill::Color(_) => "Color",
+            Fill::Gradient { .. } => "Gradient",
+            Fill::Wallpaper(_) => "Wallpapers",
+            Fill::Image(_) => "Image",
+        };
+        let is_cam = kind == "cam";
+        let rows = ["None", "Color", "Gradient", "Wallpapers", "Image"];
+        v_flex()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(c(0x2e2e33))
+            .children(rows.into_iter().map(|row| {
+                let on = sel == row;
+                let body: Option<AnyElement> = if on {
+                    Some(self.fill_body(row, current, is_cam, cx).into_any_element())
+                } else {
+                    None
+                };
+                v_flex()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{}-{row}",
+                                if is_cam { "camfill" } else { "bgfill" }
+                            )))
+                            .h(px(26.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .bg(c(if on { 0x4a4a52 } else { 0x2e2e33 }))
+                            .text_color(c(if on { TEXT } else { MUTED }))
+                            .hover(|s| s.bg(c(0x44444b)))
+                            .child(row)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick_fill_kind(is_cam, row, cx)
+                            })),
+                    )
+                    .children(body.map(|b| div().p_2().child(b)))
+            }))
+    }
+
+    fn fill_body(
+        &self,
+        row: &str,
+        current: &Fill,
+        is_cam: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        match row {
+            "Color" => {
+                let col = if let Fill::Color(c) = current {
+                    *c
+                } else {
+                    Rgb::WHITE
+                };
+                let t = if is_cam {
+                    ColorTarget::CamFill
+                } else {
+                    ColorTarget::Fill
+                };
+                div()
+                    .child(self.color_field(
+                        if is_cam { "cam-color" } else { "bg-color" },
+                        t,
+                        col,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            "Gradient" => {
+                let (from, to) = if let Fill::Gradient { from, to } = current {
+                    (*from, *to)
+                } else {
+                    (Rgb(0x0c, 0x07, 0x1d), Rgb(0xfd, 0xb3, 0x07))
+                };
+                let (tf, tt) = if is_cam {
+                    (ColorTarget::CamGradFrom, ColorTarget::CamGradTo)
+                } else {
+                    (ColorTarget::GradFrom, ColorTarget::GradTo)
+                };
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(self.color_field("g-from", tf, from, cx)),
+                            )
+                            .child(div().flex_1().child(self.color_field("g-to", tt, to, cx))),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(GRADIENTS.iter().enumerate().map(|(i, (a, b))| {
+                                let (a, b) = (*a, *b);
+                                div()
+                                    .id(("grad", i))
+                                    .size(px(34.))
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(c(0x52525b))
+                                    .bg(linear_gradient(
+                                        135.,
+                                        linear_color_stop(c(a.u32()), 0.),
+                                        linear_color_stop(c(b.u32()), 1.),
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_fill(is_cam, Fill::Gradient { from: a, to: b }, cx)
+                                    }))
+                            })),
+                    )
+                    .into_any_element()
+            }
+            "Wallpapers" => {
+                let cur = if let Fill::Wallpaper(i) = current {
+                    Some(*i)
+                } else {
+                    None
+                };
+                // Collapsed: one row (selected wallpaper first if it's further down) + expand tile.
+                let key: &'static str = if is_cam { "wp-more-cam" } else { "wp-more" };
+                let expanded = self.collapsed.contains(key);
+                let shown: Vec<usize> = if expanded {
+                    (0..WALLPAPER_COUNT).collect()
+                } else {
+                    let mut v: Vec<usize> = (0..3).collect();
+                    if let Some(c_) = cur.filter(|c_| *c_ >= 3) {
+                        v[2] = c_;
+                    }
+                    v
+                };
+                let toggle = div()
+                    .id(SharedString::from(key))
+                    .w(px(50.))
+                    .h(px(34.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(c(0x52525b))
+                    .hover(|s| s.bg(c(0x63636c)))
+                    .active(|s| s.opacity(0.8))
+                    .child(icon(
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.0,
+                        TEXT,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(key) {
+                            this.collapsed.insert(key);
+                        }
+                        cx.notify();
+                    }));
+                let tiles = shown.into_iter().map(|i| {
+                    let path = app::wallpaper_thumb_path(i);
+                    let on = cur == Some(i);
+                    div()
+                        .id(("wp", i))
+                        .w(px(50.))
+                        .h(px(34.))
+                        .rounded(px(7.))
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .border_2()
+                        .border_color(c(if on { ACCENT } else { 0x3f3f46 }))
+                        .bg(c(0x1f1f23))
+                        .hover(move |s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
+                        .active(|s| s.opacity(0.85))
+                        .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_fill(is_cam, Fill::Wallpaper(i), cx)
+                        }))
+                        .into_any_element()
+                });
+                let mut all: Vec<AnyElement> = tiles.collect();
+                // The toggle sits 4th in the first row, like the reference.
+                all.insert(3.min(all.len()), toggle.into_any_element());
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(all)
+                    .into_any_element()
+            }
+            "Image" => {
+                let name = if let Fill::Image(p) = current {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                } else {
+                    "No image chosen".into()
+                };
+                v_flex()
+                    .gap_2()
+                    .child(div().text_size(px(11.)).text_color(c(MUTED)).child(name))
+                    .child(
+                        div()
+                            .id(if is_cam {
+                                "cam-choose-image"
+                            } else {
+                                "choose-image"
+                            })
+                            .h(px(28.))
+                            .rounded(px(8.))
+                            .bg(c(STACK))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(STACK_HOVER)))
+                            .text_size(px(11.))
+                            .child("Choose image…")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose_fill_image(is_cam, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        }
+    }
+
+    pub fn pick_fill_kind(&mut self, is_cam: bool, kind: &str, cx: &mut Context<Self>) {
+        let fill = match kind {
+            "None" => Fill::None,
+            "Color" => Fill::Color(Rgb::WHITE),
+            "Gradient" => Fill::Gradient {
+                from: Rgb(0x0c, 0x07, 0x1d),
+                to: Rgb(0xfd, 0xb3, 0x07),
+            },
+            "Wallpapers" => Fill::Wallpaper(0),
+            _ => {
+                self.choose_fill_image(is_cam, cx);
+                return;
+            }
+        };
+        self.set_fill(is_cam, fill, cx);
+    }
+
+    pub fn set_fill(&mut self, is_cam: bool, fill: Fill, cx: &mut Context<Self>) {
+        if is_cam {
+            self.edit(cx, |p| p.camera.removal.replacement = fill);
+            self.ensure_mask(cx);
+        } else {
+            self.edit(cx, |p| p.appearance.background.fill = fill);
+        }
+    }
+
+    pub fn choose_fill_image(&mut self, is_cam: bool, cx: &mut Context<Self>) {
+        if let Some(path) = pick_file(&["png", "jpg", "jpeg", "heic"]) {
+            self.set_fill(is_cam, Fill::Image(path), cx);
+        }
+    }
+
+    fn background_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.project.appearance;
+        let bg = v_flex()
+            .gap_2()
+            .child(self.slider(Param::Padding, cx))
+            .child(self.fill_rows(&a.background.fill, "bg", cx))
+            .child(self.slider(Param::BgBlur, cx))
+            .child(self.slider(Param::BgNoise, cx));
+        let radius_presets = [0.0f32, 12.0, 30.0, 60.0];
+        let border = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .children(radius_presets.into_iter().enumerate().map(|(i, r)| {
+                        let on = (a.border.radius - r).abs() < 0.5;
+                        div()
+                            .id(("radius-preset", i))
+                            .flex_1()
+                            .h(px(30.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(c(if on { ACCENT_DIM } else { STACK }))
+                            .border_1()
+                            .border_color(c(if on { ACCENT } else { STACK }))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .border_t_2()
+                                    .border_l_2()
+                                    .border_color(c(if on { ACCENT } else { MUTED }))
+                                    .rounded_tl(px((r / 6.0).min(12.0))),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit(cx, |p| p.appearance.border.radius = r)
+                            }))
+                    })),
+            )
+            .child(self.slider(Param::Radius, cx))
+            .child(self.color_field("border-color", ColorTarget::Border, a.border.color, cx))
+            .child(self.slider(Param::BorderThickness, cx));
+        v_flex()
+            .gap_4()
+            .child(self.section("background", "Background", bg, cx))
+            .child(self.section("border", "Border", border, cx))
+    }
+
+    // ------------------------------------------------------------ window (shadow, browser, watermark, scene shadows)
+
+    fn window_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.project.appearance;
+        let off = (a.shadow.offset.0 / 2.0 + 0.5, a.shadow.offset.1 / 2.0 + 0.5);
+        let shadow = v_flex()
+            .gap_2()
+            .child(self.slider(Param::ShadowOpacity, cx))
+            .child(self.slider(Param::ShadowBlur, cx))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(MUTED))
+                    .child("Position"),
+            )
+            .child(self.pos_grid(PosTarget::ShadowOffset, off, false, cx));
+
+        let browser = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(c(FAINT))
+                    .child("Border radius settings will be disabled if a browser effect is used."),
+            )
+            .child(h_flex().flex_wrap().gap_2().children(
+                BrowserChrome::ALL.iter().enumerate().map(|(i, b)| {
+                    let b = *b;
+                    let on = a.browser.chrome == b;
+                    let inner: AnyElement = if b == BrowserChrome::None {
+                        icon("eye", 16.0, if on { ACCENT } else { MUTED }).into_any_element()
+                    } else {
+                        browser_glyph(b).into_any_element()
+                    };
+                    self.tile(("browser", i), on, 74., 50., inner)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |p| p.appearance.browser.chrome = b)
+                        }))
+                }),
+            ))
+            .child(self.slider(Param::BrowserSize, cx))
+            .child(Input::new(&self.url_input))
+            .child(Input::new(&self.tab_input));
+
+        let wm = &a.watermark;
+        let watermark = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .id("wm-upload")
+                    .h(px(34.))
+                    .rounded(px(8.))
+                    .bg(c(STACK))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(STACK_HOVER)))
+                    .child(icon("image-plus", 14.0, MUTED))
+                    .child(div().text_size(px(11.)).child(if wm.is_some() {
+                        "Replace watermark…"
+                    } else {
+                        "Upload a watermark"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_watermark(cx))),
+            )
+            .when(wm.is_some(), |d| {
+                d.child(self.slider(Param::WatermarkSize, cx))
+                    .child(self.slider(Param::WatermarkInset, cx))
+                    .child(
+                        self.pos_grid(
+                            PosTarget::WatermarkAnchor,
+                            wm.as_ref()
+                                .map(|w| {
+                                    (w.anchor.0 as f32 - 0.5 + 0.5, w.anchor.1 as f32 - 0.5 + 0.5)
+                                })
+                                .unwrap_or((1.0, 1.0)),
+                            true,
+                            cx,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("wm-remove")
+                            .h(px(26.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(c(DANGER))
+                            .hover(|s| s.bg(c(STACK)))
+                            .child("Remove watermark")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit(cx, |p| p.appearance.watermark = None)
+                            })),
+                    )
+            });
+
+        let ss = a.scene_shadow;
+        let scene = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.tile(
+                            "ss-none",
+                            ss.is_none(),
+                            54.,
+                            40.,
+                            icon("eye", 16.0, if ss.is_none() { ACCENT } else { MUTED }),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit(cx, |p| p.appearance.scene_shadow = None)
+                        })),
+                    )
+                    .children((0..SHADOW_COUNT).map(|i| {
+                        let on = ss.map(|s| s.pattern as usize == i).unwrap_or(false);
+                        self.tile(
+                            ("ss", i),
+                            on,
+                            54.,
+                            40.,
+                            img(app::shadow_thumb_path(i))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |p| {
+                                let cur = p.appearance.scene_shadow;
+                                p.appearance.scene_shadow = Some(SceneShadow {
+                                    pattern: i as u8,
+                                    opacity: cur.map(|c| c.opacity).unwrap_or(20.0),
+                                    overlay: cur.map(|c| c.overlay).unwrap_or(true),
+                                });
+                            })
+                        }))
+                    })),
+            )
+            .when(ss.is_some(), |d| {
+                d.child(self.slider(Param::SceneShadowOpacity, cx)).child(
+                    h_flex()
+                        .gap_2()
+                        .children([("Overlay", true), ("Underlay", false)].map(
+                            |(label, overlay)| {
+                                let on = ss.map(|s| s.overlay == overlay).unwrap_or(false);
+                                div()
+                                    .id(label)
+                                    .flex_1()
+                                    .h(px(54.))
+                                    .rounded(px(8.))
+                                    .flex()
+                                    .items_end()
+                                    .justify_center()
+                                    .pb_1()
+                                    .cursor_pointer()
+                                    .bg(c(0x1f1f23))
+                                    .border_2()
+                                    .border_color(c(if on { ACCENT } else { 0x1f1f23 }))
+                                    .text_size(px(10.))
+                                    .text_color(c(MUTED))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.edit(cx, |p| {
+                                            if let Some(s) = p.appearance.scene_shadow.as_mut() {
+                                                s.overlay = overlay;
+                                            }
+                                        })
+                                    }))
+                            },
+                        )),
+                )
+            });
+        v_flex()
+            .gap_4()
+            .child(self.section("shadow", "Shadow", shadow, cx))
+            .child(self.section("browser", "Browser", browser, cx))
+            .child(self.section("watermark", "Watermark", watermark, cx))
+            .child(self.section("scene-shadows", "Scene Shadows", scene, cx))
+    }
+
+    pub fn choose_watermark(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = pick_file(&["png", "jpg", "jpeg", "svg"]) {
+            self.edit(cx, |p| {
+                p.appearance.watermark = Some(Watermark {
+                    path,
+                    size: 40.0,
+                    inset: 20.0,
+                    anchor: (2, 2),
+                })
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ cursor
+
+    fn cursor_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let cur = &self.project.cursor;
+        let style_tile = |i: usize, s: CursorShape, file: &'static str, cx: &mut Context<Self>| {
+            let on = cur.style == s;
+            let path = self.app.res.path(file);
+            self.tile(
+                ("cursor-style", i),
+                on,
+                74.,
+                58.,
+                img(path)
+                    .w(px(36.))
+                    .h(px(36.))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |p| p.cursor.style = s)))
+        };
+        let show = v_flex()
+            .gap_2()
+            .child(
+                self.toggle_row("show-cursor", "Show cursor", cur.visible, cx, |p, v| {
+                    p.cursor.visible = v
+                }),
+            )
+            .child(div().text_size(px(11.)).text_color(c(MUTED)).child("Style"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(style_tile(
+                        0,
+                        CursorShape::Pointer,
+                        "ui/Pointer-darkmode.png",
+                        cx,
+                    ))
+                    .child(style_tile(
+                        1,
+                        CursorShape::Circle,
+                        "ui/Circle-darkmode.png",
+                        cx,
+                    ))
+                    .child(style_tile(
+                        2,
+                        CursorShape::Wedge,
+                        "ui/Wedge-darkmode.png",
+                        cx,
+                    )),
+            )
+            .child(self.slider(Param::CursorSize, cx))
+            .child(self.slider(Param::CursorRotate, cx))
+            .child(self.toggle_row(
+                "always-pointer",
+                "Always use pointer cursor",
+                cur.always_pointer,
+                cx,
+                |p, v| p.cursor.always_pointer = v,
+            ))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(c(FAINT))
+                    .child("Don't change cursor, even if selecting text, etc."),
+            )
+            .child(self.toggle_row(
+                "click-ripple",
+                "Click ripple",
+                cur.click_ripple,
+                cx,
+                |p, v| p.cursor.click_ripple = v,
+            ));
+
+        let click_on = cur.click_sound.is_some();
+        let sound_tile = |i: usize,
+                          s: ClickSound,
+                          file: &'static str,
+                          name: &'static str,
+                          cx: &mut Context<Self>| {
+            let on = cur.click_sound.map(|c| c.0 == s).unwrap_or(false);
+            self.tile(
+                ("click-sound", i),
+                on,
+                74.,
+                58.,
+                img(self.app.res.path(file))
+                    .w(px(50.))
+                    .h(px(50.))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.preview_click_sound(s);
+                this.edit(cx, |p| {
+                    let vol = p.cursor.click_sound.map(|c| c.1).unwrap_or(25.0);
+                    p.cursor.click_sound = Some((s, vol));
+                })
+            }))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx)
+            })
+        };
+        let sound = v_flex()
+            .gap_2()
+            .child(
+                self.toggle_row("click-sound", "Click sound", click_on, cx, |p, v| {
+                    p.cursor.click_sound = if v {
+                        Some((
+                            p.cursor.click_sound.map(|c| c.0).unwrap_or(ClickSound::Mx),
+                            25.0,
+                        ))
+                    } else {
+                        None
+                    }
+                }),
+            )
+            .when(click_on, |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(sound_tile(
+                            0,
+                            ClickSound::Mx,
+                            "ui/Click-sound-image-MX-Dark.png",
+                            "MX Master 4",
+                            cx,
+                        ))
+                        .child(sound_tile(
+                            1,
+                            ClickSound::Magic,
+                            "ui/Click-sound-image-Magic-Mouse-Dark.png",
+                            "Magic Mouse",
+                            cx,
+                        ))
+                        .child(sound_tile(
+                            2,
+                            ClickSound::Plain,
+                            "ui/Click-sound-image-Trackpad-Dark.png",
+                            "Trackpad",
+                            cx,
+                        )),
+                )
+                .child(self.slider(Param::ClickVolume, cx))
+            });
+
+        let m = cur.motion;
+        let pad_pos = (
+            ((m.snappiness - 60.0) / 740.0).clamp(0.0, 1.0),
+            (1.0 - (m.drag - 4.0) / 96.0).clamp(0.0, 1.0),
+        );
+        let movement = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_size(px(11.)).child("Movement"))
+                    .child(
+                        div()
+                            .id("movement-reset")
+                            .h(px(22.))
+                            .px_2()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .bg(c(STACK))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .child("Reset")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit(cx, |p| p.cursor.motion = CursorMotion::DEFAULT)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .h(px(86.))
+                    .rounded(px(10.))
+                    .bg(c(0x2e2e33))
+                    .child(
+                        icon("mouse-pointer-2", 14.0, MUTED)
+                            .absolute()
+                            .left(relative(pad_pos.0))
+                            .top(relative(pad_pos.1)),
+                    ),
+            )
+            .child(self.slider(Param::Tilt, cx))
+            .child(self.slider(Param::Snappiness, cx))
+            .child(self.slider(Param::Drag, cx))
+            .child(self.slider(Param::Weight, cx));
+        v_flex()
+            .gap_4()
+            .child(self.section("cursor", "Cursor", show, cx))
+            .child(self.section("click", "Click", sound, cx))
+            .child(self.section("movement", "Movement", movement, cx))
+    }
+
+    pub fn preview_click_sound(&self, s: ClickSound) {
+        let (press, _) = crate::export::click_sound_files(s);
+        let path = self.app.res.path(&format!("sounds/{press}"));
+        let _ = std::process::Command::new("afplay").arg(path).spawn();
+    }
+
+    // ------------------------------------------------------------ camera
+
+    fn camera_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let cam = &self.project.camera;
+        let basics = v_flex()
+            .gap_1()
+            .child(
+                self.toggle_row("show-camera", "Show camera", cam.visible, cx, |p, v| {
+                    p.camera.visible = v
+                }),
+            )
+            .child(self.toggle_row("mirror", "Mirror", cam.mirror, cx, |p, v| {
+                p.camera.mirror = v
+            }))
+            .child(self.toggle_row(
+                "hide-silence",
+                "Hide during silence",
+                cam.hide_during_silence,
+                cx,
+                |p, v| p.camera.hide_during_silence = v,
+            ));
+
+        let layout_files = [
+            (CameraLayout::Default, "Layout-Default-Dark"),
+            (CameraLayout::Fullscreen, "Layout-Fullscreen-Dark"),
+            (CameraLayout::Presenter, "Layout-Presenter-Dark"),
+            (CameraLayout::ShortForm, "Layout-Short-form_-Dark"),
+            (CameraLayout::SplitScreen, "Layout-Split_Screen-Dark"),
+        ];
+        let layouts = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .children(layout_files.iter().enumerate().map(|(i, (l, f))| {
+                let l = *l;
+                let on = cam.layout == l;
+                self.tile(
+                    ("layout", i),
+                    on,
+                    74.,
+                    74.,
+                    img(self.app.res.path(&format!("ui/{f}.png")))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |p| {
+                        p.camera.layout = l;
+                        p.camera.layout_variant = 0;
+                    })
+                }))
+            }));
+        let variants = cam.layout.variants();
+        let variant_prefix = match cam.layout {
+            CameraLayout::Default => "default",
+            CameraLayout::SplitScreen => "split_screen",
+            CameraLayout::ShortForm => "short_form",
+            _ => "",
+        };
+        let layout_settings = v_flex().gap_2().when(!variants.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(MUTED))
+                    .child("Layout settings"),
+            )
+            .child(h_flex().flex_wrap().gap_2().children(
+                variants.iter().enumerate().map(|(i, v)| {
+                    let on = cam.layout_variant as usize == i;
+                    let file = format!(
+                        "ui/layout_settings-{variant_prefix}-{}-dark.png",
+                        v.replace(' ', "_")
+                    );
+                    self.tile(
+                        ("variant", i),
+                        on,
+                        116.,
+                        58.,
+                        img(self.app.res.path(&file))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit(cx, |p| p.camera.layout_variant = i as u8)
+                    }))
+                }),
+            ))
+        });
+        let shrink_on = cam.shrink_during_zoom.is_some();
+        let shrink = v_flex()
+            .gap_1()
+            .child(
+                self.toggle_row("shrink", "Shrink during zoom", shrink_on, cx, |p, v| {
+                    p.camera.shrink_during_zoom = if v { Some(70.0) } else { None }
+                }),
+            )
+            .when(shrink_on, |d| d.child(self.slider(Param::ShrinkSize, cx)));
+        let layouts_section = v_flex()
+            .gap_2()
+            .child(layouts)
+            .child(layout_settings)
+            .child(shrink);
+
+        let shape_tile = |i: usize, s: CameraShape, name: &'static str, cx: &mut Context<Self>| {
+            let on = cam.shape == s;
+            self.tile(
+                ("shape", i),
+                on,
+                74.,
+                40.,
+                img(self.app.res.path(&format!(
+                    "ui/{name}-{}.png",
+                    if on { "dark-active" } else { "dark-inactive" }
+                )))
+                .w(px(30.))
+                .h(px(30.))
+                .object_fit(ObjectFit::Contain),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |p| p.camera.shape = s)))
+        };
+        let shape = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(shape_tile(0, CameraShape::Square, "square", cx))
+                    .child(shape_tile(1, CameraShape::Wide, "wide", cx))
+                    .child(shape_tile(2, CameraShape::Tall, "tall", cx)),
+            )
+            .child(self.slider(Param::Roundness, cx))
+            .child(self.slider(Param::CamSize, cx))
+            .child(self.slider(Param::CamPadding, cx))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(MUTED))
+                    .child("Position"),
+            )
+            .child(self.pos_grid(
+                PosTarget::CameraAnchor,
+                (
+                    cam.anchor.0 as f32 - 0.5 + 0.5,
+                    cam.anchor.1 as f32 - 0.5 + 0.5,
+                ),
+                true,
+                cx,
+            ));
+
+        let style_tile = |i: usize, s: CameraStyle, file: &'static str, cx: &mut Context<Self>| {
+            let on = cam.style == s;
+            self.tile(
+                ("cam-style", i),
+                on,
+                74.,
+                62.,
+                img(self.app.res.path(&format!("ui/{file}.png")))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.edit(cx, |p| p.camera.style = s);
+                if s == CameraStyle::Cutout {
+                    this.ensure_mask(cx);
+                }
+            }))
+        };
+        let style = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(style_tile(
+                        0,
+                        CameraStyle::Background,
+                        "style-dark-background",
+                        cx,
+                    ))
+                    .child(style_tile(1, CameraStyle::Cutout, "style-dark-cutout", cx)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(MUTED))
+                    .child("Style settings"),
+            )
+            .map(|d| {
+                if cam.style == CameraStyle::Background {
+                    d.child(self.slider(Param::PopOut, cx))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(c(MUTED))
+                                .child("Background"),
+                        )
+                        .child(self.slider(Param::CamBgBlur, cx))
+                        .child(self.fill_rows(&cam.removal.replacement, "cam", cx))
+                } else {
+                    d.child(self.slider(Param::EdgeSoftness, cx))
+                        .child(self.slider(Param::EdgeInset, cx))
+                }
+            });
+
+        let border_presets = [("none", 0u8), ("solid", 1), ("retro", 2), ("shimmer", 3)];
+        let cb = cam.border.clone();
+        let border = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(border_presets.iter().map(|(name, preset)| {
+                        let preset = *preset;
+                        let on = cb
+                            .as_ref()
+                            .map(|b| b.preset == preset)
+                            .unwrap_or(preset == 0);
+                        let inner: AnyElement = if preset == 0 {
+                            icon("eye", 16.0, if on { ACCENT } else { MUTED }).into_any_element()
+                        } else {
+                            img(self.app.res.path(&format!("ui/border-{name}-dark.png")))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        };
+                        self.tile(("cam-border", preset as usize), on, 74., 58., inner)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit(cx, |p| {
+                                    p.camera.border = if preset == 0 {
+                                        None
+                                    } else {
+                                        Some(CameraBorder {
+                                            preset,
+                                            thickness: p
+                                                .camera
+                                                .border
+                                                .as_ref()
+                                                .map(|b| b.thickness)
+                                                .unwrap_or(6.0),
+                                            color: p
+                                                .camera
+                                                .border
+                                                .as_ref()
+                                                .map(|b| b.color)
+                                                .unwrap_or(Rgb::WHITE),
+                                        })
+                                    };
+                                })
+                            }))
+                    })),
+            )
+            .when(cb.is_some(), |d| {
+                d.child(self.slider(Param::CamBorderThickness, cx))
+                    .child(self.color_field(
+                        "cam-border-color",
+                        ColorTarget::CamBorder,
+                        cb.as_ref().map(|b| b.color).unwrap_or(Rgb::WHITE),
+                        cx,
+                    ))
+            });
+
+        v_flex()
+            .gap_4()
+            .child(basics)
+            .child(self.section("layouts", "Layouts", layouts_section, cx))
+            .child(self.section("shape", "Shape", shape, cx))
+            .child(self.section("style", "Style", style, cx))
+            .child(self.section("cam-border", "Border", border, cx))
+    }
+
+    // ------------------------------------------------------------ layout (aspect ratios)
+
+    fn layout_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let cur = self.project.appearance.aspect;
+        let mut groups: Vec<(&'static str, Vec<(usize, &AspectPreset)>)> = vec![];
+        for (i, p) in ASPECT_PRESETS.iter().enumerate() {
+            match groups.last_mut() {
+                Some((g, v)) if *g == p.group => v.push((i, p)),
+                _ => groups.push((p.group, vec![(i, p)])),
+            }
+        }
+        v_flex()
+            .gap_4()
+            .children(groups.into_iter().map(|(g, items)| {
+                let grid =
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(items.into_iter().map(|(i, p)| {
+                            let on = p.ratio == cur;
+                            let r = p.ratio;
+                            let (bw, bh) = {
+                                let k = 26.0 / (r.w.max(r.h) as f32);
+                                (r.w as f32 * k, r.h as f32 * k)
+                            };
+                            v_flex()
+                                .id(("aspect", i))
+                                .w(px(74.))
+                                .items_center()
+                                .gap_1()
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .w(px(56.))
+                                        .h(px(44.))
+                                        .rounded(px(8.))
+                                        .bg(c(if on { ACCENT_DIM } else { STACK }))
+                                        .border_1()
+                                        .border_color(c(if on { ACCENT } else { STACK }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .w(px(bw))
+                                                .h(px(bh))
+                                                .rounded(px(3.))
+                                                .bg(c(if on { ACCENT } else { 0x71717a }))
+                                                .text_size(px(7.))
+                                                .text_color(c(0x18181b))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(format!(
+                                                    "{}:{}",
+                                                    gcd_w(r.w, r.h),
+                                                    gcd_h(r.w, r.h)
+                                                )),
+                                        ),
+                                )
+                                .child(div().text_size(px(10.)).text_color(c(TEXT)).child(p.label))
+                                .child(
+                                    div()
+                                        .text_size(px(9.))
+                                        .text_color(c(FAINT))
+                                        .child(format!("{} x {}", r.w, r.h)),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit(cx, |pr| pr.appearance.aspect = r)
+                                }))
+                        }));
+                let title: &'static str = if g.is_empty() { "Aspect ratio" } else { g };
+                let key: &'static str = if g.is_empty() { "layout-main" } else { g };
+                self.section(key, title, grid, cx)
+            }))
+    }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+fn gcd_w(w: u32, h: u32) -> u32 {
+    w / gcd(w, h)
+}
+fn gcd_h(w: u32, h: u32) -> u32 {
+    h / gcd(w, h)
+}
+
+fn browser_glyph(b: BrowserChrome) -> Div {
+    let (bar, body) = match b {
+        BrowserChrome::Dark | BrowserChrome::Slate => (0x3b3b40, 0x1f1f23),
+        _ => (0xe5e5e7, 0xf4f4f5),
+    };
+    div().size_full().p(px(5.)).child(
+        v_flex()
+            .size_full()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .child(div().h(px(11.)).w_full().bg(c(bar)))
+            .child(div().flex_1().bg(c(body))),
+    )
+}
+
+/// Native open panel via osascript (blocks until the user answers).
+pub fn pick_file(exts: &[&str]) -> Option<std::path::PathBuf> {
+    let types = exts
+        .iter()
+        .map(|e| format!("\"{e}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let script = format!("POSIX path of (choose file of type {{{types}}})");
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+}

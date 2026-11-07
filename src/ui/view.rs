@@ -1,0 +1,685 @@
+//! Editor rendering: top bar, preview, rail and shared widgets.
+
+use super::editor::*;
+use super::params::Param;
+use super::*;
+use crate::project::*;
+use crate::project::{Fill, Mode};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+
+impl Editor {
+    // ------------------------------------------------------------ small widgets
+
+    pub fn slider(&self, param: Param, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (lo, hi) = param.range();
+        let v = param.get(&self.project);
+        let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let key = bkey("slider", param as u32);
+        let active = matches!(self.drag, Some(Drag::Slider(p)) if p == param);
+        slider_body(frac, active, param.label().into(), param.fmt(v).into())
+            .id(("slider", param as usize))
+            .child(self.track(key))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.begin_slider(param, e.position, cx)
+                }),
+            )
+    }
+
+    pub fn toggle_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Project, bool) + 'static,
+    ) -> AnyElement {
+        h_flex()
+            .h(px(28.))
+            .items_center()
+            .justify_between()
+            .child(div().text_size(px(11.)).text_color(c(TEXT)).child(label))
+            .child(Switch::new(id).checked(on).on_change(cx.listener(
+                move |this, v: &bool, _, cx| {
+                    let v = *v;
+                    this.edit(cx, |p| f(p, v));
+                },
+            )))
+            .into_any_element()
+    }
+
+    pub fn section(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        body: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = !self.collapsed.contains(id);
+        v_flex()
+            .gap_2()
+            .pb(px(14.))
+            .border_b_1()
+            .border_color(c(0x3a3a40))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("section-{id}")))
+                    .h(px(24.))
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .group("section-head")
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover("section-head", |s| s.bg(c(STACK)))
+                            .child(icon(
+                                if open { "chevron-up" } else { "chevron-down" },
+                                12.0,
+                                MUTED,
+                            )),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(id) {
+                            this.collapsed.insert(id);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |s| s.child(body))
+            .into_any_element()
+    }
+
+    pub fn segmented<const N: usize>(
+        &self,
+        id: &'static str,
+        items: [(&'static str, bool); N],
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        h_flex()
+            .gap_1()
+            .w_full()
+            .children(items.into_iter().enumerate().map(|(i, (label, sel))| {
+                let on = on.clone();
+                div()
+                    .id((id, i))
+                    .flex_1()
+                    .h(px(28.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(c(if sel { 0x0084d1 } else { STACK }))
+                    .bg(c(if sel { 0x024a70 } else { STACK }))
+                    .text_color(c(if sel { 0x00bcff } else { MUTED }))
+                    .hover(|s| s.bg(c(if sel { 0x0069a8 } else { STACK_HOVER })))
+                    .active(|s| s.opacity(0.85))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| on(this, i, cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// Square image/icon tile with a selection ring.
+    pub fn tile(
+        &self,
+        id: impl Into<ElementId>,
+        selected: bool,
+        w: f32,
+        h: f32,
+        content: impl IntoElement,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(c(0x3f3f46))
+            .border_2()
+            .border_color(c(if selected { ACCENT } else { 0x3f3f46 }))
+            .hover(|s| s.border_color(c(if selected { ACCENT } else { 0x71717a })))
+            .active(|s| s.opacity(0.85))
+            .child(content)
+    }
+
+    pub fn pos_grid(
+        &self,
+        target: PosTarget,
+        at: (f32, f32),
+        snap3: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let key = bkey("posgrid", target as u32);
+        let (rows, cols) = (3usize, 5usize);
+        let dots = (0..rows * cols).map(move |i| {
+            let (r, c_) = (i / cols, i % cols);
+            div()
+                .absolute()
+                .left(relative((c_ as f32 + 0.5) / cols as f32))
+                .top(relative((r as f32 + 0.5) / rows as f32))
+                .size(px(2.))
+                .rounded_full()
+                .bg(c(0x6b6b74))
+        });
+        let (fx, fy) = if snap3 {
+            ((at.0 + 0.5) / 3.0, (at.1 + 0.5) / 3.0)
+        } else {
+            at
+        };
+        div()
+            .id(("posgrid", target as usize))
+            .relative()
+            .w_full()
+            .h(px(84.))
+            .rounded(px(8.))
+            .bg(c(0x36363c))
+            .cursor_pointer()
+            .child(self.track(key))
+            .children(dots)
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(fx))
+                    .top(relative(fy))
+                    .ml(px(-8.))
+                    .mt(px(-8.))
+                    .size(px(16.))
+                    .rounded_full()
+                    .bg(c(ACCENT))
+                    .border_2()
+                    .border_color(c(0xe4e4e7)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.begin_position(target, e.position, cx)
+                }),
+            )
+    }
+
+    pub fn swatch(&self, color: Rgb, size: f32) -> Div {
+        div()
+            .size(px(size))
+            .rounded(px(5.))
+            .bg(c(color.u32()))
+            .border_1()
+            .border_color(c(0x52525b))
+    }
+
+    pub fn thumb_img(&self, path: std::path::PathBuf) -> impl IntoElement {
+        img(path).size_full().object_fit(ObjectFit::Cover)
+    }
+
+    // ------------------------------------------------------------ top bar
+
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let is_shot = self.project.source.kind == SourceKind::Screenshot;
+        let static_sel = self.project.mode == Mode::Static;
+        let name = self.project.name.clone();
+        let icon_btn = |id: &'static str, name: &'static str| {
+            div()
+                .id(id)
+                .size(px(28.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(STACK)))
+                .active(|s| s.bg(c(STACK_HOVER)))
+                .child(icon(name, 14.0, MUTED))
+        };
+        h_flex()
+            .h(px(48.))
+            .w_full()
+            .pl(px(92.))
+            .pr_3()
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(icon("folder", 14.0, MUTED))
+                    .child(div().text_size(px(11.)).text_color(c(MUTED)).child("Base"))
+                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child("/"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .max_w(px(190.))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_color(c(TEXT))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .id("delete")
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(STACK)))
+                            .child(icon("trash", 13.0, DANGER))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.delete_capture(window, cx)),
+                            ),
+                    ),
+            )
+            .child(div().when(is_shot, |d| {
+                d.child(
+                    h_flex()
+                        .p(px(3.))
+                        .rounded(px(10.))
+                        .bg(c(0x09090b))
+                        .child(self.mode_pill("static", "Static", static_sel, Mode::Static, cx))
+                        .child(self.mode_pill("motion", "Motion", !static_sel, Mode::Motion, cx)),
+                )
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(icon_btn("bookmark", "bookmark").tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Save as preset")
+                            .build(window, cx)
+                    }))
+                    .child(
+                        icon_btn("preview-mode", "gauge")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Preview quality")
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                                this.menu = if this.menu == Some(Popup::Preview) {
+                                    None
+                                } else {
+                                    Some(Popup::Preview)
+                                };
+                                this.menu_pos = e.position();
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).bg(c(BORDER)))
+                    .child(
+                        h_flex()
+                            .id("crop")
+                            .gap_1()
+                            .h(px(28.))
+                            .px_2()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(self.crop_mode, |d| d.bg(c(STACK)))
+                            .hover(|s| s.bg(c(STACK)))
+                            .active(|s| s.bg(c(STACK_HOVER)))
+                            .child(icon("crop", 14.0, MUTED))
+                            .child(div().text_size(px(11.)).text_color(c(TEXT)).child("Crop"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).bg(c(BORDER)))
+                    .child(
+                        h_flex()
+                            .rounded(px(8.))
+                            .bg(c(STACK))
+                            .child(
+                                div()
+                                    .id("export")
+                                    .h(px(28.))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.))
+                                    .text_color(c(TEXT))
+                                    .rounded_l(px(8.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(STACK_HOVER)))
+                                    .active(|s| s.bg(c(0x5a5a63)))
+                                    .child("Export")
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
+                            )
+                            .child(
+                                div()
+                                    .id("export-menu")
+                                    .h(px(28.))
+                                    .w(px(26.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_r(px(8.))
+                                    .border_l_1()
+                                    .border_color(c(BASE))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(STACK_HOVER)))
+                                    .active(|s| s.bg(c(0x5a5a63)))
+                                    .child(icon("chevron-down", 12.0, MUTED))
+                                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                                        this.menu = if this.menu == Some(Popup::Export) {
+                                            None
+                                        } else {
+                                            Some(Popup::Export)
+                                        };
+                                        this.menu_pos = e.position();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("done")
+                            .h(px(28.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .bg(c(ACCENT))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ON_ACCENT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(0x1fb4ff)))
+                            .active(|s| s.bg(c(0x0084d1)))
+                            .child("Done")
+                            .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+                    ),
+            )
+    }
+
+    fn mode_pill(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        sel: bool,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id(id)
+            .h(px(24.))
+            .px_3()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .bg(c(if sel { 0x3f3f46 } else { 0x09090b }))
+            .text_color(c(if sel { TEXT } else { FAINT }))
+            .hover(|s| s.text_color(c(TEXT)))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.project.mode == mode {
+            return;
+        }
+        if mode == Mode::Motion
+            && !self.project.annotations.is_empty()
+            && self.project.annotations.iter().any(|a| a.time.is_none())
+        {
+            // Static annotations are flattened when switching to Motion; the reference warns first.
+            self.confirm_flatten = true;
+            cx.notify();
+            return;
+        }
+        self.edit(cx, |p| {
+            p.mode = mode;
+            p.ensure_still_timeline();
+        });
+        self.panel = Panel::Zoom;
+        self.tl_fit_pending = true;
+    }
+
+    // ------------------------------------------------------------ preview
+
+    fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let canvas_rect = self.canvas_rect();
+        let a = self.project.appearance.aspect;
+        let img_el = match &self.frame {
+            Some(f) => img(f.clone())
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let err = self.frame_error.clone();
+        div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .pt(px(8.))
+            .pb(px(16.))
+            .px(px(28.))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(self.track(bkey("preview", 0)))
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().w_full().h_full().child(img_el)),
+                    )
+                    .when_some(err, |d, e| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .max_w(px(420.))
+                                        .p_4()
+                                        .rounded(px(10.))
+                                        .bg(c(PANEL))
+                                        .text_size(px(12.))
+                                        .text_color(c(TEXT))
+                                        .child(e),
+                                ),
+                        )
+                    })
+                    .children(self.annotation_overlays(canvas_rect, cx))
+                    .when(self.crop_mode, |d| d.child(self.crop_overlay(cx)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            this.preview_mouse_down(e, window, cx)
+                        }),
+                    ),
+            )
+            .child(div().hidden().child(format!("{}x{}", a.w, a.h)))
+    }
+
+    // ------------------------------------------------------------ rail
+
+    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let motion = self.project.mode == Mode::Motion;
+        let is_video = self.is_video();
+        // Recordings zoom from the timeline, so only stills get the Zoom panel.
+        let mut items: Vec<(Panel, &'static str, bool)> = if is_video {
+            vec![]
+        } else {
+            vec![(Panel::Zoom, "axis-3d", true)]
+        };
+        items.push((Panel::Background, "image", true));
+        items.push((Panel::Window, "cog", true));
+        let motion_items: Vec<(Panel, &'static str, bool)> = if is_video {
+            vec![
+                (Panel::Cursor, "mouse-pointer-2", true),
+                (Panel::Camera, "webcam", self.project.source.has_camera),
+                (Panel::Audio, "volume-2", false),
+            ]
+        } else if motion {
+            vec![(Panel::Cursor, "mouse-pointer-2", true)]
+        } else {
+            vec![]
+        };
+        let tip = |p: Panel| match p {
+            Panel::Zoom => "Zoom",
+            Panel::Background => "Background",
+            Panel::Window => "Window style",
+            Panel::Cursor => "Cursor",
+            Panel::Camera => "Camera",
+            Panel::Audio => "Audio",
+            Panel::Layout => "Canvas size",
+        };
+        let rail_btn =
+            |cx: &mut Context<Self>, (panel, name, enabled): (Panel, &'static str, bool)| {
+                let sel = self.panel == panel;
+                let label = tip(panel);
+                div()
+                    .id(("rail", panel as usize))
+                    .size(px(32.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(enabled && !sel, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(c(STACK)))
+                            .active(|s| s.bg(c(STACK_HOVER)))
+                    })
+                    .when(sel, |d| d.bg(c(ACCENT)))
+                    .child(icon(
+                        name,
+                        16.0,
+                        if sel {
+                            ON_ACCENT
+                        } else if enabled {
+                            MUTED
+                        } else {
+                            0x52525b
+                        },
+                    ))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    })
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.panel = panel;
+                            cx.notify();
+                        }))
+                    })
+            };
+        let divider = || div().w(px(14.)).h(px(1.)).bg(c(0x3f3f46)).my(px(3.));
+        let mut col = v_flex()
+            .gap(px(6.))
+            .items_center()
+            .p(px(5.))
+            .rounded(px(14.))
+            .bg(c(PANEL))
+            .h_auto();
+        for it in items.drain(..) {
+            col = col.child(rail_btn(cx, it));
+        }
+        if !motion_items.is_empty() {
+            col = col.child(divider());
+            for it in motion_items {
+                col = col.child(rail_btn(cx, it));
+            }
+        }
+        col = col
+            .child(divider())
+            .child(rail_btn(cx, (Panel::Layout, "layout-template", true)));
+        div().h_full().pt(px(8.)).pr(px(8.)).child(col)
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.preview(cx))
+            .child(self.rail(cx))
+            .child(
+                div()
+                    .w(px(280.))
+                    .h_full()
+                    .pt(px(8.))
+                    .pr(px(12.))
+                    .pb(px(12.))
+                    .child(
+                        div()
+                            .id("inspector")
+                            .size_full()
+                            .rounded(px(14.))
+                            .bg(c(PANEL))
+                            .px(px(12.))
+                            .pt(px(10.))
+                            .pb(px(4.))
+                            .overflow_y_scroll()
+                            .child(self.inspector(cx)),
+                    ),
+            );
+        let bottom = if self.has_timeline() {
+            self.timeline(window, cx).into_any_element()
+        } else {
+            self.tool_bar(cx).into_any_element()
+        };
+        v_flex()
+            .id("editor-root")
+            .relative()
+            .key_context("Editor")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(c(BASE))
+            .text_color(c(TEXT))
+            .text_size(px(12.))
+            .on_key_down(
+                cx.listener(|this, e: &KeyDownEvent, window, cx| this.key_down(e, window, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.drag.is_some() {
+                    this.on_mouse_move(e.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.on_mouse_up(cx)),
+            )
+            .child(self.top_bar(cx))
+            .child(body)
+            .child(bottom)
+            .children(self.overlays(cx))
+    }
+}
