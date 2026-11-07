@@ -8,7 +8,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/rec "$APP/Contents/MacOS/rec"
 cp target/release/rec-helper "$APP/Contents/MacOS/rec-helper"
-cp -R assets "$APP/Contents/MacOS/assets"
+cp -R assets "$APP/Contents/Resources/assets"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -25,4 +25,16 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSScreenCaptureUsageDescription</key><string>Rec captures your screen.</string>
 </dict></plist>
 PLIST
-echo "Built $APP (needs ffmpeg: brew install ffmpeg)"
+
+# Sign with a stable identity so macOS keeps Screen Recording/Camera/Mic grants across rebuilds.
+# Ad-hoc signatures change every build, which makes TCC ask again. Override with REC_SIGN_IDENTITY.
+IDENTITY="${REC_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/"/{print $2; exit}')}"
+if [ -z "$IDENTITY" ]; then
+  echo "error: no code signing identity found; permissions would reset on every build." >&2
+  echo "Create one in Xcode (Settings > Accounts > Manage Certificates) or set REC_SIGN_IDENTITY." >&2
+  exit 1
+fi
+codesign --force --timestamp=none --identifier dev.dipxsy.rec.helper --sign "$IDENTITY" "$APP/Contents/MacOS/rec-helper"
+codesign --force --timestamp=none --identifier dev.dipxsy.rec --sign "$IDENTITY" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP signed by \"$IDENTITY\" (needs ffmpeg: brew install ffmpeg)"

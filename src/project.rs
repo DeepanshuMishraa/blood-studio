@@ -600,11 +600,8 @@ pub struct Project {
 impl Project {
     pub fn new(name: String, source: Source) -> Project {
         let duration = source.duration;
-        let mode = if source.kind == SourceKind::Recording {
-            Mode::Motion
-        } else {
-            Mode::Static
-        };
+        let recording = source.kind == SourceKind::Recording;
+        let mode = if recording { Mode::Motion } else { Mode::Static };
         Project {
             name,
             mode,
@@ -612,7 +609,15 @@ impl Project {
             appearance: Appearance::default(),
             cursor: Cursor::default(),
             camera: Camera::default(),
-            zoom: Zoom::default(),
+            zoom: Zoom {
+                // Auto zoom follows recorded cursor activity; screenshots have none.
+                mode: if recording {
+                    ZoomMode::Auto
+                } else {
+                    ZoomMode::Manual
+                },
+                ..Zoom::default()
+            },
             segments: if duration > 0.0 {
                 vec![Segment {
                     start: 0.0,

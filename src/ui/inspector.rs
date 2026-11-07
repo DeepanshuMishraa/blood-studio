@@ -42,7 +42,12 @@ impl Editor {
     // ------------------------------------------------------------ zoom
 
     fn zoom_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mode = self.project.zoom.mode;
+        let can_auto = self.project.source.kind == crate::project::SourceKind::Recording;
+        // Older screenshot projects were saved with Auto; they behave as Manual.
+        let mode = match self.project.zoom.mode {
+            ZoomMode::Auto if !can_auto => ZoomMode::Manual,
+            m => m,
+        };
         let motion = self.project.mode == Mode::Motion;
         let (px_, py_) = {
             let (cw, ch) = (
@@ -64,13 +69,14 @@ impl Editor {
         let body = v_flex()
             .gap_3()
             .when(motion, |d| {
-                d.child(self.segmented(
+                d.child(self.segmented_gated(
                     "zoom-mode",
                     [
                         ("Auto", mode == ZoomMode::Auto),
                         ("Manual", mode == ZoomMode::Manual),
                         ("None", mode == ZoomMode::None),
                     ],
+                    [!can_auto, false, false],
                     cx,
                     |this, i, cx| {
                         let m = [ZoomMode::Auto, ZoomMode::Manual, ZoomMode::None][i];

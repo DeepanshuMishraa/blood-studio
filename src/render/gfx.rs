@@ -356,22 +356,28 @@ pub struct Fonts {
     pub rounded: Option<fontdue::Font>,
 }
 
+/// Load one face. Faces fontdue parses but can't draw (e.g. the variable SFNS.ttf rasterizes
+/// every glyph empty) are rejected so the caller falls back to the next candidate.
 fn load_font(path: &str, index: u32) -> Option<fontdue::Font> {
     let bytes = std::fs::read(path).ok()?;
-    fontdue::Font::from_bytes(
+    let font = fontdue::Font::from_bytes(
         bytes,
         fontdue::FontSettings {
             collection_index: index,
             ..fontdue::FontSettings::default()
         },
     )
-    .ok()
+    .ok()?;
+    let (m, _) = font.rasterize('H', 32.0);
+    (m.width > 0 && m.height > 0).then_some(font)
 }
 
 impl Fonts {
     pub fn load() -> Fonts {
         Fonts {
-            regular: load_font("/System/Library/Fonts/SFNS.ttf", 0)
+            // Helvetica Neue Medium (index 10): close to the system UI face at medium weight.
+            regular: load_font("/System/Library/Fonts/HelveticaNeue.ttc", 10)
+                .or_else(|| load_font("/System/Library/Fonts/SFNS.ttf", 0))
                 .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 0)),
             bold: load_font("/System/Library/Fonts/HelveticaNeue.ttc", 1)
                 .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 1)),
@@ -382,9 +388,84 @@ impl Fonts {
 }
 
 pub fn text_width(font: &fontdue::Font, text: &str, px: f32) -> f32 {
+    let mut prev = None;
     text.chars()
-        .map(|c| font.metrics(c, px).advance_width)
+        .map(|c| {
+            let kern = prev.and_then(|p| font.horizontal_kern(p, c, px)).unwrap_or(0.0);
+            prev = Some(c);
+            font.metrics(c, px).advance_width + kern
+        })
         .sum()
+}
+
+/// Layout of a text annotation's box, in pixels at the size it was asked for.
+/// The text's top-left sits `pad` inside the box; its baseline is `pad + ascent` from the top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextBox {
+    pub w: f32,
+    pub h: f32,
+    pub pad: f32,
+    pub ascent: f32,
+}
+
+impl TextBox {
+    pub fn measure(font: &fontdue::Font, text: &str, px: f32) -> TextBox {
+        let (ascent, descent) = font
+            .horizontal_line_metrics(px)
+            .map(|m| (m.ascent, m.descent))
+            .unwrap_or((px * 0.8, -px * 0.2));
+        let pad = (px * 0.16).max(2.0);
+        TextBox {
+            w: text_width(font, text, px) + pad * 2.0,
+            h: ascent - descent + pad * 2.0,
+            pad,
+            ascent,
+        }
+    }
+}
+
+/// Text with a soft drop shadow below it, so light text stays readable on light backgrounds.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_shadowed(
+    pm: &mut Pixmap,
+    font: &fontdue::Font,
+    text: &str,
+    x: f32,
+    y_base: f32,
+    px: f32,
+    c: Rgb,
+) {
+    let radius = (px * 0.08).max(1.0);
+    let margin = (radius * 3.0).ceil();
+    let (ascent, descent) = font
+        .horizontal_line_metrics(px)
+        .map(|m| (m.ascent, m.descent))
+        .unwrap_or((px * 0.8, -px * 0.2));
+    let (sw, sh) = (
+        (text_width(font, text, px) + margin * 2.0).ceil() as u32,
+        (ascent - descent + margin * 2.0).ceil() as u32,
+    );
+    // Dark text gets no shadow: it would only muddy the edges.
+    let light = (c.0 as u32 + c.1 as u32 + c.2 as u32) > 3 * 110;
+    if light {
+        if let Some(mut sh_pm) = Pixmap::new(sw.max(1), sh.max(1)) {
+            draw_text(&mut sh_pm, font, text, margin, margin + ascent, px, Rgb::BLACK, 1.0);
+            blur(&mut sh_pm, radius);
+            let paint = tiny_skia::PixmapPaint {
+                opacity: 0.45,
+                ..tiny_skia::PixmapPaint::default()
+            };
+            pm.draw_pixmap(
+                (x - margin).round() as i32,
+                (y_base - ascent - margin + px * 0.04).round() as i32,
+                sh_pm.as_ref(),
+                &paint,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+    draw_text(pm, font, text, x, y_base, px, c, 1.0);
 }
 
 /// Draw `text` with its baseline-left at (x, y_baseline).
@@ -401,7 +482,12 @@ pub fn draw_text(
     let (w, h) = (pm.width() as i32, pm.height() as i32);
     let mut pen = x;
     let data = pm.data_mut();
+    let mut prev = None;
     for ch in text.chars() {
+        if let Some(k) = prev.and_then(|p| font.horizontal_kern(p, ch, px)) {
+            pen += k;
+        }
+        prev = Some(ch);
         let (m, bitmap) = font.rasterize(ch, px);
         let gx = (pen + m.xmin as f32).round() as i32;
         let gy = (y_base - m.height as f32 - m.ymin as f32).round() as i32;

@@ -111,11 +111,42 @@ impl Editor {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
+        self.segmented_gated(id, items, [false; N], cx, on)
+    }
+
+    /// `segmented` where some options can't be picked; those are greyed out and ignore clicks.
+    pub fn segmented_gated<const N: usize>(
+        &self,
+        id: &'static str,
+        items: [(&'static str, bool); N],
+        disabled: [bool; N],
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
         h_flex()
             .gap_1()
             .w_full()
-            .children(items.into_iter().enumerate().map(|(i, (label, sel))| {
+            .children(items.into_iter().zip(disabled).enumerate().map(|(i, ((label, sel), off))| {
                 let on = on.clone();
+                if off {
+                    return div()
+                        .id((id, i))
+                        .flex_1()
+                        .h(px(28.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_not_allowed()
+                        .border_1()
+                        .border_color(c(STACK))
+                        .bg(c(STACK))
+                        .opacity(0.4)
+                        .text_color(c(FAINT))
+                        .child(label);
+                }
                 div()
                     .id((id, i))
                     .flex_1()

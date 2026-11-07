@@ -10,6 +10,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 const GUTTER_LABELS: f32 = 48.0;
 const GUTTER_PLAIN: f32 = 10.0;
 const ROW_H: f32 = 32.0;
+/// Source seconds a zoom block added from the effects track lasts.
+const NEW_ZOOM_LEN: f64 = 1.8;
 /// Space before 0:00 so the first tick label and trim handle aren't clipped.
 const TL_INSET: f32 = 12.0;
 
@@ -251,7 +253,7 @@ impl Editor {
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(c(0x3a3a40)))
             .child(
                 self.tl_tool_btn("tl-text", "type", false, "Add text")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_text_clip(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
             )
             .child(
                 self.tl_tool_btn("tl-layout", "layout-template", false, "Add camera layout")
@@ -610,6 +612,31 @@ impl Editor {
             acc += len;
         }
 
+        // Preview of the zoom block a click would add, shown while hovering empty effects track.
+        let ghost = self.tl_hover.and_then(|t| {
+            let src = self.out_to_src(t);
+            let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
+            let overlaps = self.project.zoom.blocks.iter().any(|b| {
+                self.src_to_out(b.start) < end && self.src_to_out(b.end) > t
+            });
+            (end - t > 0.3 && !overlaps).then(|| {
+                div()
+                    .absolute()
+                    .left(px(self.x_of(t)))
+                    .top(px(2.))
+                    .bottom(px(2.))
+                    .w(px((end - t) as f32 * pps))
+                    .rounded(px(8.))
+                    .opacity(0.75)
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(c(0xff7a00), 0.),
+                        linear_color_stop(c(0xffb000), 1.),
+                    ))
+                    .shadow_sm()
+            })
+        });
+
         let has_texts = self.project.annotations.iter().any(|a| a.time.is_some());
         let has_clips = !self.project.camera.clips.is_empty();
         // Row labels only earn their space once there's more than one kind of row.
@@ -690,37 +717,51 @@ impl Editor {
                 div()
                     .relative()
                     .size_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(TL_INSET))
-                            .right_0()
-                            .top(px(2.))
-                            .bottom(px(2.))
-                            .rounded(px(8.))
-                            .bg(c(0x2e2e33))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(10.))
-                            .text_color(c(FAINT))
-                            .child("Click or drag to add motion effects"),
-                    )
+                    .when(ghost.is_none() && blocks.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(TL_INSET))
+                                .right_0()
+                                .top(px(2.))
+                                .bottom(px(2.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.))
+                                .text_color(c(FAINT))
+                                .child("Click to add a zoom effect"),
+                        )
+                    })
                     .child(
                         div()
                             .id("effects-bg")
                             .absolute()
                             .size_full()
-                            .cursor_crosshair()
+                            .cursor_pointer()
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if !*hovered && this.tl_hover.take().is_some() {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                                let t = this.t_of_x(e.position.x);
+                                if this.tl_hover != t {
+                                    this.tl_hover = t;
+                                    cx.notify();
+                                }
+                            }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                                     if let Some(t) = this.t_of_x(e.position.x) {
+                                        this.tl_hover = None;
                                         this.add_zoom_block(t, cx);
                                     }
                                 }),
                             ),
                     )
+                    .children(ghost)
                     .children(blocks)
                     .into_any_element(),
                 ROW_H,
@@ -904,7 +945,7 @@ impl Editor {
 
     pub fn add_zoom_block(&mut self, t: f64, cx: &mut Context<Self>) {
         let src = self.out_to_src(t);
-        let end = (src + 1.8).min(self.project.source.duration);
+        let end = (src + NEW_ZOOM_LEN).min(self.project.source.duration);
         self.sel = None;
         self.edit(cx, |p| {
             if p.zoom.mode == ZoomMode::None || p.zoom.mode == ZoomMode::Auto {
@@ -922,30 +963,14 @@ impl Editor {
         });
     }
 
-    pub fn add_text_clip(&mut self, cx: &mut Context<Self>) {
+    pub fn add_text_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_text_edit(cx);
         let t = self.playhead;
         let end = (t + 2.0).min(self.out_duration());
-        let id = self.project.fresh_id();
-        self.edit(cx, |p| {
-            p.annotations.push(Annotation {
-                id,
-                rect: NRect {
-                    x: 0.35,
-                    y: 0.4,
-                    w: 0.3,
-                    h: 0.1,
-                },
-                kind: AnnotationKind::Text {
-                    text: "Text".into(),
-                    size: 56.0,
-                    color: Rgb::WHITE,
-                    style: TextFace::Bold,
-                },
-                time: Some((t, end.max(t + 0.5))),
-            });
-        });
+        self.snapshot_for_undo();
+        let id = self.insert_text(0.5, 0.2, true, Some((t, end.max(t + 0.5))));
         self.sel = Some(Sel::Text(id));
-        self.selected_annotation = Some(id);
+        self.begin_text_edit(id, window, cx);
     }
 
     pub fn add_camera_clip(&mut self, cx: &mut Context<Self>) {

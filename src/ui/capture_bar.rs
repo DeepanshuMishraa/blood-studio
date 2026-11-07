@@ -53,7 +53,7 @@ pub struct CaptureBar {
 }
 
 impl CaptureBar {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> CaptureBar {
+    pub fn new(mode: CaptureMode, window: &mut Window, cx: &mut Context<Self>) -> CaptureBar {
         let web_input = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
                 .placeholder("https://example.com")
@@ -63,7 +63,7 @@ impl CaptureBar {
             .map(|s| s.settings.countdown)
             .unwrap_or(0);
         let mut bar = CaptureBar {
-            mode: CaptureMode::Video,
+            mode,
             devices: Devices::default(),
             devices_error: None,
             camera: None,
@@ -821,10 +821,6 @@ impl Render for Countdown {
 
 // ------------------------------------------------------------------ orchestration
 
-fn editor_window(dir: std::path::PathBuf, cx: &mut App) {
-    crate::open_editor(dir, cx);
-}
-
 fn run_screenshot(target: Target, cx: &mut App) {
     cx.spawn(async move |cx| {
         let dir = match store::new_capture_dir(SourceKind::Screenshot) {
@@ -843,7 +839,7 @@ fn run_screenshot(target: Target, cx: &mut App) {
                 Ok(_) => {
                     let _ = cx.update(|cx| {
                         crate::sound::play(crate::settings::SoundEvent::Screenshot, cx);
-                        editor_window(dir, cx)
+                        super::preview_card::show(dir, cx)
                     });
                 }
                 Err(e) => notify_error(
@@ -872,7 +868,7 @@ fn run_web(url: String, cx: &mut App) {
         match res {
             Ok((w, h)) => match store::import_screenshot(&dir, w, h) {
                 Ok(_) => {
-                    let _ = cx.update(|cx| editor_window(dir, cx));
+                    let _ = cx.update(|cx| super::preview_card::show(dir, cx));
                 }
                 Err(e) => notify_error(
                     &format!("Saved the page but could not create its project: {e}"),
@@ -1081,7 +1077,7 @@ impl Hud {
                         .await;
                     match imp {
                         Ok(_) => {
-                            let _ = cx.update(|cx| editor_window(dir, cx));
+                            let _ = cx.update(|cx| super::preview_card::show(dir, cx));
                         }
                         Err(e) => notify_error(
                             &format!(
@@ -1294,6 +1290,10 @@ impl Render for AreaSelector {
 }
 
 pub fn open_capture_bar(cx: &mut App) {
+    open_capture_bar_with(CaptureMode::Video, cx);
+}
+
+pub fn open_capture_bar_with(mode: CaptureMode, cx: &mut App) {
     let Some(d) = cx.primary_display() else {
         return;
     };
@@ -1315,7 +1315,7 @@ pub fn open_capture_bar(cx: &mut App) {
         ..Default::default()
     };
     let _ = cx.open_window(opts, |window, cx| {
-        let bar = cx.new(|cx| CaptureBar::new(window, cx));
+        let bar = cx.new(|cx| CaptureBar::new(mode, window, cx));
         window.focus(&bar.read(cx).focus.clone(), cx);
         bar
     });
@@ -1340,6 +1340,122 @@ fn primary_display_blocking() -> Result<u32, String> {
         })
 }
 
+/// The live recording HUD, if a recording is running.
+fn live_hud(cx: &App) -> Option<Entity<Hud>> {
+    let hud = cx.try_global::<ActiveHud>()?.0.as_ref()?.upgrade()?;
+    (!hud.read(cx).stopping).then_some(hud)
+}
+
+pub fn is_recording(cx: &App) -> bool {
+    live_hud(cx).is_some()
+}
+
+pub fn stop_recording(cx: &mut App) {
+    let Some(hud) = live_hud(cx) else { return };
+    let handle = cx.windows().into_iter().find(|w| {
+        w.downcast::<Hud>()
+            .and_then(|h| h.entity(cx).ok())
+            .is_some_and(|e| e == hud)
+    });
+    if let Some(handle) = handle {
+        hud.update(cx, |h, cx| h.stop(handle, cx));
+    }
+}
+
+/// Ask before starting another capture while a recording runs. Stopping saves the recording.
+pub fn confirm_stop_recording(cx: &mut App) {
+    for w in cx.windows() {
+        if let Some(h) = w.downcast::<StopConfirm>() {
+            let _ = h.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+    }
+    let (w, h) = (260.0, 170.0);
+    let opts = WindowOptions {
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(w), px(h)),
+            cx,
+        ))),
+        focus: true,
+        ..Default::default()
+    };
+    let _ = cx.open_window(opts, |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| StopConfirm { focus })
+    });
+    cx.activate(true);
+}
+
+struct StopConfirm {
+    focus: FocusHandle,
+}
+
+impl Render for StopConfirm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let btn = |id: &'static str, label: &'static str, bg: u32| {
+            div()
+                .id(id)
+                .h(px(30.))
+                .w_full()
+                .rounded(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c(bg))
+                .text_color(c(0xffffff))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(0.75))
+                .child(label)
+        };
+        v_flex()
+            .id("stop-confirm")
+            .track_focus(&self.focus)
+            .size_full()
+            .p(px(14.))
+            .gap(px(8.))
+            .rounded(px(16.))
+            .bg(ca(0x1b1b1ef2))
+            .border_1()
+            .border_color(c(BAR_BORDER))
+            .text_color(c(TEXT))
+            .on_key_down(cx.listener(|_, e: &KeyDownEvent, window, _| {
+                if e.keystroke.key == "escape" {
+                    window.remove_window();
+                }
+            }))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Stop current recording?"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child("A screen recording is already in progress. Stop it before starting another capture."),
+            )
+            .child(div().flex_1())
+            .child(btn("sc-stop", "Stop Recording", DANGER).on_click(cx.listener(
+                |_, _, window, cx| {
+                    window.remove_window();
+                    stop_recording(cx);
+                },
+            )))
+            .child(btn("sc-keep", "Keep Recording", 0x3f3f46).on_click(cx.listener(
+                |_, _, window, _| window.remove_window(),
+            )))
+    }
+}
+
 pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
     use crate::hotkeys::Action as A;
     let opts = RecordOptions {
@@ -1348,20 +1464,7 @@ pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
     };
     match action {
         A::ShowBar => open_capture_bar(cx),
-        A::StopRecording => {
-            if let Some(Some(hud)) = cx.try_global::<ActiveHud>().map(|h| h.0.clone()) {
-                if let Some(hud) = hud.upgrade() {
-                    let handle = cx.windows().into_iter().find(|w| {
-                        w.downcast::<Hud>()
-                            .map(|h| h.entity(cx).ok().map(|e| e == hud).unwrap_or(false))
-                            .unwrap_or(false)
-                    });
-                    if let Some(handle) = handle {
-                        hud.update(cx, |h, cx| h.stop(handle, cx));
-                    }
-                }
-            }
-        }
+        A::StopRecording => stop_recording(cx),
         A::ScreenshotDisplay | A::RecordDisplay => {
             let video = action == A::RecordDisplay;
             cx.spawn(async move |cx| {

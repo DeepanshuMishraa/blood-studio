@@ -103,6 +103,7 @@ pub mod editor;
 pub mod inspector;
 pub mod library;
 pub mod overlays;
+pub mod preview_card;
 pub mod settings;
 pub mod timeline;
 pub mod tools;

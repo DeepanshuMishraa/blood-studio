@@ -196,6 +196,19 @@ pub fn copy_png_to_clipboard(png: &Path) -> Result<(), ExportError> {
     }
 }
 
+/// Put a file reference on the clipboard so it pastes as a file in Finder, Mail, Slack…
+pub fn copy_file_to_clipboard(path: &Path) -> Result<(), ExportError> {
+    let script = format!("set the clipboard to (POSIX file \"{}\")", path.display());
+    let st = Command::new("osascript").args(["-e", &script]).status()?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(ExportError::Encoder(
+            "osascript could not set the clipboard".into(),
+        ))
+    }
+}
+
 // ------------------------------------------------------------------ audio
 
 const SAMPLE_RATE: usize = 48_000;

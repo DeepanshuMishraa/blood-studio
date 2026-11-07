@@ -992,6 +992,37 @@ impl Renderer {
         let _ = scene;
     }
 
+    /// Font for a text face, falling back to the regular face when that one isn't installed.
+    pub fn text_font(&self, face: TextFace) -> Option<&fontdue::Font> {
+        let f = match face {
+            TextFace::Simple => self.fonts.regular.as_ref(),
+            TextFace::Bold => self.fonts.bold.as_ref(),
+            TextFace::Mono => self.fonts.mono.as_ref(),
+            TextFace::Rounded => self.fonts.rounded.as_ref(),
+        };
+        f.or(self.fonts.regular.as_ref())
+    }
+
+    /// Box of a text annotation in canvas-normalised units for a canvas of aspect `w / h`.
+    /// Matches what `draw_annotations` paints, so the editor's selection hugs the text.
+    pub fn text_box_norm(
+        &self,
+        face: TextFace,
+        text: &str,
+        size: f32,
+        aspect: f32,
+    ) -> Option<(f32, f32)> {
+        let f = self.text_font(face)?;
+        let b = gfx::TextBox::measure(f, text, size);
+        // Text is sized against min(w, h) / 1080 of the canvas.
+        let (nw, nh) = if aspect >= 1.0 {
+            (1.0 / aspect, 1.0)
+        } else {
+            (1.0, aspect)
+        };
+        Some((b.w / 1080.0 * nw, b.h / 1080.0 * nh))
+    }
+
     fn draw_annotations(&self, canvas: &mut Pixmap, p: &Project, scene: &Scene) {
         let (w, h) = (canvas.width() as f32, canvas.height() as f32);
         let s = w.min(h) / 1080.0;
@@ -1093,15 +1124,18 @@ impl Renderer {
                     color: c,
                     style,
                 } => {
-                    let font = match style {
-                        TextFace::Simple => self.fonts.regular.as_ref(),
-                        TextFace::Bold => self.fonts.bold.as_ref(),
-                        TextFace::Mono => self.fonts.mono.as_ref(),
-                        TextFace::Rounded => self.fonts.rounded.as_ref(),
-                    };
-                    if let Some(f) = font.or(self.fonts.regular.as_ref()) {
+                    if let Some(f) = self.text_font(*style) {
                         let px = size * s;
-                        draw_text(canvas, f, text, r.x, r.y + px * 0.85, px, *c, 1.0);
+                        let b = gfx::TextBox::measure(f, text, px);
+                        gfx::draw_text_shadowed(
+                            canvas,
+                            f,
+                            text,
+                            r.x + b.pad,
+                            r.y + b.pad + b.ascent,
+                            px,
+                            *c,
+                        );
                     }
                 }
                 AnnotationKind::Pixelate { amount } => {
@@ -1328,6 +1362,50 @@ mod tests {
 
     fn renderer() -> Renderer {
         Renderer::new(Arc::new(Resources::new()))
+    }
+
+    /// The editor's text box (normalised) must cover exactly the pixels the renderer paints,
+    /// whatever the canvas aspect.
+    #[test]
+    fn text_box_matches_painted_text() {
+        let r = renderer();
+        let faces = [TextFace::Simple, TextFace::Bold, TextFace::Mono, TextFace::Rounded];
+        for (face, (w, h)) in faces
+            .into_iter()
+            .flat_map(|f| [(1600u32, 900u32), (900, 1600), (1000, 1000)].map(|d| (f, d)))
+        {
+            let Some((nw, nh)) = r.text_box_norm(face, "Hello", 40.0, w as f32 / h as f32)
+            else {
+                return; // No system font in this environment.
+            };
+            let (bw, bh) = (nw * w as f32, nh * h as f32);
+            let mut canvas = flat(w, h, [0, 0, 0, 0]);
+            let mut p = demo_project();
+            p.annotations.push(Annotation {
+                id: 1,
+                rect: NRect { x: 0.0, y: 0.0, w: nw, h: nh },
+                kind: AnnotationKind::Text {
+                    text: "Hello".into(),
+                    size: 40.0,
+                    color: Rgb::BLACK,
+                    style: face,
+                },
+                time: None,
+            });
+            r.draw_annotations(&mut canvas, &p, &Scene::still());
+            let (mut max_x, mut max_y) = (0u32, 0u32);
+            for y in 0..h {
+                for x in 0..w {
+                    if canvas.pixel(x, y).is_some_and(|px| px.alpha() > 40) {
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(max_x > 0, "nothing painted for {face:?} at {w}x{h}");
+            assert!((max_x as f32) < bw && (max_y as f32) < bh, "{face:?}: ink {max_x},{max_y} outside box {bw}x{bh} at {w}x{h}");
+            assert!((max_x as f32) > bw * 0.75, "box {bw} much wider than ink {max_x} at {w}x{h}");
+        }
     }
 
     #[test]

@@ -23,16 +23,18 @@ pub struct CursorImage {
 }
 
 impl Resources {
-    /// `REC_ASSETS`, then `assets/` beside the executable, then the source tree.
+    /// `REC_ASSETS`, then `assets/` (or the bundle's `Resources/assets`) near the executable,
+    /// then the source tree.
     pub fn dir() -> PathBuf {
         if let Ok(d) = std::env::var("REC_ASSETS") {
             return PathBuf::from(d);
         }
         if let Ok(exe) = std::env::current_exe() {
             for anc in exe.ancestors().skip(1).take(4) {
-                let p = anc.join("assets");
-                if p.join("ui").is_dir() {
-                    return p;
+                for p in [anc.join("Resources/assets"), anc.join("assets")] {
+                    if p.join("ui").is_dir() {
+                        return p;
+                    }
                 }
             }
         }

@@ -4,6 +4,7 @@ mod export;
 mod fetch;
 mod hotkeys;
 mod media;
+mod menubar;
 mod preview;
 mod project;
 mod render;
@@ -63,6 +64,39 @@ fn open_library(cx: &mut App) {
     .expect("failed to open library window");
 }
 
+fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
+    use menubar::MenuAction as M;
+    use settings::GlobalAction as G;
+    let starts_capture = matches!(action, M::Bar(_) | M::Global(_))
+        && action != M::Global(G::StopRecording);
+    if starts_capture && ui::capture_bar::is_recording(cx) {
+        return ui::capture_bar::confirm_stop_recording(cx);
+    }
+    match action {
+        M::OpenLibrary => {
+            let existing = cx
+                .windows()
+                .into_iter()
+                .find(|w| w.downcast::<ui::library::Library>().is_some());
+            match existing {
+                Some(w) => {
+                    let _ = w.update(cx, |_, window, _| window.activate_window());
+                }
+                None => open_library(cx),
+            }
+            cx.activate(true);
+        }
+        M::Bar(mode) => ui::capture_bar::open_capture_bar_with(mode, cx),
+        M::Global(g) => ui::capture_bar::handle_hotkey(g, cx),
+        M::About => menubar::show_about(),
+        M::Settings => {
+            ui::settings::open_settings(cx);
+            cx.activate(true);
+        }
+        M::Quit => cx.quit(),
+    }
+}
+
 fn main() {
     let arg = std::env::args().nth(1);
     application()
@@ -71,12 +105,8 @@ fn main() {
             init(cx);
             cx.set_global(app::AppState::new());
             app::ensure_thumbs(cx.global::<app::AppState>().res.clone());
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            // The menu bar item keeps the app running after its last window closes.
+            menubar::install();
             let (loaded, problem) = settings::Settings::load();
             if let Some(p) = &problem {
                 eprintln!("{p}");
@@ -89,18 +119,6 @@ fn main() {
                         );
                     }
                     cx.set_global(h);
-                    cx.spawn(async move |cx| {
-                        loop {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(40))
-                                .await;
-                            let action = cx.update(|cx| cx.global::<hotkeys::Hotkeys>().poll());
-                            if let Some(a) = action {
-                                cx.update(|cx| ui::capture_bar::handle_hotkey(a, cx));
-                            }
-                        }
-                    })
-                    .detach();
                 }
                 Err(e) => eprintln!("{e}"),
             }
@@ -108,6 +126,28 @@ fn main() {
                 settings: loaded,
                 problem,
             });
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(40))
+                        .await;
+                    cx.update(|cx| {
+                        let hotkey = cx.try_global::<hotkeys::Hotkeys>().and_then(|h| h.poll());
+                        if let Some(a) = hotkey {
+                            ui::capture_bar::handle_hotkey(a, cx);
+                        }
+                        let recording = ui::capture_bar::is_recording(cx);
+                        let picked = match cx.try_global::<settings::AppSettings>() {
+                            Some(s) => menubar::poll(&s.settings, recording),
+                            None => vec![],
+                        };
+                        for a in picked {
+                            handle_menu(a, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
             match arg.as_deref() {
                 Some("--capture-bar") => ui::capture_bar::open_capture_bar(cx),
                 Some("--settings") => ui::settings::open_settings(cx),
