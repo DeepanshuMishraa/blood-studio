@@ -11,6 +11,20 @@ use gpui_kit::*;
 pub const SANS: &str = "Geist";
 pub const MONO: &str = "Geist Mono";
 
+// Type scale. Every UI text size comes from here; pick by role, not by eye.
+/// Ruler ticks, badges inside timeline clips.
+pub const T_MICRO: f32 = 10.0;
+/// Secondary text: hints, values, captions, track labels.
+pub const T_SMALL: f32 = 11.0;
+/// Controls: inspector rows, menu items, fields.
+pub const T_BODY: f32 = 12.0;
+/// Buttons, window and section titles.
+pub const T_LABEL: f32 = 13.0;
+/// Dialog and sheet titles.
+pub const T_TITLE: f32 = 15.0;
+/// Page headings and empty states.
+pub const T_HEADING: f32 = 20.0;
+
 /// Bundled Geist faces, registered at startup so the app doesn't depend on installed fonts.
 const FONT_FILES: &[&str] = &[
     "Geist-Regular.ttf",
@@ -89,56 +103,53 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// Contact + ambient shadow under a raised control.
 pub fn lift() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.09),
-        drop(1.0, 1.5, 0.45),
-        drop(2.0, 6.0, 0.20),
+        inset(1.0, 0.0, 0xffffff, 0.06),
+        drop(1.0, 1.0, 0.30),
+        drop(1.0, 4.0, 0.12),
     ]
 }
 
 /// Lift for floating surfaces: bars, popovers, dialogs, cards.
 pub fn float() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.07),
-        drop(1.0, 2.0, 0.35),
-        drop(10.0, 30.0, 0.35),
+        inset(1.0, 0.0, 0xffffff, 0.05),
+        drop(1.0, 2.0, 0.22),
+        drop(12.0, 32.0, 0.28),
     ]
 }
 
 /// Inner shadow for wells and tracks.
 pub fn well() -> Vec<BoxShadow> {
-    vec![
-        inset(1.0, 2.0, 0x000000, 0.55),
-        inset(-1.0, 0.0, 0xffffff, 0.04),
-    ]
+    vec![inset(1.0, 1.5, 0x000000, 0.35)]
 }
 
 fn gradient(base: u32) -> Background {
     linear_gradient(
         180.,
-        linear_color_stop(c(mix(base, 0xffffff, 0.07)), 0.),
-        linear_color_stop(c(mix(base, 0x000000, 0.06)), 1.),
+        linear_color_stop(c(mix(base, 0xffffff, 0.03)), 0.),
+        linear_color_stop(c(mix(base, 0x000000, 0.03)), 1.),
     )
 }
 
 pub trait Elevation: Styled + Sized {
     /// A raised neutral control (buttons, selected segments, chips).
     fn raised(self) -> Self {
-        self.raised_on(0x3f3f46)
+        self.raised_on(super::STACK)
     }
 
     /// A raised control with base colour `base`, e.g. the accent or danger fill.
     fn raised_on(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(ca(0xffffff14))
+            .border_color(ca(0xffffff0f))
             .shadow(lift())
     }
 
     /// Recessed surface: slider tracks, segmented backgrounds, input wells.
     fn sunken(self) -> Self {
-        self.bg(c(0x0f0f11))
+        self.bg(c(0x0f0f0f))
             .border_1()
-            .border_color(ca(0xffffff0a))
+            .border_color(ca(0xffffff08))
             .shadow(well())
     }
 
@@ -146,7 +157,7 @@ pub trait Elevation: Styled + Sized {
     fn floating(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(ca(0xffffff14))
+            .border_color(ca(0xffffff12))
             .shadow(float())
     }
 }

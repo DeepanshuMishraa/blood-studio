@@ -3,7 +3,6 @@
 use super::editor::*;
 use super::*;
 use crate::project::*;
-use crate::project::{Fill, Mode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -14,6 +13,9 @@ const ROW_H: f32 = 32.0;
 const NEW_ZOOM_LEN: f64 = 1.8;
 /// Space before 0:00 so the first tick label and trim handle aren't clipped.
 const TL_INSET: f32 = 12.0;
+/// Timeline scale limits, in pixels per output second.
+const MIN_PPS: f32 = 20.0;
+const MAX_PPS: f32 = 800.0;
 
 fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
@@ -41,16 +43,84 @@ impl Editor {
         )
     }
 
+    /// Pixels per second at which the whole clip exactly fills the visible track width.
+    pub fn fit_pps(&self) -> Option<f32> {
+        let b = self.bounds_of(bkey("tl-area", 0))?;
+        let w = f32::from(b.size.width) - TL_INSET * 2.0;
+        (w > 40.0).then(|| (w / self.out_duration() as f32).min(MAX_PPS))
+    }
+
+    /// Furthest the track can scroll: the clip end lands at the right edge, never past it.
+    pub fn max_scroll(&self) -> f32 {
+        let Some(b) = self.bounds_of(bkey("tl-area", 0)) else {
+            return 0.0;
+        };
+        let content = self.out_duration() as f32 * self.tl_px_per_sec + TL_INSET * 2.0;
+        (content - f32::from(b.size.width)).max(0.0)
+    }
+
+    /// Change the timeline scale, keeping the playhead's on-screen position where possible.
+    /// Zooming out stops once the whole clip fits; there is nothing past the end to show.
+    pub fn set_tl_zoom(&mut self, pps: f32, cx: &mut Context<Self>) {
+        let min = self.fit_pps().unwrap_or(MIN_PPS);
+        let pps = pps.clamp(min, MAX_PPS.max(min));
+        let anchor = self.x_of(self.playhead);
+        self.tl_px_per_sec = pps;
+        self.tl_scroll =
+            (self.playhead as f32 * pps + TL_INSET - anchor).clamp(0.0, self.max_scroll());
+        cx.notify();
+    }
+
+    /// While playing, page the track so the playhead stays in view.
+    pub fn follow_playhead(&mut self) {
+        let Some(b) = self.bounds_of(bkey("tl-area", 0)) else {
+            return;
+        };
+        let w = f32::from(b.size.width);
+        let x = self.x_of(self.playhead);
+        if x > w - TL_INSET || x < 0.0 {
+            let target = self.playhead as f32 * self.tl_px_per_sec - TL_INSET * 2.0;
+            self.tl_scroll = target.clamp(0.0, self.max_scroll());
+        }
+    }
+
+    /// 0..1 position of the timeline-zoom slider for the current scale (log scale, fit..max).
+    fn tl_zoom_frac(&self) -> f32 {
+        let min = self.fit_pps().unwrap_or(MIN_PPS);
+        if MAX_PPS <= min {
+            return 0.0;
+        }
+        ((self.tl_px_per_sec.ln() - min.ln()) / (MAX_PPS.ln() - min.ln())).clamp(0.0, 1.0)
+    }
+
+    /// Timeline zoom relative to the whole clip fitting, e.g. "1x" (fit) or "4.5x".
+    fn tl_zoom_label(&self) -> String {
+        let fit = self.fit_pps().unwrap_or(MIN_PPS);
+        let z = self.tl_px_per_sec / fit;
+        if z < 9.95 {
+            format!("{:.1}x", z).replace(".0x", "x")
+        } else {
+            format!("{:.0}x", z)
+        }
+    }
+
+    pub fn drag_tl_zoom(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(f) = self.frac_x(bkey("tl-zoom", 0), pos.x) else {
+            return;
+        };
+        // Same detents and end bumps as the inspector sliders.
+        super::editor::slider_haptic(self.tl_zoom_frac(), f.clamp(0.0, 1.0), 0.0, 1.0);
+        let min = self.fit_pps().unwrap_or(MIN_PPS);
+        let pps = (min.ln() + (MAX_PPS.max(min).ln() - min.ln()) * f).exp();
+        self.set_tl_zoom(pps, cx);
+    }
+
     /// Scale the timeline so the whole clip fits the visible width (done once per layout change).
     pub fn fit_timeline(&mut self) -> bool {
-        let Some(b) = self.bounds_of(bkey("tl-area", 0)) else {
+        let Some(pps) = self.fit_pps() else {
             return false;
         };
-        let w = f32::from(b.size.width) - TL_INSET * 2.0;
-        if w <= 40.0 {
-            return false;
-        }
-        self.tl_px_per_sec = (w / self.out_duration() as f32).clamp(20.0, 800.0);
+        self.tl_px_per_sec = pps;
         self.tl_scroll = 0.0;
         true
     }
@@ -256,10 +326,13 @@ impl Editor {
                 self.tl_tool_btn("tl-text", "type", false, "Add text")
                     .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
             )
-            .child(
-                self.tl_tool_btn("tl-layout", "layout-template", false, "Add camera layout")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_camera_clip(cx))),
-            )
+            // Camera layouts only exist for recordings with a camera track.
+            .when(self.project.source.has_camera, |d| {
+                d.child(
+                    self.tl_tool_btn("tl-layout", "layout-template", false, "Add camera layout")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_camera_clip(cx))),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -267,7 +340,7 @@ impl Editor {
                     .mr_2()
                     .flex()
                     .justify_end()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child(fmt_time(self.playhead)),
             )
@@ -295,7 +368,7 @@ impl Editor {
                 div()
                     .w(px(64.))
                     .ml_2()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child(fmt_time(total)),
             )
@@ -312,37 +385,36 @@ impl Editor {
             .child(
                 self.tl_tool_btn("tl-zout", "zoom-out", false, "Zoom out")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.tl_px_per_sec = (this.tl_px_per_sec / 1.25).clamp(30.0, 800.0);
-                        cx.notify();
+                        let pps = this.tl_px_per_sec / 1.25;
+                        this.set_tl_zoom(pps, cx);
                     })),
             )
             .child(
+                // Same slider as the inspector: label left, zoom relative to "fit" right.
                 div()
                     .id("tl-zoom-slider")
                     .relative()
-                    .w(px(80.))
-                    .h(px(5.))
-                    .rounded_full()
-                    .sunken()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(
-                                ((pps.ln() - 30f32.ln()) / (800f32.ln() - 30f32.ln()))
-                                    .clamp(0.0, 1.0),
-                            ))
-                            .top(px(-4.))
-                            .ml(px(-6.))
-                            .size(px(12.))
-                            .rounded_full()
-                            .raised_on(0xe4e4e7),
+                    .w(px(148.))
+                    .child(self.track(bkey("tl-zoom", 0)))
+                    .child(slider_body(
+                        self.tl_zoom_frac(),
+                        matches!(self.drag, Some(Drag::TlZoom)),
+                        "Zoom".into(),
+                        self.tl_zoom_label().into(),
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.drag = Some(Drag::TlZoom);
+                            this.drag_tl_zoom(e.position, cx);
+                        }),
                     ),
             )
             .child(
                 self.tl_tool_btn("tl-zin", "zoom-in", false, "Zoom in")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.tl_px_per_sec = (this.tl_px_per_sec * 1.25).clamp(30.0, 800.0);
-                        cx.notify();
+                        let pps = this.tl_px_per_sec * 1.25;
+                        this.set_tl_zoom(pps, cx);
                     })),
             );
 
@@ -376,7 +448,12 @@ impl Editor {
                 .items_center()
                 .justify_end()
                 .pb(px(2.))
-                .child(div().text_size(px(9.)).text_color(c(FAINT)).child(label))
+                .child(
+                    div()
+                        .text_size(px(T_MICRO))
+                        .text_color(c(FAINT))
+                        .child(label),
+                )
                 .child(div().w(px(1.)).h(px(3.)).bg(c(0x52525b)))
         });
 
@@ -396,8 +473,7 @@ impl Editor {
                     ("zoom", i),
                     self.x_of(s),
                     (e - s) as f32 * pps,
-                    0xff6a00,
-                    0xffb000,
+                    CLIP_ZOOM,
                     Some("zoom-in"),
                     Some(format!("{:.1}x", b.scale)),
                     matches!(self.sel, Some(Sel::Zoom(x)) if x == i),
@@ -412,6 +488,7 @@ impl Editor {
                         this.panel = Panel::Zoom;
                         this.begin_tl(TlDrag::ZoomResize { idx: i, left }, cx);
                     },
+                    Some((Sel::Zoom(i), Popup::Zoom(i))),
                 ))
             })
             .collect::<Vec<_>>();
@@ -447,8 +524,7 @@ impl Editor {
                     ("text", id as usize),
                     self.x_of(s),
                     (e - s) as f32 * pps,
-                    0x9b20f5,
-                    0xc43dff,
+                    CLIP_TEXT,
                     Some("type"),
                     Some(label),
                     matches!(self.sel, Some(Sel::Text(x)) if x == id),
@@ -462,6 +538,7 @@ impl Editor {
                         this.sel = Some(Sel::Text(id));
                         this.begin_tl(TlDrag::TextResize { id, left }, cx);
                     },
+                    None,
                 )
             })
             .collect::<Vec<_>>();
@@ -477,8 +554,7 @@ impl Editor {
                     ("clip", i),
                     self.x_of(cl.start),
                     (cl.end - cl.start) as f32 * pps,
-                    0x16b34a,
-                    0x2fd567,
+                    CLIP_CAMERA,
                     Some("layout-template"),
                     Some(layout_name(cl.layout).to_string()),
                     matches!(self.sel, Some(Sel::CamClip(x)) if x == i),
@@ -491,6 +567,7 @@ impl Editor {
                         this.sel = Some(Sel::CamClip(i));
                         this.begin_tl(TlDrag::ClipResize { idx: i, left }, cx);
                     },
+                    None,
                 )
             })
             .collect::<Vec<_>>();
@@ -515,11 +592,7 @@ impl Editor {
                     .overflow_hidden()
                     .border_2()
                     .border_color(if sel { c(0xffffff) } else { ca(0x00000000) })
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(c(0x0866ff), 0.),
-                        linear_color_stop(c(0x22a6ff), 1.),
-                    ))
+                    .bg(clip_fill(CLIP_VIDEO))
                     .shadow(style::lift())
                     .hover(|s| s.opacity(0.95))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
@@ -530,7 +603,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .gap(px(5.))
-                            .text_size(px(10.))
+                            .text_size(px(T_MICRO))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(0xffffff))
                             .child(icon("video", 11.0, 0xffffff))
@@ -636,11 +709,7 @@ impl Editor {
                     .w(px((end - t) as f32 * pps))
                     .rounded(px(8.))
                     .opacity(0.75)
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(c(0xff7a00), 0.),
-                        linear_color_stop(c(0xffb000), 1.),
-                    ))
+                    .bg(clip_fill(CLIP_ZOOM))
                     .shadow_sm()
             })
         });
@@ -662,7 +731,7 @@ impl Editor {
                     div()
                         .w(px(gutter))
                         .pl(px(12.))
-                        .text_size(px(9.))
+                        .text_size(px(T_MICRO))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(FAINT))
                         .when(gutter > GUTTER_PLAIN, |d| d.child(label)),
@@ -686,7 +755,8 @@ impl Editor {
             .gap(px(6.))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
-                this.tl_scroll = (this.tl_scroll - f32::from(d.x) - f32::from(d.y)).max(0.0);
+                let max = this.max_scroll();
+                this.tl_scroll = (this.tl_scroll - f32::from(d.x) - f32::from(d.y)).clamp(0.0, max);
                 cx.notify();
             }))
             .child(row(
@@ -736,7 +806,7 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.))
+                                .text_size(px(T_MICRO))
                                 .text_color(c(FAINT))
                                 .child("Click to add a zoom effect"),
                         )
@@ -837,7 +907,7 @@ impl Editor {
             .flex_none()
             .bg(c(BASE))
             .border_t_1()
-            .border_color(c(0x27272a))
+            .border_color(ca(HAIRLINE))
             .child(toolbar)
             .child(tracks)
     }
@@ -849,13 +919,13 @@ impl Editor {
         x: f32,
         w: f32,
         base: u32,
-        light: u32,
         glyph: Option<&'static str>,
         label: Option<String>,
         selected: bool,
         cx: &mut Context<Self>,
         on_body: impl Fn(&mut Self, f64, &mut Context<Self>) + 'static,
         on_edge: impl Fn(&mut Self, bool, &mut Context<Self>) + Clone + 'static,
+        on_menu: Option<(Sel, Popup)>,
     ) -> AnyElement {
         let on_edge_r = on_edge.clone();
         div()
@@ -873,11 +943,7 @@ impl Editor {
             } else {
                 ca(0x00000000)
             })
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(c(base), 0.),
-                linear_color_stop(c(light), 1.),
-            ))
+            .bg(clip_fill(base))
             .shadow(style::lift())
             .cursor_grab()
             .hover(|s| s.opacity(0.94))
@@ -892,7 +958,7 @@ impl Editor {
                     .gap_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(10.))
+                    .text_size(px(T_MICRO))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(0xffffff))
                     .children(glyph.map(|g| icon(g, 11.0, 0xffffff)))
@@ -944,6 +1010,18 @@ impl Editor {
                     on_body(this, grab, cx);
                 }),
             )
+            .when_some(on_menu, |d, (sel, menu)| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.sel = Some(sel);
+                        this.menu = Some(menu);
+                        this.menu_pos = e.position;
+                        cx.notify();
+                    }),
+                )
+            })
             .into_any_element()
     }
 
@@ -991,6 +1069,7 @@ impl Editor {
                     end,
                     scale: 1.8,
                     focus: None,
+                    disabled: false,
                 });
                 p.zoom.blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
             }
@@ -999,6 +1078,50 @@ impl Editor {
             self.sel = Some(Sel::Zoom(i));
             self.panel = Panel::Zoom;
         }
+    }
+
+    /// Copy a zoom block's look (scale and focus) for "Paste effects".
+    pub fn copy_zoom(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(b) = self.project.zoom.blocks.get(i).copied() {
+            self.zoom_clipboard = Some(b);
+            self.toast_ok("Zoom effect copied".into(), cx);
+        }
+    }
+
+    /// Apply the copied scale and focus to block `i`, keeping its timing.
+    pub fn paste_zoom(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(src) = self.zoom_clipboard else {
+            return;
+        };
+        self.edit(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.scale = src.scale;
+                b.focus = src.focus;
+            }
+        });
+    }
+
+    /// Rebuild the zoom blocks from the recorded clicks, replacing any hand edits.
+    pub fn restore_click_zooms(&mut self, cx: &mut Context<Self>) {
+        let track = crate::cursor::CursorTrack::load(
+            &crate::store::cursor_file(&self.dir),
+            &self.project.source,
+        );
+        let Some(track) = track else {
+            self.toast(
+                "This recording has no cursor data, so there are no click zooms to restore. Your current zooms are unchanged."
+                    .into(),
+                cx,
+            );
+            return;
+        };
+        self.sel = None;
+        self.edit(cx, |p| {
+            p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
+            if p.zoom.mode == ZoomMode::None {
+                p.zoom.mode = ZoomMode::Manual;
+            }
+        });
     }
 
     pub fn add_text_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -242,14 +242,16 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     var lastLeft = false
     var lastRight = false
     var wantSystem: Bool
-    var wantMic: Bool
+    var wantMic: Bool { micId != nil }
+    /// AVCaptureDevice.uniqueID of the microphone to record, if any.
+    let micId: String?
 
-    init(dir: URL, target: Target, fps: Int, system: Bool, mic: Bool) {
+    init(dir: URL, target: Target, fps: Int, system: Bool, micId: String?) {
         self.dir = dir
         self.target = target
         self.fps = fps
         self.wantSystem = system
-        self.wantMic = mic
+        self.micId = micId
     }
 
     func start(cameraId: String?) async throws {
@@ -292,6 +294,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         }
         if wantMic, #available(macOS 15.0, *) {
             cfg.captureMicrophone = true
+            // Without this ScreenCaptureKit records the system default input, not the mic the
+            // user picked in the capture bar.
+            if let id = micId { cfg.microphoneCaptureDeviceID = id }
         }
         let s = SCStream(filter: target.filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
@@ -502,7 +507,7 @@ func runRecord() async {
     let t = await resolveTarget(spec, excludeParent: true)
     let rec = Recorder(
         dir: URL(fileURLWithPath: out), target: t, fps: Int(arg("--fps") ?? "60") ?? 60,
-        system: flag("--system-audio"), mic: arg("--mic") != nil)
+        system: flag("--system-audio"), micId: arg("--mic"))
     do { try await rec.start(cameraId: arg("--camera")) } catch { fail("Could not start recording: \(error.localizedDescription)") }
     // Wait for "stop" on stdin or SIGINT.
     let stopper = DispatchSemaphore(value: 0)

@@ -177,6 +177,9 @@ pub struct ZoomBlock {
     pub scale: f32,
     /// Focus point in source-normalised coordinates; None follows the cursor.
     pub focus: Option<(f32, f32)>,
+    /// Kept on the timeline but not applied (right-click > Disable).
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,6 +429,10 @@ pub enum AnnotationKind {
         size: f32,
         color: Rgb,
         style: TextFace,
+        #[serde(default)]
+        backdrop: TextBackdrop,
+        #[serde(default)]
+        align: TextAlignment,
     },
     Pixelate {
         amount: f32,
@@ -451,6 +458,27 @@ pub enum TextFace {
     Bold,
     Mono,
     Rounded,
+}
+
+/// What sits behind a text annotation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextBackdrop {
+    /// Bare text with a soft shadow.
+    #[default]
+    Standard,
+    /// Text on a contrasting rounded box.
+    Box,
+    /// Text on a contrasting capsule.
+    Pill,
+}
+
+/// Which edge of a text box stays put when its text gets longer or shorter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 /// Rect in canvas-normalised coordinates (0..1).
@@ -601,7 +629,11 @@ impl Project {
     pub fn new(name: String, source: Source) -> Project {
         let duration = source.duration;
         let recording = source.kind == SourceKind::Recording;
-        let mode = if recording { Mode::Motion } else { Mode::Static };
+        let mode = if recording {
+            Mode::Motion
+        } else {
+            Mode::Static
+        };
         Project {
             name,
             mode,
@@ -630,6 +662,43 @@ impl Project {
             },
             annotations: vec![],
             next_id: 1,
+        }
+    }
+
+    /// Aspect of the rendered canvas. With zero padding and no browser frame the canvas is the
+    /// (cropped) capture itself, so no background shows and nothing is cut off; otherwise it is
+    /// the chosen layout aspect. Sized so the short side is 1080, like the presets.
+    pub fn canvas_aspect(&self) -> AspectRatio {
+        let app = &self.appearance;
+        if app.background.padding > 0.0 || app.browser.chrome != BrowserChrome::None {
+            return app.aspect;
+        }
+        let crop = app.crop.map(|c| (c.w, c.h)).unwrap_or((1.0, 1.0));
+        let w = self.source.width as f32 * crop.0;
+        let h = self.source.height as f32 * crop.1;
+        if w < 1.0 || h < 1.0 {
+            return app.aspect;
+        }
+        let k = 1080.0 / w.min(h);
+        AspectRatio {
+            w: (w * k).round() as u32,
+            h: (h * k).round() as u32,
+        }
+    }
+
+    /// Pull timed annotations back inside the output timeline, e.g. after a trim shortened it.
+    /// Clips keep their length when they fit and slide back from the end; longer ones shrink.
+    pub fn fit_clips_to_duration(&mut self) {
+        let total = self.out_duration();
+        if total <= 0.0 {
+            return;
+        }
+        for a in &mut self.annotations {
+            if let Some((s, e)) = a.time {
+                let len = (e - s).clamp(0.0, total);
+                let s = s.min(total - len).max(0.0);
+                a.time = Some((s, s + len));
+            }
         }
     }
 
@@ -781,6 +850,57 @@ mod tests {
         let (src, idx) = p.source_time(5.0).unwrap();
         assert_eq!(idx, 1);
         assert!((src - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zero_padding_canvas_takes_the_capture_aspect() {
+        let mut p = demo();
+        p.source.width = 2642;
+        p.source.height = 1748;
+        p.appearance.background.padding = 10.0;
+        assert_eq!(p.canvas_aspect(), AspectRatio::WIDE);
+        p.appearance.background.padding = 0.0;
+        let a = p.canvas_aspect();
+        assert_eq!(a.h, 1080);
+        assert!((a.w as f32 / a.h as f32 - 2642.0 / 1748.0).abs() < 0.002);
+        // A crop changes the capture aspect.
+        p.appearance.crop = Some(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 1.0,
+        });
+        let a = p.canvas_aspect();
+        assert!((a.w as f32 / a.h as f32 - 1321.0 / 1748.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn clips_past_the_end_slide_back_inside() {
+        let mut p = demo();
+        p.annotations.push(Annotation {
+            id: 1,
+            rect: NRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.1,
+                h: 0.1,
+            },
+            kind: AnnotationKind::Text {
+                text: "hi".into(),
+                size: 40.0,
+                color: Rgb::WHITE,
+                style: TextFace::Simple,
+                backdrop: TextBackdrop::Standard,
+                align: TextAlignment::Left,
+            },
+            time: Some((9.8, 10.3)),
+        });
+        p.fit_clips_to_duration();
+        let (s, e) = p.annotations[0].time.unwrap();
+        assert!(
+            (s - 9.5).abs() < 1e-9 && (e - 10.0).abs() < 1e-9,
+            "{s}..{e}"
+        );
     }
 
     #[test]

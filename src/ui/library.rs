@@ -142,7 +142,7 @@ impl Library {
             Filter::Recent | Filter::Oldest => MUTED,
         };
         let label_el = div()
-            .text_size(px(14.))
+            .text_size(px(T_LABEL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c(TEXT))
             .child(label);
@@ -217,7 +217,7 @@ impl Library {
                             .py(px(3.))
                             .rounded(px(8.))
                             .bg(ca(0x052f4ae6))
-                            .text_size(px(12.))
+                            .text_size(px(T_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(0x74d4ff))
                             .child(store::format_duration(d))
@@ -236,7 +236,7 @@ impl Library {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(T_LABEL))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(TEXT))
                                     .whitespace_nowrap()
@@ -245,7 +245,7 @@ impl Library {
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(px(T_LABEL))
                                     .text_color(c(FAINT))
                                     .child(store::relative_age(cap.created)),
                             ),
@@ -305,7 +305,7 @@ impl Library {
                                 .flex()
                                 .items_center()
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(px(T_BODY))
                                 .cursor_pointer()
                                 .hover(|s| s.raised())
                                 .child("Reveal in Finder")
@@ -326,7 +326,7 @@ impl Library {
                                 .flex()
                                 .items_center()
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(px(T_BODY))
                                 .text_color(c(DANGER))
                                 .cursor_pointer()
                                 .hover(|s| s.raised())
@@ -342,7 +342,7 @@ impl Library {
             .into_any_element()
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nav = |id: &'static str,
                    ic: &'static str,
                    label: &'static str,
@@ -368,7 +368,7 @@ impl Library {
                         .child(icon(ic, 20.0, color))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(T_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT))
                                 .child(label),
@@ -376,7 +376,7 @@ impl Library {
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(T_LABEL))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(MUTED))
                         .child(format!("{count}")),
@@ -394,7 +394,7 @@ impl Library {
                 div()
                     .px_1()
                     .pb_3()
-                    .text_size(px(22.))
+                    .text_size(px(T_HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(0x71717a))
                     .child("Rec"),
@@ -416,7 +416,7 @@ impl Library {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(T_LABEL))
                             .text_color(c(MUTED))
                             .child("Folders"),
                     )
@@ -432,7 +432,7 @@ impl Library {
                     .child(icon("circle-question-mark", 18.0, MUTED))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(T_TITLE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(MUTED))
                             .child("Feedback"),
@@ -451,7 +451,7 @@ impl Library {
                     .child(icon("settings", 18.0, MUTED))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(T_TITLE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(MUTED))
                             .child("Settings"),
@@ -519,7 +519,7 @@ impl Render for Library {
                                     .sunken()
                                     .child(icon("search", 18.0, MUTED))
                                     .child(div().flex_1().child(Input::new(&self.search).appearance(false)))
-                                    .child(div().text_size(px(13.)).text_color(c(FAINT)).child("\u{2318} K")),
+                                    .child(div().text_size(px(T_LABEL)).text_color(c(FAINT)).child("\u{2318} K")),
                             )
                             .child(
                                 h_flex()
@@ -535,7 +535,7 @@ impl Render for Library {
 .active(|s| s.opacity(0.85))
 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .child(icon("scan", 18.0, 0xffffff))
-                                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child("Capture"))
+                                    .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child("Capture"))
                                     .on_click(cx.listener(|_, _, _, cx| super::capture_bar::open_capture_bar(cx))),
                             ),
                     )
@@ -549,7 +549,7 @@ impl Render for Library {
                     )
                     .child(
                         div().id("grid").flex_1().min_h_0().overflow_y_scroll().pb_6().child(if empty {
-                            div().pt_16().flex().justify_center().text_size(px(14.)).text_color(c(MUTED)).child("No captures yet. Press Capture to take a screenshot or record your screen.").into_any_element()
+                            div().pt_16().flex().justify_center().text_size(px(T_LABEL)).text_color(c(MUTED)).child("No captures yet. Press Capture to take a screenshot or record your screen.").into_any_element()
                         } else {
                             grid.into_any_element()
                         }),
@@ -563,17 +563,17 @@ impl Render for Library {
                         .gap_3()
                         .rounded(px(16.))
                         .floating(0x1d1d20)
-                        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{name}\"?")))
-                        .child(div().text_size(px(12.)).text_color(c(MUTED)).child("The capture and its edits are removed from your library. This can't be undone."))
+                        .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{name}\"?")))
+                        .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("The capture and its edits are removed from your library. This can't be undone."))
                         .child(
                             h_flex()
                                 .justify_end()
                                 .gap_2()
-                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised().text_size(px(12.)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised().text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_delete = None;
                                     cx.notify();
                                 })))
-                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised_on(DANGER).text_color(c(0xffffff)).text_size(px(12.)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised_on(DANGER).text_color(c(0xffffff)).text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(i) = this.confirm_delete.take() {
                                         if let Some(c) = this.captures.get(i) {
                                             if let Err(e) = store::delete(&c.dir) {

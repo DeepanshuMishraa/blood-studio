@@ -2,8 +2,8 @@
 
 use super::editor::*;
 use super::*;
+use crate::project::Mode;
 use crate::project::*;
-use crate::project::{Fill, Mode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -146,6 +146,41 @@ pub enum TextMenu {
     Style,
     Size,
     Color,
+    Backdrop,
+    Align,
+}
+
+fn backdrop_name(b: TextBackdrop) -> &'static str {
+    match b {
+        TextBackdrop::Standard => "Standard",
+        TextBackdrop::Box => "Box",
+        TextBackdrop::Pill => "Pill",
+    }
+}
+
+fn align_icon(a: TextAlignment) -> &'static str {
+    match a {
+        TextAlignment::Left => "text-align-start",
+        TextAlignment::Center => "text-align-center",
+        TextAlignment::Right => "text-align-end",
+    }
+}
+
+fn align_name(a: TextAlignment) -> &'static str {
+    match a {
+        TextAlignment::Left => "Left",
+        TextAlignment::Center => "Center",
+        TextAlignment::Right => "Right",
+    }
+}
+
+/// The text style fields the toolbar edits, borrowed out of an `AnnotationKind::Text`.
+pub struct TextStyleMut<'a> {
+    pub face: &'a mut TextFace,
+    pub size: &'a mut f32,
+    pub color: &'a mut Rgb,
+    pub backdrop: &'a mut TextBackdrop,
+    pub align: &'a mut TextAlignment,
 }
 
 fn face_name(f: TextFace) -> &'static str {
@@ -602,14 +637,18 @@ impl Editor {
     // ------------------------------------------------------------ text
 
     fn canvas_aspect(&self) -> f32 {
-        let a = self.project.appearance.aspect;
+        let a = self.project.canvas_aspect();
         a.w as f32 / a.h.max(1) as f32
     }
 
     /// Box size for a text annotation (normalised). Empty text is sized like its placeholder.
     fn text_box(&self, kind: &AnnotationKind) -> Option<(f32, f32)> {
         let AnnotationKind::Text {
-            text, size, style, ..
+            text,
+            size,
+            style,
+            backdrop,
+            ..
         } = kind
         else {
             return None;
@@ -621,7 +660,7 @@ impl Editor {
         };
         self.app
             .renderer
-            .text_box_norm(*style, shown, *size, self.canvas_aspect())
+            .text_box_norm(*style, *backdrop, shown, *size, self.canvas_aspect())
     }
 
     /// Resize a text annotation's rect to hug its text. The left edge and vertical centre stay put.
@@ -632,10 +671,20 @@ impl Editor {
         let Some((w, h)) = self.text_box(&self.project.annotations[i].kind) else {
             return;
         };
+        let align = match &self.project.annotations[i].kind {
+            AnnotationKind::Text { align, .. } => *align,
+            _ => TextAlignment::Left,
+        };
         let r = &mut self.project.annotations[i].rect;
         let cy = r.y + r.h / 2.0;
+        // The aligned edge stays put while the text grows or shrinks.
+        let x = match align {
+            TextAlignment::Left => r.x,
+            TextAlignment::Center => r.x + r.w / 2.0 - w / 2.0,
+            TextAlignment::Right => r.x + r.w - w,
+        };
         *r = NRect {
-            x: r.x,
+            x,
             y: cy - h / 2.0,
             w,
             h,
@@ -651,9 +700,18 @@ impl Editor {
             size: 40.0,
             color: Rgb::WHITE,
             style: TextFace::Simple,
+            backdrop: TextBackdrop::Standard,
+            align: TextAlignment::Left,
         };
         let (w, h) = self.text_box(&kind).unwrap_or((0.2, 0.06));
         let x = if centred { x - w / 2.0 } else { x };
+        // Keep the clip inside the video: at the very end it backs up instead of overhanging.
+        let total = self.out_duration();
+        let time = time.map(|(s, e)| {
+            let len = (e - s).max(0.5).min(total);
+            let s = s.min(total - len).max(0.0);
+            (s, s + len)
+        });
         self.project.annotations.push(Annotation {
             id,
             rect: NRect {
@@ -787,14 +845,24 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let AnnotationKind::Text {
-            text, size, style, ..
+            text,
+            size,
+            style,
+            backdrop,
+            ..
         } = &a.kind
         else {
             return vec![];
         };
         let editing = self.editing_text == Some(a.id);
         let font_px = size * s;
-        let pad = (font_px * 0.16).max(2.0);
+        // Same side padding the renderer uses for this backdrop.
+        let pad = match backdrop {
+            TextBackdrop::Standard => font_px * 0.16,
+            TextBackdrop::Box => font_px * 0.32,
+            TextBackdrop::Pill => font_px * 0.5,
+        }
+        .max(2.0);
         let grip = |left: bool| {
             div()
                 .absolute()
@@ -887,12 +955,18 @@ impl Editor {
 
     fn text_style_bar(&self, x: f32, y: f32, a: &Annotation, cx: &mut Context<Self>) -> AnyElement {
         let AnnotationKind::Text {
-            size, color, style, ..
+            size,
+            color,
+            style,
+            backdrop,
+            align,
+            ..
         } = &a.kind
         else {
             return div().into_any_element();
         };
-        let (id, size, color, style) = (a.id, *size, *color, *style);
+        let (id, size, color, style, backdrop, align) =
+            (a.id, *size, *color, *style, *backdrop, *align);
         let open = self.text_menu;
         let trigger = |idn: &'static str, menu: TextMenu, body: AnyElement| {
             div()
@@ -904,7 +978,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(px(T_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
                 .when(open == Some(menu), |d| d.bg(c(0x2e2e33)))
@@ -920,7 +994,7 @@ impl Editor {
                     cx.notify();
                 }))
         };
-        let sep = || div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(c(0x3a3a40));
+        let sep = || div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(ca(HAIRLINE));
         let dot = |col: Rgb, d: f32| {
             div()
                 .size(px(d))
@@ -940,7 +1014,7 @@ impl Editor {
                 .justify_between()
                 .gap(px(10.))
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(px(T_BODY))
                 .text_color(c(TEXT))
                 .hover(|s| s.bg(c(0x2e2e33)))
                 .child(body)
@@ -967,7 +1041,7 @@ impl Editor {
                                     .child(face_name(f));
                                 row(("tx-face", i), f == style, label.into_any_element()).on_click(
                                     cx.listener(move |this, _, _, cx| {
-                                        this.edit_text_kind(id, cx, |s, _, _| *s = f)
+                                        this.edit_text_kind(id, cx, |t| *t.face = f)
                                     }),
                                 )
                             }),
@@ -984,9 +1058,7 @@ impl Editor {
                                 div().child(format!("{}", sz as i32)).into_any_element(),
                             )
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.edit_text_kind(id, cx, |_, s, _| *s = sz)
-                                },
+                                move |this, _, _, cx| this.edit_text_kind(id, cx, |t| *t.size = sz),
                             ))
                         }))
                         .into_any_element(),
@@ -1015,9 +1087,68 @@ impl Editor {
                                 })
                                 .child(dot(col, 18.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.edit_text_kind(id, cx, |_, _, cl| *cl = col)
+                                    this.edit_text_kind(id, cx, |t| *t.color = col)
                                 }))
                         }))
+                        .into_any_element(),
+                ),
+                TextMenu::Backdrop => (
+                    209.0,
+                    v_flex()
+                        .children(
+                            [
+                                TextBackdrop::Standard,
+                                TextBackdrop::Box,
+                                TextBackdrop::Pill,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, b)| {
+                                // Each option previews itself.
+                                let label = div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(b != TextBackdrop::Standard, |d| {
+                                        d.px(px(7.))
+                                            .py(px(1.))
+                                            .bg(raw(0x000000))
+                                            .text_color(raw(0xffffff))
+                                    })
+                                    .when(b == TextBackdrop::Box, |d| d.rounded(px(4.)))
+                                    .when(b == TextBackdrop::Pill, |d| d.rounded_full())
+                                    .child(backdrop_name(b));
+                                row(("tx-bd", i), b == backdrop, label.into_any_element())
+                                    .h(px(32.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.edit_text_kind(id, cx, |t| *t.backdrop = b)
+                                    }))
+                            }),
+                        )
+                        .into_any_element(),
+                ),
+                TextMenu::Align => (
+                    264.0,
+                    v_flex()
+                        .children(
+                            [
+                                TextAlignment::Left,
+                                TextAlignment::Center,
+                                TextAlignment::Right,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, al)| {
+                                let label = h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(icon(align_icon(al), 14.0, MUTED))
+                                    .child(align_name(al));
+                                row(("tx-al", i), al == align, label.into_any_element()).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.edit_text_kind(id, cx, |t| *t.align = al)
+                                    }),
+                                )
+                            }),
+                        )
                         .into_any_element(),
                 ),
             };
@@ -1031,7 +1162,7 @@ impl Editor {
                 .rounded(px(10.))
                 .bg(c(0x1c1c1f))
                 .border_1()
-                .border_color(c(0x2f2f33))
+                .border_color(ca(HAIRLINE))
                 .shadow_lg()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(body)
@@ -1051,7 +1182,7 @@ impl Editor {
                     .rounded(px(11.))
                     .bg(c(0x1c1c1f))
                     .border_1()
-                    .border_color(c(0x2f2f33))
+                    .border_color(ca(HAIRLINE))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(trigger(
@@ -1073,25 +1204,43 @@ impl Editor {
                         "tx-color",
                         TextMenu::Color,
                         dot(color, 16.0).into_any_element(),
+                    ))
+                    .child(sep())
+                    .child(trigger(
+                        "tx-backdrop",
+                        TextMenu::Backdrop,
+                        icon("drama", 16.0, TEXT).into_any_element(),
+                    ))
+                    .child(sep())
+                    .child(trigger(
+                        "tx-align",
+                        TextMenu::Align,
+                        icon(align_icon(align), 16.0, TEXT).into_any_element(),
                     )),
             )
             .children(dropdown)
             .into_any_element()
     }
 
-    fn edit_text_kind(
-        &mut self,
-        id: u64,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut TextFace, &mut f32, &mut Rgb),
-    ) {
+    fn edit_text_kind(&mut self, id: u64, cx: &mut Context<Self>, f: impl FnOnce(TextStyleMut)) {
         self.snapshot_for_undo();
         if let Some(a) = self.project.annotations.iter_mut().find(|a| a.id == id) {
             if let AnnotationKind::Text {
-                size, color, style, ..
+                size,
+                color,
+                style,
+                backdrop,
+                align,
+                ..
             } = &mut a.kind
             {
-                f(style, size, color);
+                f(TextStyleMut {
+                    face: style,
+                    size,
+                    color,
+                    backdrop,
+                    align,
+                });
             }
         }
         self.fit_text_rect(id);
@@ -1369,7 +1518,7 @@ impl Editor {
                     .bg(c(0x2a2a2e))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(T_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(FAINT))
                             .child(label),
@@ -1378,7 +1527,7 @@ impl Editor {
                         div().flex_1().child(
                             gpui_kit::component::input::Input::new(input)
                                 .appearance(false)
-                                .text_size(px(13.)),
+                                .text_size(px(T_LABEL)),
                         ),
                     )
             };
@@ -1398,7 +1547,7 @@ impl Editor {
                     .child(icon("layout-template", 15.0, MUTED))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.crop_aspect.label()),
                     )
@@ -1430,7 +1579,7 @@ impl Editor {
                                 .justify_between()
                                 .rounded(px(7.))
                                 .cursor_pointer()
-                                .text_size(px(13.))
+                                .text_size(px(T_LABEL))
                                 .hover(|s| s.raised())
                                 .child(a.label())
                                 .when(self.crop_aspect == a, |d| {
@@ -1460,7 +1609,7 @@ impl Editor {
                         .child(icon("rotate-ccw", 16.0, MUTED))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(px(T_LABEL))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child("Reset"),
                         )
@@ -1514,13 +1663,13 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .child("Cancel"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(FAINT))
                             .child("ESC"),
@@ -1542,7 +1691,7 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ON_ACCENT))
                             .child("Save changes"),
@@ -1664,7 +1813,15 @@ impl Editor {
             }
             return;
         }
-        let _ = m;
+        if m.platform && !m.shift && !m.alt && !m.control {
+            if let Some(Sel::Zoom(i)) = self.sel {
+                match k {
+                    "c" => return self.copy_zoom(i, cx),
+                    "v" => return self.paste_zoom(i, cx),
+                    _ => {}
+                }
+            }
+        }
         let command = cx
             .try_global::<crate::settings::AppSettings>()
             .and_then(|s| s.settings.editor_command_for(&e.keystroke));

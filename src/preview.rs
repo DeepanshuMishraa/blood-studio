@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tiny_skia::Pixmap;
 
-const PREVIEW_DECODE_MAX_W: u32 = 1920;
+/// Decode at native resolution (up to 4K) so zooms and Retina previews stay sharp. Full-size
+/// 3K HEVC decodes at ~400 fps here, far above playback needs.
+const PREVIEW_DECODE_MAX_W: u32 = 3840;
 
 pub struct Request {
     pub id: u64,
@@ -173,8 +175,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 s.mask_rev = req.mask_rev;
             }
             // Fixed decode width (not tied to the preview size) so switching between playback
-            // and paused resolution never restarts the decoder. 1920 keeps 1.8x zooms sharp
-            // and decodes 3K recordings at ~170 fps; full width managed ~30.
+            // and paused resolution never restarts the decoder.
             let dec_w = p.source.width.min(PREVIEW_DECODE_MAX_W).max(2);
             if s.screen.is_none() || s.dec_w != dec_w {
                 let dec_h =

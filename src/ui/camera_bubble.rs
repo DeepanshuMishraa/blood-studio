@@ -83,7 +83,7 @@ impl CameraPicture {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.))
+                .text_size(px(T_SMALL))
                 .text_color(c(MUTED))
                 .child(e.clone())
                 .into_any_element(),

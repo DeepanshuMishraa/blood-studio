@@ -212,7 +212,7 @@ impl CaptureBar {
             .child(icon(name, 17.0, fg))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(fg))
                     .child(label),
@@ -272,7 +272,7 @@ impl CaptureBar {
             .items_center()
             .justify_between()
             .gap_3()
-            .text_size(px(13.))
+            .text_size(px(T_LABEL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c(TEXT))
             .cursor_pointer()
@@ -417,7 +417,7 @@ impl CaptureBar {
                     v = v.child(
                         div()
                             .p_3()
-                            .text_size(px(12.))
+                            .text_size(px(T_BODY))
                             .text_color(c(MUTED))
                             .child("No capturable windows found. Grant Screen Recording access in System Settings, then reopen the bar."),
                     );
@@ -546,7 +546,7 @@ impl Render for CaptureBar {
                             .items_center()
                             .raised_on(MODE_ON)
                             .text_color(c(0xffffff))
-                            .text_size(px(12.))
+                            .text_size(px(T_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover_bg(MODE_ON)))
@@ -644,7 +644,7 @@ impl Render for CaptureBar {
                     .py_2()
                     .rounded(px(10.))
                     .floating(0x121214)
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .text_color(c(TEXT))
                     .child(s)
             }))
@@ -812,7 +812,7 @@ impl Render for Countdown {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .text_color(c(FAINT))
                             .child("Esc to cancel"),
                     ),
@@ -932,13 +932,13 @@ impl Render for ErrorBox {
             .text_color(c(TEXT))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(px(T_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Capture didn't work"),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .text_color(c(MUTED))
                     .child(self.msg.clone()),
             )
@@ -954,7 +954,7 @@ impl Render for ErrorBox {
                         .items_center()
                         .raised_on(ACCENT)
                         .text_color(c(ON_ACCENT))
-                        .text_size(px(12.))
+                        .text_size(px(T_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover_bg(ACCENT)))
@@ -1388,7 +1388,7 @@ impl Hud {
             .child(
                 div()
                     .h(px(20.))
-                    .text_size(px(14.))
+                    .text_size(px(T_LABEL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .font_family(MONO)
                     .text_color(c(clock_color))
@@ -1603,7 +1603,7 @@ impl Render for AreaSelector {
                             .px_2()
                             .rounded(px(6.))
                             .bg(c(0x0c0c0e))
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .text_color(c(TEXT))
                             .child(format!("{} x {}", w as i32, h as i32)),
                     )
@@ -1733,7 +1733,7 @@ impl Render for StopConfirm {
                 .raised_on(bg)
                 // White on the red fill; theme text on the neutral one.
                 .text_color(c(if bg == DANGER { 0xffffff } else { TEXT }))
-                .text_size(px(12.))
+                .text_size(px(T_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(move |s| s.bg(style::hover_bg(bg)))
@@ -1758,13 +1758,13 @@ impl Render for StopConfirm {
             }))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(T_LABEL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Stop current recording?"),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .text_color(c(MUTED))
                     .child("A screen recording is already in progress. Stop it before starting another capture."),
             )

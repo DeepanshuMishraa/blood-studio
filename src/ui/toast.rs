@@ -114,7 +114,7 @@ impl Render for Toast {
                     .child(
                         div()
                             .max_w(px(250.))
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(0xd4d4d8))
                             .whitespace_nowrap()

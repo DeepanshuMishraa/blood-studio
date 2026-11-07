@@ -4,8 +4,8 @@ use super::editor::*;
 use super::inspector::ColorTarget;
 use super::*;
 use crate::export::{ImageFormat, Quality, Resolution, VideoFormat};
+use crate::project::Fill;
 use crate::project::*;
-use crate::project::{Fill, Mode};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -43,6 +43,14 @@ pub fn rgb_to_hsv(c: Rgb) -> (f32, f32, f32) {
         ((r - g) / d + 4.0) / 6.0
     };
     (h, if mx == 0.0 { 0.0 } else { d / mx }, mx)
+}
+
+/// What sits at the right edge of a menu row.
+#[derive(Clone, Copy)]
+enum Trailing {
+    None,
+    Key(&'static str),
+    Submenu,
 }
 
 const SPEEDS: [f32; 8] = [1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 3.0, 4.0];
@@ -224,7 +232,7 @@ impl Editor {
                 .rounded(px(12.))
                 .bg(c(0x0c0c0e))
                 .border_1()
-                .border_color(c(0x2f2f33))
+                .border_color(ca(HAIRLINE))
                 .shadow_lg()
                 .child(
                     div()
@@ -314,53 +322,89 @@ impl Editor {
         shortcut: Option<&'static str>,
         danger: bool,
     ) -> Stateful<Div> {
+        let trailing = match shortcut {
+            Some(k) => Trailing::Key(k),
+            None => Trailing::None,
+        };
+        self.menu_row(id, None, label, enabled, checked, trailing, danger)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn menu_row(
+        &self,
+        id: impl Into<ElementId>,
+        lead: Option<&'static str>,
+        label: &str,
+        enabled: bool,
+        checked: bool,
+        trailing: Trailing,
+        danger: bool,
+    ) -> Stateful<Div> {
+        let fg = if !enabled {
+            0x4f4f4f
+        } else if danger {
+            DANGER
+        } else {
+            TEXT
+        };
+        let icon_fg = if !enabled {
+            0x4f4f4f
+        } else if danger {
+            DANGER
+        } else {
+            MUTED
+        };
         div()
             .id(id)
             .h(px(28.))
-            .px_3()
+            .px(px(8.))
             .flex()
             .items_center()
-            .justify_between()
-            .gap_4()
+            .gap(px(8.))
             .rounded(px(6.))
-            .text_size(px(12.))
-            .text_color(c(if !enabled {
-                0x52525b
-            } else if danger {
-                DANGER
-            } else {
-                TEXT
-            }))
+            .text_size(px(T_LABEL))
+            .text_color(c(fg))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.raised())
+                    .hover(|s| s.bg(ca(0xffffff12)))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             })
-            .child(h_flex().gap_2().items_center().child(label.to_string()))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .children(shortcut.map(|s| {
-                        div()
-                            .font_family(MONO)
-                            .text_color(c(FAINT))
-                            .text_size(px(10.))
-                            .child(s)
-                    }))
-                    .when(checked, |d| d.child(icon("check", 12.0, MUTED))),
-            )
+            .children(lead.map(|i| icon(i, 14.0, icon_fg)))
+            .child(div().flex_1().whitespace_nowrap().child(label.to_string()))
+            .when(checked, |d| d.child(icon("check", 13.0, TEXT)))
+            .map(|d| match trailing {
+                Trailing::None => d,
+                Trailing::Key(k) => d.child(
+                    div()
+                        .text_color(c(if enabled { FAINT } else { 0x4f4f4f }))
+                        .text_size(px(T_SMALL))
+                        .child(k),
+                ),
+                Trailing::Submenu => d.child(icon("chevron-right", 13.0, FAINT)),
+            })
     }
 
-    fn popup(&self, x: f32, y: f32, w: f32) -> Div {
+    /// Menu surface. Position it with `place`, which keeps it inside the window.
+    fn popup(&self, w: f32) -> Div {
         v_flex()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
             .w(px(w))
-            .p(px(5.))
-            .rounded(px(12.))
-            .floating(0x121214)
+            .p(px(4.))
+            .rounded(px(10.))
+            .floating(0x1a1a1a)
+            .occlude()
+    }
+
+    /// Put a popup at window position (x, y); it flips or slides to stay fully on screen.
+    fn place(x: f32, y: f32, el: impl IntoElement) -> AnyElement {
+        anchored()
+            .position(point(px(x), px(y)))
+            .snap_to_window_with_margin(px(8.))
+            .child(el)
+            .into_any_element()
+    }
+
+    fn menu_sep() -> Div {
+        div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ca(HAIRLINE))
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -380,75 +424,41 @@ impl Editor {
                         cx.notify();
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    }),
+                )
                 .into_any_element(),
         );
         match menu {
             Popup::Export => {
-                out.push(
-                    self.popup((mx - 150.0).max(8.0), my + 14.0, 190.0)
+                out.push(Self::place(
+                    mx - 150.0,
+                    my + 14.0,
+                    self.popup(180.0)
                         .child(
-                            self.menu_item("m-clip", "Clipboard", true, false, None, false)
+                            self.menu_item("m-clip", "Copy to clipboard", true, false, None, false)
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.export_to_clipboard(cx)),
                                 ),
                         )
-                        .child(self.menu_item(
-                            "m-link",
-                            "Create share link",
-                            false,
-                            false,
-                            None,
-                            false,
-                        ))
-                        .child(
-                            self.menu_item("m-share", "Share", true, false, None, false)
+                        .when(!self.is_video(), |d| {
+                            d.child(
+                                self.menu_item(
+                                    "m-share",
+                                    "Show in Finder",
+                                    true,
+                                    false,
+                                    None,
+                                    false,
+                                )
                                 .on_click(cx.listener(|this, _, _, cx| this.share_sheet(cx))),
-                        )
-                        .into_any_element(),
-                );
-            }
-            Popup::Preview => {
-                let q = self.preview_quality;
-                let mode = |id: &'static str,
-                            label: &'static str,
-                            v: f32,
-                            on: bool,
-                            cx: &mut Context<Self>| {
-                    div()
-                        .id(id)
-                        .flex_1()
-                        .h(px(26.))
-                        .rounded(px(7.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .when(on, |d| d.raised())
-                        .text_color(c(if on { TEXT } else { MUTED }))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            haptic::tap();
-                            this.preview_quality = v;
-                            this.dirty = true;
-                            cx.notify();
-                        }))
-                };
-                out.push(
-                    self.popup((mx - 260.0).max(8.0), my + 14.0, 300.0)
-                        .p_3()
-                        .gap_2()
-                        .child(div().text_size(px(11.)).child("Preview mode"))
-                        .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(9.)).sunken().child(mode("pq-sharp", "Sharp", 1.5, q > 1.2, cx)).child(mode("pq-bal", "Balanced", 1.0, (0.8..=1.2).contains(&q), cx)).child(mode("pq-fast", "Fast", 0.6, q < 0.8, cx)))
-                        .child(div().text_size(px(10.)).text_color(c(FAINT)).child("Renders the editor preview with extra detail for sharper motion edits."))
-                        .child(h_flex().justify_between().items_center().child(div().text_size(px(11.)).child("Low power mode")).child(gpui_kit::component::switch::Switch::new("low-power").checked(self.low_power).on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.low_power = *v;
-                            this.dirty = true;
-                            cx.notify();
-                        }))))
-                        .child(div().text_size(px(10.)).text_color(c(FAINT)).child("Caps live playback at 30 FPS and lowers preview resolution. Exports are unaffected."))
-                        .into_any_element(),
-                );
+                            )
+                        }),
+                ));
             }
             Popup::Shapes => {
                 let items = [
@@ -457,114 +467,37 @@ impl Editor {
                     ("sh-line", "Line", "minus", ShapeKind::Line),
                     ("sh-arrow", "Arrow", "arrow-up-right", ShapeKind::Arrow),
                 ];
-                let mut p = self.popup((mx - 40.0).max(8.0), (my - 150.0).max(8.0), 150.0);
+                let mut p = self.popup(150.0);
                 for (id, label, ic, kind) in items {
                     p = p.child(
                         h_flex()
                             .id(id)
                             .h(px(28.))
-                            .px_3()
+                            .px_2()
                             .gap_2()
                             .items_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.raised())
-                            .child(icon(ic, 13.0, MUTED))
-                            .child(div().text_size(px(12.)).child(label))
+                            .hover(|s| s.bg(ca(HAIRLINE)))
+                            .child(icon(ic, 14.0, MUTED))
+                            .child(div().text_size(px(T_BODY)).child(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_tool(Tool::Shape(kind), cx)
                             })),
                     );
                 }
-                out.push(p.into_any_element());
+                out.push(Self::place(mx - 40.0, my - 150.0, p));
             }
             Popup::Segment(i) => {
-                let seg = self.project.segments.get(i).copied();
-                let n = self.project.segments.len();
-                let hidden = seg.map(|s| s.hide_cursor).unwrap_or(false);
-                let trimmed = seg
-                    .map(|s| s.start > 0.001 || s.end < self.project.source.duration - 0.001)
-                    .unwrap_or(false);
-                let mut p = self
-                    .popup(mx, my, 210.0)
-                    .child(
-                        self.menu_item("sg-speed", "Speed", true, false, None, false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = Some(Popup::Speed(i));
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().h(px(1.)).my_1().bg(c(0x2a2a2e)))
-                    .child(
-                        self.menu_item("sg-hide", "Hide cursor", true, hidden, None, false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.edit(cx, |p| {
-                                    if let Some(s) = p.segments.get_mut(i) {
-                                        s.hide_cursor = !s.hide_cursor;
-                                    }
-                                });
-                            })),
-                    )
-                    .child(
-                        self.menu_item(
-                            "sg-split",
-                            "Split at current time",
-                            true,
-                            false,
-                            Some("C"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu = None;
-                            this.split_at_playhead(cx);
-                        })),
-                    )
-                    .child(div().h(px(1.)).my_1().bg(c(0x2a2a2e)))
-                    .child(
-                        self.menu_item("sg-clear", "Clear trims", trimmed, false, None, false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.edit(cx, |p| p.clear_trims(i));
-                            })),
-                    )
-                    .child(
-                        self.menu_item("sg-next", "Merge with next", i + 1 < n, false, None, false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.edit(cx, |p| {
-                                    p.merge_with_next(i);
-                                });
-                            })),
-                    )
-                    .child(
-                        self.menu_item("sg-prev", "Merge with previous", i > 0, false, None, false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.edit(cx, |p| {
-                                    p.merge_with_next(i - 1);
-                                });
-                            })),
-                    )
-                    .child(div().h(px(1.)).my_1().bg(c(0x2a2a2e)))
-                    .child(
-                        self.menu_item("sg-remove", "Remove", n > 1, false, None, true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = None;
-                                this.edit(cx, |p| {
-                                    p.remove_segment(i);
-                                });
-                            })),
-                    );
-                out.push(p.into_any_element());
+                out.push(Self::place(mx, my, self.segment_menu(i, cx)));
             }
             Popup::Speed(i) => {
                 let cur = self.project.segments.get(i).map(|s| s.speed).unwrap_or(1.0);
-                let mut p = self.popup(mx + 214.0, my, 120.0);
+                let mut p = self.popup(120.0);
                 for (k, sp) in SPEEDS.iter().enumerate() {
                     let sp = *sp;
                     if k == 6 {
-                        p = p.child(div().h(px(1.)).my_1().bg(c(0x2a2a2e)));
+                        p = p.child(Self::menu_sep());
                     }
                     p = p.child(
                         self.menu_item(
@@ -585,16 +518,223 @@ impl Editor {
                         })),
                     );
                 }
-                // Keep the parent menu visible beside the submenu.
-                out.push(
-                    self.popup(mx, my, 210.0)
-                        .child(self.menu_item("sg-speed2", "Speed", true, false, None, false))
-                        .into_any_element(),
-                );
-                out.push(p.into_any_element());
+                out.push(Self::place(mx, my, self.segment_menu(i, cx)));
+                out.push(Self::place(mx + 216.0, my, p));
+            }
+            Popup::Zoom(i) => {
+                out.push(Self::place(mx, my, self.zoom_menu(i, cx)));
             }
         }
         out
+    }
+
+    fn segment_menu(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let seg = self.project.segments.get(i).copied();
+        let n = self.project.segments.len();
+        let hidden = seg.map(|s| s.hide_cursor).unwrap_or(false);
+        let trimmed = seg
+            .map(|s| s.start > 0.001 || s.end < self.project.source.duration - 0.001)
+            .unwrap_or(false);
+        self.popup(210.0)
+            .child(
+                self.menu_row(
+                    "sg-speed",
+                    None,
+                    "Speed",
+                    true,
+                    false,
+                    Trailing::Submenu,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(Popup::Speed(i));
+                    cx.notify();
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                self.menu_item("sg-hide", "Hide cursor", true, hidden, None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.edit(cx, |p| {
+                            if let Some(s) = p.segments.get_mut(i) {
+                                s.hide_cursor = !s.hide_cursor;
+                            }
+                        });
+                    })),
+            )
+            .child(
+                self.menu_item(
+                    "sg-split",
+                    "Split at playhead",
+                    true,
+                    false,
+                    Some("C"),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.split_at_playhead(cx);
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                self.menu_item("sg-clear", "Clear trims", trimmed, false, None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.edit(cx, |p| p.clear_trims(i));
+                    })),
+            )
+            .child(
+                self.menu_item("sg-next", "Merge with next", i + 1 < n, false, None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.edit(cx, |p| {
+                            p.merge_with_next(i);
+                        });
+                    })),
+            )
+            .child(
+                self.menu_item("sg-prev", "Merge with previous", i > 0, false, None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.edit(cx, |p| {
+                            p.merge_with_next(i - 1);
+                        });
+                    })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                self.menu_item("sg-remove", "Delete", n > 1, false, Some("⌫"), true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.edit(cx, |p| {
+                            p.remove_segment(i);
+                        });
+                    })),
+            )
+    }
+
+    /// Right-click menu of a zoom block on the effects track.
+    fn zoom_menu(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let blocks = &self.project.zoom.blocks;
+        let disabled = blocks.get(i).is_some_and(|b| b.disabled);
+        let all_disabled = !blocks.is_empty() && blocks.iter().all(|b| b.disabled);
+        let can_paste = self.zoom_clipboard.is_some();
+        let can_restore = self.project.source.kind == SourceKind::Recording;
+        let row = |id: &'static str,
+                   ic: &'static str,
+                   label: &str,
+                   on: bool,
+                   key: Option<&'static str>,
+                   danger: bool| {
+            let trailing = key.map(Trailing::Key).unwrap_or(Trailing::None);
+            self.menu_row(id, Some(ic), label, on, false, trailing, danger)
+        };
+        self.popup(232.0)
+            .child(
+                row(
+                    "zm-toggle",
+                    if disabled { "eye" } else { "eye-off" },
+                    if disabled { "Enable" } else { "Disable" },
+                    true,
+                    None,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.edit(cx, |p| {
+                        if let Some(b) = p.zoom.blocks.get_mut(i) {
+                            b.disabled = !b.disabled;
+                        }
+                    });
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row("zm-copy", "copy", "Copy effects", true, Some("⌘C"), false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.copy_zoom(i, cx);
+                    }),
+                ),
+            )
+            .child(
+                row(
+                    "zm-paste",
+                    "clipboard",
+                    "Paste effects",
+                    can_paste,
+                    Some("⌘V"),
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.paste_zoom(i, cx);
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row(
+                    "zm-restore",
+                    "rotate-ccw",
+                    "Restore all click zooms",
+                    can_restore,
+                    None,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.restore_click_zooms(cx);
+                })),
+            )
+            .child(
+                row(
+                    "zm-disable-all",
+                    if all_disabled { "eye" } else { "eye-off" },
+                    if all_disabled {
+                        "Enable all effects"
+                    } else {
+                        "Disable all effects"
+                    },
+                    true,
+                    None,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.edit(cx, |p| {
+                        for b in &mut p.zoom.blocks {
+                            b.disabled = !all_disabled;
+                        }
+                    });
+                })),
+            )
+            .child(
+                row(
+                    "zm-clear",
+                    "delete",
+                    "Delete all effects",
+                    true,
+                    None,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.sel = None;
+                    this.edit(cx, |p| p.zoom.blocks.clear());
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row("zm-delete", "trash", "Delete", true, Some("⌫"), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.sel = Some(Sel::Zoom(i));
+                        this.delete_selected_timeline_item(cx);
+                    },
+                )),
+            )
     }
 
     pub fn share_sheet(&mut self, cx: &mut Context<Self>) {
@@ -660,7 +800,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(12.))
+            .text_size(px(T_BODY))
             .cursor_pointer()
             .raised_on(base)
             .text_color(c(if primary || danger { ON_ACCENT } else { TEXT }))
@@ -697,7 +837,7 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(px(T_LABEL))
                     .font_weight(FontWeight::MEDIUM)
                     .when(sel, |d| d.raised().text_color(c(TEXT)))
                     .when(!sel, |d| {
@@ -718,7 +858,12 @@ impl Editor {
         v_flex()
             .flex_1()
             .gap(px(10.))
-            .child(div().text_size(px(13.)).text_color(c(MUTED)).child(label))
+            .child(
+                div()
+                    .text_size(px(T_LABEL))
+                    .text_color(c(MUTED))
+                    .child(label),
+            )
             .child(body)
     }
 
@@ -762,13 +907,13 @@ impl Editor {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(15.))
+                                            .text_size(px(T_TITLE))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(title),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(T_LABEL))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(MUTED))
                                             .child(format!("{}%", (frac * 100.0).round() as u32)),
@@ -790,7 +935,7 @@ impl Editor {
                                     .child(
                                         h_flex()
                                             .gap(px(16.))
-                                            .text_size(px(12.))
+                                            .text_size(px(T_BODY))
                                             .text_color(c(MUTED))
                                             .child(stat("hard-drive", format!("{mb:.1} MB")))
                                             .child(stat(
@@ -824,13 +969,13 @@ impl Editor {
                         .floating(0x1c1c1f)
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(T_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Export failed"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(T_BODY))
                                 .text_color(c(MUTED))
                                 .child(msg.clone()),
                         )
@@ -876,7 +1021,7 @@ impl Editor {
                         .child(icon(name, 16.0, fg))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(px(T_LABEL))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(fg))
                                 .child(label),
@@ -937,7 +1082,7 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .child(fps_label),
                     )
@@ -969,7 +1114,7 @@ impl Editor {
                                 .justify_between()
                                 .rounded(px(7.))
                                 .cursor_pointer()
-                                .text_size(px(13.))
+                                .text_size(px(T_LABEL))
                                 .hover(|s| s.raised())
                                 .child(format!("{f} fps"))
                                 .when(s.fps == f, |d| d.child(icon("check", 13.0, MUTED)))
@@ -1040,7 +1185,7 @@ impl Editor {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(px(T_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Export"),
                     )
@@ -1101,7 +1246,7 @@ impl Editor {
                     .child(
                         h_flex()
                             .gap(px(20.))
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .text_color(c(MUTED))
                             .child(stat("video", format!("{:02}:{:02}", dur / 60, dur % 60)))
                             .child(stat("monitor", format!("{} x {}", size.0, size.1)))
@@ -1117,7 +1262,7 @@ impl Editor {
                             .items_center()
                             .raised_on(ACCENT)
                             .text_color(c(ON_ACCENT))
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover_bg(ACCENT)))
@@ -1160,8 +1305,8 @@ impl Editor {
                         .bg(c(0x1d1d20))
                         .border_1()
                         .border_color(c(0x303034))
-                        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{}\"?", self.project.name)))
-                        .child(div().text_size(px(12.)).text_color(c(MUTED)).child("The capture and all of its edits are removed from your library. This can't be undone."))
+                        .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{}\"?", self.project.name)))
+                        .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("The capture and all of its edits are removed from your library. This can't be undone."))
                         .child(
                             h_flex()
                                 .justify_end()
@@ -1185,8 +1330,8 @@ impl Editor {
                         .gap_3()
                         .rounded(px(16.))
                         .floating(0x1c1c1f)
-                        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Annotations Will Be Applied"))
-                        .child(div().text_size(px(12.)).text_color(c(MUTED)).child("Drawings and other annotations will be permanently flattened into this capture and can no longer be edited after switching to Motion. Existing Motion text layers are not affected."))
+                        .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child("Annotations will be applied"))
+                        .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("Drawings and other annotations will be permanently flattened into this capture and can no longer be edited after switching to Motion. Existing Motion text layers are not affected."))
                         .child(
                             h_flex()
                                 .justify_end()
@@ -1281,7 +1426,7 @@ impl Editor {
                         })
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(T_LABEL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(0xd4d4d8))
                                 .overflow_hidden()

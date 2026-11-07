@@ -109,7 +109,7 @@ pub enum Resolution {
 impl Resolution {
     /// Scale applied to the project's aspect size.
     pub fn scale(self, p: &Project) -> f32 {
-        let a = p.appearance.aspect;
+        let a = p.canvas_aspect();
         let short = a.w.min(a.h).max(1) as f32;
         match self {
             Resolution::Auto => 1.0,
@@ -175,7 +175,7 @@ pub struct Progress {
 }
 
 pub fn output_size(p: &Project, scale: f32) -> (u32, u32) {
-    let a = p.appearance.aspect;
+    let a = p.canvas_aspect();
     let even = |v: f32| ((v.round() as u32).max(2)) & !1;
     (even(a.w as f32 * scale), even(a.h as f32 * scale))
 }
@@ -351,6 +351,13 @@ fn atempo_chain(speed: f32) -> String {
 }
 
 fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
+    audio_graph_from(p, 1, has_clicks, 0.0)
+}
+
+/// Filter graph mixing the recording's audio tracks along the output timeline into `[aout]`.
+/// `input` is the ffmpeg input index of the screen recording; clicks, when present, are input 2.
+/// Output starts at output-timeline second `from`.
+fn audio_graph_from(p: &Project, input: usize, has_clicks: bool, from: f64) -> Option<String> {
     let mut stream_labels = vec![];
     let mut idx = 0;
     if p.source.has_system_audio {
@@ -368,8 +375,10 @@ fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
     for (n, s) in stream_labels.iter().enumerate() {
         let mut seg_labels = String::new();
         for (i, seg) in p.segments.iter().enumerate() {
+            // The mic often starts a second or two after the video. Pad the gap with silence
+            // first; trimming on its own would shift the voice early and out of sync.
             g.push_str(&format!(
-                "[1:a:{s}]atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}[s{n}_{i}];",
+                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}[s{n}_{i}];",
                 seg.start,
                 seg.end,
                 atempo_chain(seg.speed)
@@ -385,12 +394,50 @@ fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
     if has_clicks {
         mix_inputs.push("[2:a]".into());
     }
+    let tail = if from > 0.0 {
+        format!(",atrim=start={from:.4},asetpts=PTS-STARTPTS")
+    } else {
+        String::new()
+    };
     g.push_str(&format!(
-        "{}amix=inputs={}:normalize=0:duration=longest[aout]",
+        "{}amix=inputs={}:normalize=0:duration=longest{tail}[aout]",
         mix_inputs.join(""),
         mix_inputs.len()
     ));
     Some(g)
+}
+
+/// Play the recording's mixed audio (system + mic, with trims and speed) from output second
+/// `from` on the default output device. Kill the child to stop. `None` when there is no audio
+/// or ffmpeg is unavailable; playback then stays silent and nothing else is affected.
+pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::process::Child> {
+    let graph = audio_graph_from(p, 0, false, from)?;
+    let ff = media::ffmpeg_path()?;
+    let spawned = Command::new(ff)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(store::screen_video(dir))
+        .args([
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[aout]",
+            "-f",
+            "audiotoolbox",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!(
+                "Preview audio could not start (ffmpeg {e}); playback continues without sound."
+            );
+            None
+        }
+    }
 }
 
 // ------------------------------------------------------------------ video
@@ -767,6 +814,32 @@ mod tests {
         let g = audio_graph(&p, true).unwrap();
         assert!(g.contains("[2:a]") && g.contains("amix=inputs=1"));
     }
+
+    #[test]
+    fn audio_graph_pads_late_tracks_and_starts_at_offset() {
+        let mut p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 10,
+                height: 10,
+                fps: 30.0,
+                duration: 5.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: true,
+                has_mic: true,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        );
+        assert!(p.split_at(2.0));
+        let g = audio_graph_from(&p, 0, false, 1.5).unwrap();
+        // Both tracks, both segments, each padded from t=0 before trimming.
+        assert_eq!(g.matches("aresample=async=1:first_pts=0,atrim").count(), 4);
+        assert!(g.contains("[0:a:0]") && g.contains("[0:a:1]") && !g.contains("[1:a"));
+        assert!(g.ends_with("atrim=start=1.5000,asetpts=PTS-STARTPTS[aout]"));
+    }
 }
 
 #[cfg(test)]
@@ -913,6 +986,8 @@ mod samples {
                 size: 54.0,
                 color: Rgb::WHITE,
                 style: TextFace::Bold,
+                backdrop: TextBackdrop::Pill,
+                align: TextAlignment::Left,
             },
             time: None,
         });

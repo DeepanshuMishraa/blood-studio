@@ -1,10 +1,10 @@
 //! Light / dark / system appearance.
 //!
-//! The UI is authored in one dark zinc palette, and every UI colour goes through `c()` / `ca()`.
-//! In light mode those map neutral greys: dark surfaces become light surfaces with their layer
-//! order kept (raised stays lighter than the base), and light text becomes dark text. Accents,
-//! reds and other chromatic colours pass through unchanged, as do pure white and black (icons on
-//! accent fills, scrims). User content colours (swatches, picked colours) use `raw()` instead.
+//! The UI is authored in one dark palette, and every UI colour goes through `c()` / `ca()`.
+//! Neutral greys are de-tinted in both modes (older zinc literals carry a blue cast). In light
+//! mode they are remapped: dark surfaces become a paper-white stack (window, white cards, grey
+//! wells) and light text becomes ink. Chromatic colours pass through unchanged, as do pure white
+//! and black (icons on coloured fills, scrims). User content colours use `raw()` instead.
 
 use crate::settings::{AppSettings, ThemePref};
 use gpui_kit::*;
@@ -25,37 +25,57 @@ fn channels(hex: u32) -> (u32, u32, u32) {
 }
 
 /// Below this a neutral is a surface; at or above it, text or an icon.
-const SURFACE_MAX: u32 = 0x60;
+const SURFACE_MAX: u32 = 0x50;
+
+/// Light-mode value for a dark-mode surface grey `v` (< SURFACE_MAX). Piecewise linear through
+/// wells (darkest) -> window -> cards (white) -> raised controls (white, then greying on hover).
+fn light_surface(v: u32) -> u32 {
+    const STOPS: [(u32, u32); 6] = [
+        (0x00, 0xe4),
+        (0x10, 0xe9),
+        (0x14, 0xf2),
+        (0x1c, 0xff),
+        (0x2a, 0xfb),
+        (0x50, 0xe8),
+    ];
+    for w in STOPS.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        if v <= x1 {
+            let t = (v.saturating_sub(x0)) as f32 / (x1 - x0) as f32;
+            return (y0 as f32 + (y1 as f32 - y0 as f32) * t).round() as u32;
+        }
+    }
+    0xf0
+}
 
 /// Map an opaque 0xRRGGBB for the current mode.
 pub fn map(hex: u32) -> u32 {
-    if !is_light() || hex == 0xffffff || hex == 0x000000 {
+    if hex == 0xffffff || hex == 0x000000 {
         return hex;
     }
     let (r, g, b) = channels(hex);
     let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
     if hi - lo > 24 {
-        return hex; // chromatic: accents, reds, greens
+        return hex; // chromatic: reds, greens, clip colours
     }
-    let shift = |v: u32| -> u32 {
-        if hi < SURFACE_MAX {
-            // Surfaces: darker-in-dark stays darker-in-light, all in a soft light band.
-            0xe4 + v * (0xff - 0xe4) / SURFACE_MAX
-        } else {
-            255 - v
-        }
+    // Pure grey with the same lightness: no blue cast.
+    let v = (r + g + b) / 3;
+    let out = if !is_light() {
+        v
+    } else if v < SURFACE_MAX {
+        light_surface(v)
+    } else {
+        // Text and icons: ink, keeping the dark-mode contrast order.
+        (255 - v + 0x14).min(0xff)
     };
-    (shift(r) << 16) | (shift(g) << 8) | shift(b)
+    (out << 16) | (out << 8) | out
 }
 
 /// Map a 0xRRGGBBAA for the current mode. Translucent white (hairlines, hovers) becomes
 /// translucent black; black scrims and shadows stay black.
 pub fn map_rgba(hex: u32) -> u32 {
-    if !is_light() {
-        return hex;
-    }
     let (rgb, a) = (hex >> 8, hex & 0xff);
-    if rgb == 0xffffff && a < 0xc0 {
+    if is_light() && rgb == 0xffffff && a < 0xc0 {
         return a; // 0x000000AA
     }
     (map(rgb) << 8) | a
@@ -111,10 +131,17 @@ mod tests {
     #[test]
     fn light_mode_maps_neutrals_and_keeps_colour() {
         MODE.store(LIGHT, Ordering::Relaxed);
-        let (base, panel, stack) = (map(0x18181b), map(0x27272a), map(0x3f3f46));
-        // Surfaces turn light and keep their layer order (raised stays lighter).
+        let (base, panel, stack) = (
+            map(super::super::BASE),
+            map(super::super::PANEL),
+            map(super::super::STACK),
+        );
+        // Surfaces turn light: cards are whiter than the window; everything stays neutral.
         assert!(lum(base) > 3 * 0xd0, "{base:06x}");
-        assert!(lum(base) < lum(panel) && lum(panel) < lum(stack));
+        assert!(lum(base) < lum(panel) && lum(stack) > lum(base));
+        for s in [base, panel, stack] {
+            assert!(s >> 16 == s & 0xff, "{s:06x} is tinted");
+        }
         // Light text turns dark.
         assert!(lum(map(0xfafafa)) < 3 * 0x20);
         // Accents, reds, pure white and black pass through.
@@ -125,7 +152,8 @@ mod tests {
         assert_eq!(map_rgba(0xffffff14), 0x00000014);
         assert_eq!(map_rgba(0x000000a0), 0x000000a0);
         MODE.store(DARK, Ordering::Relaxed);
-        assert_eq!(map(0x18181b), 0x18181b);
+        // Dark mode de-tints zinc to pure grey.
+        assert_eq!(map(0x18181b), 0x191919); // mean of 0x18, 0x18, 0x1b
         assert_eq!(map_rgba(0xffffff14), 0xffffff14);
     }
 }

@@ -210,6 +210,7 @@ impl CursorTrack {
                     end: e,
                     scale,
                     focus: None,
+                    disabled: false,
                 }),
             }
         }

@@ -34,9 +34,8 @@ impl Editor {
             Panel::Cursor => self.cursor_panel(cx).into_any_element(),
             Panel::Camera => self.camera_panel(cx).into_any_element(),
             Panel::Layout => self.layout_panel(cx).into_any_element(),
-            Panel::Audio => div().into_any_element(),
         };
-        v_flex().gap_4().child(body).into_any_element()
+        v_flex().gap(px(18.)).child(body).into_any_element()
     }
 
     // ------------------------------------------------------------ zoom
@@ -229,7 +228,7 @@ impl Editor {
                                 .py_1()
                                 .rounded(px(6.))
                                 .bg(ca(0x000000a0))
-                                .text_size(px(10.))
+                                .text_size(px(T_MICRO))
                                 .text_color(c(TEXT))
                                 .child("Following cursor · click to pin"),
                         ),
@@ -301,7 +300,7 @@ impl Editor {
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child(color.hex()),
             )
@@ -345,7 +344,7 @@ impl Editor {
                             .px_3()
                             .flex()
                             .items_center()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .cursor_pointer()
                             .rounded(px(6.))
                             .when(on, |d| d.raised())
@@ -455,28 +454,79 @@ impl Editor {
                     }
                     v
                 };
+                // Collapsed, the expand tile is a little deck of the hidden wallpapers: the
+                // next one in front with a chevron, two more peeking out behind it.
+                let hidden: Vec<usize> = (3..WALLPAPER_COUNT)
+                    .filter(|i| Some(*i) != cur)
+                    .take(3)
+                    .collect();
+                let card = |i: usize, dx: f32, dy: f32, inset: f32| {
+                    div()
+                        .absolute()
+                        .top(px(dy))
+                        .left(px(dx + inset))
+                        .w(px(50. - inset * 2.0))
+                        .h(px(34.))
+                        .rounded(px(7.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(ca(0xffffff1f))
+                        .shadow(style::lift())
+                        .child(
+                            img(app::wallpaper_thumb_path(i))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                };
+                let deck = div()
+                    .relative()
+                    .size_full()
+                    .children(
+                        hidden
+                            .get(2)
+                            .map(|&i| card(i, 5.0, -5.0, 4.0).opacity(0.55)),
+                    )
+                    .children(hidden.get(1).map(|&i| card(i, 2.5, -2.5, 2.0).opacity(0.8)))
+                    .children(hidden.first().map(|&i| {
+                        card(i, 0.0, 0.0, 0.0).child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(ca(0x00000059))
+                                .child(icon("chevron-down", 14.0, 0xffffff)),
+                        )
+                    }));
                 let toggle = div()
                     .id(SharedString::from(key))
                     .w(px(50.))
                     .h(px(34.))
                     .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .cursor_pointer()
-                    .raised_on(0x52525b)
-                    .hover(|s| s.bg(style::hover_bg(0x52525b)))
                     .active(|s| s.opacity(0.8))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(icon(
-                        if expanded {
-                            "chevron-up"
+                    .map(|d| {
+                        if expanded || hidden.is_empty() {
+                            d.flex()
+                                .items_center()
+                                .justify_center()
+                                .raised()
+                                .hover(|s| s.bg(style::hover_bg(STACK)))
+                                .child(icon(
+                                    if expanded {
+                                        "chevron-up"
+                                    } else {
+                                        "chevron-down"
+                                    },
+                                    14.0,
+                                    TEXT,
+                                ))
                         } else {
-                            "chevron-down"
-                        },
-                        14.0,
-                        TEXT,
-                    ))
+                            d.child(deck)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed.remove(key) {
                             this.collapsed.insert(key);
@@ -525,7 +575,12 @@ impl Editor {
                 };
                 v_flex()
                     .gap_2()
-                    .child(div().text_size(px(11.)).text_color(c(MUTED)).child(name))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .text_color(c(MUTED))
+                            .child(name),
+                    )
                     .child(
                         div()
                             .id(if is_cam {
@@ -542,7 +597,7 @@ impl Editor {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .hover(|s| s.bg(style::hover_bg(STACK)))
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .child("Choose image…")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_fill_image(is_cam, cx)
@@ -647,7 +702,7 @@ impl Editor {
             .child(self.slider(Param::ShadowBlur, cx))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child("Position"),
             )
@@ -657,7 +712,7 @@ impl Editor {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(T_MICRO))
                     .text_color(c(FAINT))
                     .child("Border radius settings will be disabled if a browser effect is used."),
             )
@@ -697,7 +752,7 @@ impl Editor {
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover_bg(STACK)))
                     .child(icon("image-plus", 14.0, MUTED))
-                    .child(div().text_size(px(11.)).child(if wm.is_some() {
+                    .child(div().text_size(px(T_SMALL)).child(if wm.is_some() {
                         "Replace watermark…"
                     } else {
                         "Upload a watermark"
@@ -728,7 +783,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .text_color(c(DANGER))
                             .hover(|s| s.raised())
                             .child("Remove watermark")
@@ -751,7 +806,7 @@ impl Editor {
                             ss.is_none(),
                             54.,
                             40.,
-                            icon("eye", 16.0, if ss.is_none() { ACCENT } else { MUTED }),
+                            icon("ban", 16.0, if ss.is_none() { ACCENT } else { MUTED }),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.edit(cx, |p| p.appearance.scene_shadow = None)
@@ -802,7 +857,7 @@ impl Editor {
                                     .border_color(c(if on { ACCENT } else { 0x1f1f23 }))
                                     .shadow(style::lift())
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .text_size(px(10.))
+                                    .text_size(px(T_MICRO))
                                     .text_color(c(MUTED))
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -821,7 +876,7 @@ impl Editor {
             .child(self.section("shadow", "Shadow", shadow, cx))
             .child(self.section("browser", "Browser", browser, cx))
             .child(self.section("watermark", "Watermark", watermark, cx))
-            .child(self.section("scene-shadows", "Scene Shadows", scene, cx))
+            .child(self.section("scene-shadows", "Scene shadows", scene, cx))
     }
 
     pub fn choose_watermark(&mut self, cx: &mut Context<Self>) {
@@ -863,7 +918,12 @@ impl Editor {
                     p.cursor.visible = v
                 }),
             )
-            .child(div().text_size(px(11.)).text_color(c(MUTED)).child("Style"))
+            .child(
+                div()
+                    .text_size(px(T_SMALL))
+                    .text_color(c(MUTED))
+                    .child("Style"),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -897,7 +957,7 @@ impl Editor {
             ))
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(T_MICRO))
                     .text_color(c(FAINT))
                     .child("Don't change cursor, even if selecting text, etc."),
             )
@@ -991,7 +1051,7 @@ impl Editor {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(11.)).child("Movement"))
+                    .child(div().text_size(px(T_SMALL)).child("Movement"))
                     .child(
                         div()
                             .id("movement-reset")
@@ -1004,7 +1064,7 @@ impl Editor {
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover_bg(STACK)))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .text_size(px(10.))
+                            .text_size(px(T_MICRO))
                             .child("Reset")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.edit(cx, |p| p.cursor.motion = CursorMotion::DEFAULT)
@@ -1097,7 +1157,7 @@ impl Editor {
         let layout_settings = v_flex().gap_2().when(!variants.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child("Layout settings"),
             )
@@ -1169,7 +1229,7 @@ impl Editor {
             .child(self.slider(Param::CamPadding, cx))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child("Position"),
             )
@@ -1216,7 +1276,7 @@ impl Editor {
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(T_SMALL))
                     .text_color(c(MUTED))
                     .child("Style settings"),
             )
@@ -1225,7 +1285,7 @@ impl Editor {
                     d.child(self.slider(Param::PopOut, cx))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(T_SMALL))
                                 .text_color(c(MUTED))
                                 .child("Background"),
                         )
@@ -1364,10 +1424,15 @@ impl Editor {
                                                 )),
                                         ),
                                 )
-                                .child(div().text_size(px(10.)).text_color(c(TEXT)).child(p.label))
                                 .child(
                                     div()
-                                        .text_size(px(9.))
+                                        .text_size(px(T_MICRO))
+                                        .text_color(c(TEXT))
+                                        .child(p.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(T_MICRO))
                                         .text_color(c(FAINT))
                                         .child(format!("{} x {}", r.w, r.h)),
                                 )

@@ -5,8 +5,8 @@ use super::*;
 use crate::app::AppState;
 use crate::export::{self, ExportError, ImageFormat, Resolution, VideoFormat, VideoSettings};
 use crate::preview::{Previewer, Request};
+use crate::project::Mode;
 use crate::project::*;
-use crate::project::{Fill, Mode};
 use crate::store;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 /// Where a video export goes.
@@ -38,7 +38,6 @@ pub enum Panel {
     Window,
     Cursor,
     Camera,
-    Audio,
     Layout,
 }
 
@@ -86,6 +85,8 @@ pub enum TlDrag {
 #[derive(Clone, Debug)]
 pub enum Drag {
     Slider(Param),
+    /// The timeline zoom slider in the timeline toolbar.
+    TlZoom,
     Pos(PosTarget),
     Timeline(TlDrag),
     AnnotMove {
@@ -130,10 +131,24 @@ pub enum TlTool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popup {
     Export,
-    Preview,
     Shapes,
     Segment(usize),
     Speed(usize),
+    /// Right-click menu of a zoom block.
+    Zoom(usize),
+}
+
+/// An ffmpeg process playing the preview's audio; stopped when dropped.
+struct PreviewAudio {
+    started: Instant,
+    child: std::process::Child,
+}
+
+impl Drop for PreviewAudio {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 pub struct Editor {
@@ -153,6 +168,8 @@ pub struct Editor {
     pub mask_busy: bool,
     pub playhead: f64,
     pub playing: Option<(Instant, f64)>,
+    /// Audio for the current `playing` run, tagged with that run's start instant.
+    preview_audio: Option<PreviewAudio>,
     /// Click times (source seconds) from cursor.json, loaded on first playback.
     pub click_times: Option<Vec<f64>>,
     pub panel: Panel,
@@ -187,8 +204,8 @@ pub struct Editor {
     pub export_result: Arc<std::sync::Mutex<Option<Result<PathBuf, ExportError>>>>,
     pub menu: Option<Popup>,
     pub menu_pos: Point<Pixels>,
-    pub preview_quality: f32,
-    pub low_power: bool,
+    /// Zoom settings copied with ⌘C / "Copy effects", pasted onto another block.
+    pub zoom_clipboard: Option<ZoomBlock>,
     pub focus: FocusHandle,
     pub fill_tab: Option<&'static str>,
     pub toast: Option<(ToastTone, String, Instant)>,
@@ -218,7 +235,7 @@ pub struct Editor {
 }
 
 /// Detents every 1/20 of a slider's range, and a firmer bump at either end.
-fn slider_haptic(old: f32, new: f32, lo: f32, hi: f32) {
+pub(super) fn slider_haptic(old: f32, new: f32, lo: f32, hi: f32) {
     use super::haptic::{Haptic, play};
     if (new - old).abs() < f32::EPSILON || hi <= lo {
         return;
@@ -244,11 +261,12 @@ pub fn bkey(tag: &str, n: u32) -> u64 {
 impl Editor {
     pub fn new(
         dir: PathBuf,
-        project: Project,
+        mut project: Project,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Editor {
         use gpui_kit::component::input::{InputEvent, InputState};
+        project.fit_clips_to_duration();
         let app = cx.global::<AppState>().clone();
         let previewer = Previewer::spawn(app.renderer.clone());
         let mut subs = vec![];
@@ -328,6 +346,7 @@ impl Editor {
             mask_busy: false,
             playhead: 0.0,
             playing: None,
+            preview_audio: None,
             click_times: None,
             panel,
             collapsed: HashSet::new(),
@@ -359,8 +378,7 @@ impl Editor {
             export_result: Arc::new(std::sync::Mutex::new(None)),
             menu: None,
             menu_pos: point(px(0.), px(0.)),
-            preview_quality: 1.0,
-            low_power: false,
+            zoom_clipboard: None,
             focus: cx.focus_handle(),
             fill_tab: None,
             toast: None,
@@ -421,6 +439,7 @@ impl Editor {
     }
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
+        self.project.fit_clips_to_duration();
         if let Err(e) = store::save(&self.dir, &self.project) {
             self.toast(
                 format!("Could not save the project: {e}. Your edits are still on screen."),
@@ -481,6 +500,21 @@ impl Editor {
         if hit {
             let (press, _) = export::click_sound_files(kind);
             crate::sound::play_file(press, (vol / 100.0).clamp(0.05, 1.0));
+        }
+    }
+
+    /// Keep the audio player in step with `playing`: (re)start it when a play run starts or
+    /// the playhead jumps, stop it when playback stops.
+    fn sync_preview_audio(&mut self) {
+        let want = self.playing.filter(|_| self.is_video());
+        match (want, &self.preview_audio) {
+            (Some((started, _)), Some(a)) if a.started == started => {}
+            (Some((started, from)), _) => {
+                self.preview_audio = export::spawn_preview_audio(&self.dir, &self.project, from)
+                    .map(|child| PreviewAudio { started, child });
+            }
+            (None, Some(_)) => self.preview_audio = None,
+            (None, None) => {}
         }
     }
 
@@ -566,9 +600,11 @@ impl Editor {
                 self.playhead = t;
             }
             self.play_clicks(prev, self.playhead);
+            self.follow_playhead();
             self.dirty = true;
             cx.notify();
         }
+        self.sync_preview_audio();
         if let Some((tone, _, at)) = &self.toast {
             let linger = match tone {
                 ToastTone::Success => Duration::from_millis(2200),
@@ -596,6 +632,20 @@ impl Editor {
             self.tl_fit_pending = false;
             cx.notify();
         }
+        // Edits and window resizes change what "fits"; never show space past the clip end.
+        if self.has_timeline() {
+            if let Some(min) = self.fit_pps() {
+                if self.tl_px_per_sec < min - 0.01 {
+                    self.tl_px_per_sec = min;
+                    cx.notify();
+                }
+            }
+            let max = self.max_scroll();
+            if self.tl_scroll > max {
+                self.tl_scroll = max;
+                cx.notify();
+            }
+        }
         if self.dirty && !self.in_flight {
             self.send_request(window);
         }
@@ -603,7 +653,7 @@ impl Editor {
 
     fn preview_size(&self, window: &Window) -> (u32, u32) {
         let area = self.bounds.borrow().get(&bkey("preview", 0)).copied();
-        let a = self.project.appearance.aspect;
+        let a = self.project.canvas_aspect();
         let aspect = a.w as f32 / a.h as f32;
         let (aw, ah) = area
             .map(|b| (f32::from(b.size.width), f32::from(b.size.height)))
@@ -613,15 +663,16 @@ impl Editor {
             h = ah;
             w = h * aspect;
         }
-        // While playing, render at 1x so frames keep up; paused frames go back to Retina.
-        let density = if self.playing.is_some() {
-            1.0
+        // Paused frames render at full Retina density. Playback trades a little density for
+        // frame rate, but never drops to 1x, which reads as blurry on a Retina display.
+        let full = window.scale_factor().min(2.0);
+        let q = if self.playing.is_some() {
+            full.min(1.5)
         } else {
-            window.scale_factor().min(2.0)
+            full
         };
-        let q = self.preview_quality * if self.low_power { 0.6 } else { 1.0 } * density;
-        let w = ((w * q).round() as u32).clamp(160, 2400) & !1;
-        let h = ((h * q).round() as u32).clamp(90, 2400) & !1;
+        let w = ((w * q).round() as u32).clamp(160, 4096) & !1;
+        let h = ((h * q).round() as u32).clamp(90, 4096) & !1;
         (w, h)
     }
 
@@ -736,7 +787,7 @@ impl Editor {
     /// Where the rendered canvas sits inside the preview area, in window coordinates.
     pub fn canvas_rect(&self) -> Option<Bounds<Pixels>> {
         let b = self.bounds_of(bkey("preview", 0))?;
-        let a = self.project.appearance.aspect;
+        let a = self.project.canvas_aspect();
         let aspect = a.w as f32 / a.h as f32;
         let (aw, ah) = (f32::from(b.size.width), f32::from(b.size.height));
         let (mut w, mut h) = (aw, aw / aspect);
@@ -781,6 +832,7 @@ impl Editor {
                 }
             }
             Some(Drag::Pos(target)) => self.drag_position(target, pos, cx),
+            Some(Drag::TlZoom) => self.drag_tl_zoom(pos, cx),
             Some(Drag::Timeline(d)) => self.timeline_drag(d, pos, cx),
             Some(
                 d @ (Drag::AnnotMove { .. } | Drag::AnnotCreate { .. } | Drag::AnnotPen { .. }),

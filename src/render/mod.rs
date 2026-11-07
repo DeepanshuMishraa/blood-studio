@@ -333,7 +333,7 @@ impl Renderer {
         layer: &mut Pixmap,
         p: &Project,
         scene: &Scene,
-        inp: &Inputs,
+        _inp: &Inputs,
         screen: &Pixmap,
         area: R,
         (w, h): (u32, u32),
@@ -361,7 +361,8 @@ impl Renderer {
 
         let chrome_frac = chrome_height_frac(app.browser.chrome) * app.browser.size;
         let aspect = cw / (ch + chrome_frac * cw);
-        let dev0 = if app.background.padding <= 0.0 && chrome_frac <= 0.0 {
+        let edge_to_edge = app.background.padding <= 0.0 && chrome_frac <= 0.0;
+        let dev0 = if edge_to_edge {
             // No padding means edge to edge: cover the frame (centre-cropping the overflow)
             // instead of letterboxing, so no background shows when the aspects differ.
             let (mut dw, mut dh) = (content.w, content.w / aspect);
@@ -413,6 +414,25 @@ impl Renderer {
                     z,
                 )
             }
+        };
+        // Edge to edge, a pan must never slide the screen off a canvas edge and reveal the
+        // background behind it.
+        let dev = if edge_to_edge {
+            let cover = |pos: f32, len: f32, lo: f32, span: f32| {
+                if len >= span {
+                    pos.clamp(lo + span - len, lo)
+                } else {
+                    pos
+                }
+            };
+            R::new(
+                cover(dev.x, dev.w, area.x, area.w),
+                cover(dev.y, dev.h, area.y, area.h),
+                dev.w,
+                dev.h,
+            )
+        } else {
+            dev
         };
         let chrome_h = chrome_h0 * k;
         let screen_rect = R::new(dev.x, dev.y + chrome_h, dev.w, dev.h - chrome_h);
@@ -1019,12 +1039,13 @@ impl Renderer {
     pub fn text_box_norm(
         &self,
         face: TextFace,
+        backdrop: TextBackdrop,
         text: &str,
         size: f32,
         aspect: f32,
     ) -> Option<(f32, f32)> {
         let f = self.text_font(face)?;
-        let b = gfx::TextBox::measure(f, text, size);
+        let b = gfx::TextBox::measure(f, text, size, backdrop);
         // Text is sized against min(w, h) / 1080 of the canvas.
         let (nw, nh) = if aspect >= 1.0 {
             (1.0 / aspect, 1.0)
@@ -1134,19 +1155,32 @@ impl Renderer {
                     size,
                     color: c,
                     style,
+                    backdrop,
+                    ..
                 } => {
                     if let Some(f) = self.text_font(*style) {
                         let px = size * s;
-                        let b = gfx::TextBox::measure(f, text, px);
-                        gfx::draw_text_shadowed(
-                            canvas,
-                            f,
-                            text,
-                            r.x + b.pad,
-                            r.y + b.pad + b.ascent,
-                            px,
-                            *c,
-                        );
+                        let b = gfx::TextBox::measure(f, text, px, *backdrop);
+                        let (x, y) = (r.x + b.pad_x, r.y + b.pad + b.ascent);
+                        if *backdrop == TextBackdrop::Standard {
+                            gfx::draw_text_shadowed(canvas, f, text, x, y, px, *c);
+                        } else {
+                            // Contrasting plate: dark behind light text, light behind dark.
+                            let light = (c.0 as u32 + c.1 as u32 + c.2 as u32) > 3 * 110;
+                            let plate = if light {
+                                gfx::color(Rgb::BLACK, 0.86)
+                            } else {
+                                gfx::color(Rgb::WHITE, 0.94)
+                            };
+                            fill_rounded(
+                                canvas,
+                                R::new(r.x, r.y, b.w, b.h),
+                                b.radius(*backdrop),
+                                &paint_color(plate),
+                                None,
+                            );
+                            gfx::draw_text(canvas, f, text, x, y, px, *c, 1.0);
+                        }
                     }
                 }
                 AnnotationKind::Pixelate { amount } => {
@@ -1390,7 +1424,13 @@ mod tests {
             .into_iter()
             .flat_map(|f| [(1600u32, 900u32), (900, 1600), (1000, 1000)].map(|d| (f, d)))
         {
-            let Some((nw, nh)) = r.text_box_norm(face, "Hello", 40.0, w as f32 / h as f32) else {
+            let Some((nw, nh)) = r.text_box_norm(
+                face,
+                TextBackdrop::Standard,
+                "Hello",
+                40.0,
+                w as f32 / h as f32,
+            ) else {
                 return; // No system font in this environment.
             };
             let (bw, bh) = (nw * w as f32, nh * h as f32);
@@ -1409,6 +1449,8 @@ mod tests {
                     size: 40.0,
                     color: Rgb::BLACK,
                     style: face,
+                    backdrop: TextBackdrop::Standard,
+                    align: TextAlignment::Left,
                 },
                 time: None,
             });
@@ -1479,6 +1521,32 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.pixel(1, 1).unwrap().green(), 200);
+    }
+
+    #[test]
+    fn zero_padding_pan_never_reveals_background() {
+        let mut p = demo_project();
+        p.appearance.background.padding = 0.0;
+        p.appearance.border.radius = 0.0;
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(480, 270, [0, 200, 0, 255]);
+        let mut scene = Scene::still();
+        scene.offset = (75.0, -64.0);
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap();
+        for (x, y) in [(1, 1), (478, 1), (1, 268), (478, 268)] {
+            assert_eq!(out.pixel(x, y).unwrap().green(), 200, "at {x},{y}");
+        }
     }
 
     #[test]

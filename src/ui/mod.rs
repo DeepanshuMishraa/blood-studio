@@ -1,28 +1,48 @@
-//! Shared look and small widgets. Colours follow the reference app's dark zinc palette.
+//! Shared look and small widgets. One neutral, monochrome palette: ink on graphite in dark mode,
+//! ink on paper in light mode (see `theme`). Colour is reserved for content and timeline clips.
 
 pub mod params;
 
-pub use style::{Elevation, MONO, SANS};
+pub use style::{Elevation, MONO, SANS, T_BODY, T_HEADING, T_LABEL, T_MICRO, T_SMALL, T_TITLE};
 
 use gpui_kit::*;
 
-pub const BASE: u32 = 0x18181b; // zinc.900, editor base
-pub const PANEL: u32 = 0x27272a; // zinc.800, inspector card
-pub const STACK: u32 = 0x3f3f46; // zinc.700, field fill
-pub const STACK_HOVER: u32 = 0x4a4a52;
-pub const BORDER: u32 = 0x2f2f33;
-pub const TEXT: u32 = 0xfafafa;
-pub const MUTED: u32 = 0xa1a1aa;
-pub const FAINT: u32 = 0x71717a;
-pub const ACCENT: u32 = 0x00a6f4; // sky.500, text & icon/primary
-pub const ACCENT_DIM: u32 = 0x052f4a; // sky.950, active modifier base
+pub const BASE: u32 = 0x141414; // window
+pub const PANEL: u32 = 0x1c1c1c; // inspector, rail, cards
+pub const STACK: u32 = 0x2a2a2a; // raised control fill
+pub const STACK_HOVER: u32 = 0x333333;
+pub const BORDER: u32 = 0x262626;
+/// Dividers and outlines: translucent, so they read on any surface in both modes.
+pub const HAIRLINE: u32 = 0xffffff14;
+pub const TEXT: u32 = 0xededed;
+pub const MUTED: u32 = 0x9b9b9b;
+pub const FAINT: u32 = 0x6b6b6b;
+/// Selection and primary actions: ink (near-white on dark, near-black on light).
+pub const ACCENT: u32 = 0xededed;
+/// Fill behind a selected card or option (ACCENT draws its outline).
+pub const ACCENT_DIM: u32 = 0x262626;
 /// Text/icon on an ACCENT fill.
-pub const ON_ACCENT: u32 = 0xfafafa;
+pub const ON_ACCENT: u32 = 0x141414;
 pub const DANGER: u32 = 0xef4444;
 pub const GREEN: u32 = 0x22c55e;
 pub const ORANGE: u32 = 0xf59e0b;
 pub const PURPLE: u32 = 0xa21caf;
-pub const BLUE_CLIP: u32 = 0x1e7bf0;
+
+/// Timeline clip fills: one calm, flat tone per track (content colours, same in both themes).
+/// The video track stays neutral so the effect tracks above it carry the colour.
+pub const CLIP_VIDEO: u32 = 0x4a4a4f;
+pub const CLIP_ZOOM: u32 = 0xc8892e;
+pub const CLIP_TEXT: u32 = 0x8467e0;
+pub const CLIP_CAMERA: u32 = 0x3a9a6c;
+
+/// Fill for a timeline clip of tone `base`: a whisper of vertical light, no rainbow sweep.
+pub fn clip_fill(base: u32) -> Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(raw(style::mix(base, 0xffffff, 0.08)), 0.),
+        linear_color_stop(raw(base), 1.),
+    )
+}
 
 /// UI colour from 0xRRGGBB, adapted to the current theme.
 pub fn c(hex: u32) -> Hsla {
@@ -44,11 +64,11 @@ pub fn raw(hex: u32) -> Hsla {
 /// Interaction is wired by the caller.
 pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedString) -> Div {
     const H: f32 = 30.0;
-    const R: f32 = 10.0;
+    const R: f32 = 8.0;
     // Wide enough at 0% that the grip still has a pill around it.
     const MIN_FILL: f32 = 20.0;
     let frac = frac.clamp(0.0, 1.0);
-    let fill = if active { 0x5c5c66 } else { 0x4b4b53 };
+    let fill = if active { 0x3a3a3a } else { 0x303030 };
     div()
         .relative()
         .h(px(H))
@@ -74,8 +94,7 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                         .bottom(px(if active { 7. } else { 8.5 }))
                         .w(px(3.))
                         .rounded_full()
-                        .bg(c(if active { 0xffffff } else { 0xd4d4d8 }))
-                        .shadow(style::lift()),
+                        .bg(c(if active { TEXT } else { MUTED })),
                 ),
         )
         .child(
@@ -87,12 +106,12 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(11.))
-                .child(div().text_color(c(0x9a9aa3)).child(label))
+                .text_size(px(T_BODY))
+                .child(div().text_color(c(MUTED)).child(label))
                 .child(
                     div()
                         .font_family(MONO)
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(T_SMALL))
                         .text_color(c(TEXT))
                         .child(value),
                 ),

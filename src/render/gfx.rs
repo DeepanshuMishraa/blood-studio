@@ -1,6 +1,6 @@
 //! Low-level raster helpers on top of tiny-skia: rounded paths, blur, warp, text.
 
-use crate::project::Rgb;
+use crate::project::{Rgb, TextBackdrop};
 use rayon::prelude::*;
 use tiny_skia::*;
 
@@ -408,27 +408,45 @@ pub fn text_width(font: &fontdue::Font, text: &str, px: f32) -> f32 {
 }
 
 /// Layout of a text annotation's box, in pixels at the size it was asked for.
-/// The text's top-left sits `pad` inside the box; its baseline is `pad + ascent` from the top.
+/// The text's left edge sits `pad_x` inside the box; its baseline is `pad + ascent` from the top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextBox {
     pub w: f32,
     pub h: f32,
     pub pad: f32,
+    pub pad_x: f32,
     pub ascent: f32,
 }
 
 impl TextBox {
-    pub fn measure(font: &fontdue::Font, text: &str, px: f32) -> TextBox {
+    /// Box for text drawn with `backdrop`. A box or pill gets more breathing room, and a pill
+    /// enough side padding that its round ends never cut into the first or last letter.
+    pub fn measure(font: &fontdue::Font, text: &str, px: f32, backdrop: TextBackdrop) -> TextBox {
         let (ascent, descent) = font
             .horizontal_line_metrics(px)
             .map(|m| (m.ascent, m.descent))
             .unwrap_or((px * 0.8, -px * 0.2));
-        let pad = (px * 0.16).max(2.0);
+        let (pad, pad_x) = match backdrop {
+            TextBackdrop::Standard => (px * 0.16, px * 0.16),
+            TextBackdrop::Box => (px * 0.22, px * 0.32),
+            TextBackdrop::Pill => (px * 0.22, px * 0.5),
+        };
+        let (pad, pad_x) = (pad.max(2.0), pad_x.max(2.0));
         TextBox {
-            w: text_width(font, text, px) + pad * 2.0,
+            w: text_width(font, text, px) + pad_x * 2.0,
             h: ascent - descent + pad * 2.0,
             pad,
+            pad_x,
             ascent,
+        }
+    }
+
+    /// Corner radius of the backdrop behind this box.
+    pub fn radius(&self, backdrop: TextBackdrop) -> f32 {
+        match backdrop {
+            TextBackdrop::Standard => 0.0,
+            TextBackdrop::Box => self.h * 0.2,
+            TextBackdrop::Pill => self.h / 2.0,
         }
     }
 }

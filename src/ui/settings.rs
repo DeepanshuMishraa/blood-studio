@@ -252,7 +252,7 @@ impl SettingsView {
             .child(icon(ic, 15.0, if on { TEXT } else { MUTED }))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(T_LABEL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .child(label),
@@ -276,7 +276,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.))
+                .text_size(px(T_SMALL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
                 .child(g)
@@ -333,7 +333,7 @@ impl SettingsView {
                     Self::keycaps(glyphs).into_any_element()
                 } else if recording {
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(T_BODY))
                         .text_color(c(ACCENT))
                         .child("Press keys\u{2026}")
                         .with_animation(
@@ -348,7 +348,7 @@ impl SettingsView {
                     Self::keycaps(sc.glyphs()).into_any_element()
                 } else {
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(T_BODY))
                         .text_color(c(FAINT))
                         .child("Record shortcut")
                         .into_any_element()
@@ -397,7 +397,12 @@ impl SettingsView {
                     .min_h(px(34.))
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(13.)).text_color(c(TEXT)).child(label))
+                    .child(
+                        div()
+                            .text_size(px(T_LABEL))
+                            .text_color(c(TEXT))
+                            .child(label),
+                    )
                     .child(h_flex().gap_1().items_center().child(chip).child(clear)),
             )
             .children(notice.map(|m| {
@@ -405,7 +410,12 @@ impl SettingsView {
                     .gap_1()
                     .items_center()
                     .child(icon("circle-alert", 12.0, DANGER))
-                    .child(div().text_size(px(11.)).text_color(c(0xf87171)).child(m))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .text_color(c(0xf87171))
+                            .child(m),
+                    )
                     .with_animation(
                         "notice-in",
                         Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
@@ -420,7 +430,12 @@ impl SettingsView {
                             .gap_1()
                             .items_center()
                             .child(icon("triangle-alert", 12.0, ORANGE))
-                            .child(div().text_size(px(11.)).text_color(c(0xfbbf24)).child(w))
+                            .child(
+                                div()
+                                    .text_size(px(T_SMALL))
+                                    .text_color(c(0xfbbf24))
+                                    .child(w),
+                            )
                     }),
             )
             .into_any_element()
@@ -435,12 +450,12 @@ impl SettingsView {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT))
                             .child(title),
                     )
-                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child(sub)),
+                    .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(sub)),
             )
             .child(
                 v_flex()
@@ -450,7 +465,7 @@ impl SettingsView {
                     .floating(0x1f1f22)
                     .children(rows.into_iter().enumerate().map(move |(i, r)| {
                         div()
-                            .when(i + 1 < n, |d| d.border_b_1().border_color(c(0x27272a)))
+                            .when(i + 1 < n, |d| d.border_b_1().border_color(ca(HAIRLINE)))
                             .child(r)
                     })),
             )
@@ -518,7 +533,7 @@ impl SettingsView {
                         .active(|s| s.opacity(0.8))
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(icon("rotate-ccw", 13.0, MUTED))
-                        .child(div().text_size(px(12.)).child("Restore defaults"))
+                        .child(div().text_size(px(T_BODY)).child("Restore defaults"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.recording = None;
                             update_settings(cx, |st| st.reset_shortcuts());
@@ -581,16 +596,17 @@ impl SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .child(div().text_size(px(13.)).child("Play sounds"))
+                    .child(div().text_size(px(T_LABEL)).child("Play sounds"))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .text_color(c(FAINT))
                             .child("Shutter, countdown, recording and export cues."),
                     ),
             )
             .child(
                 Switch::new("sounds-on")
+                    .color(c(TEXT))
                     .checked(enabled)
                     .on_change(cx.listener(|_, v: &bool, _, cx| {
                         let v = *v;
@@ -621,7 +637,7 @@ impl SettingsView {
                         .min_h(px(34.))
                         .items_center()
                         .justify_between()
-                        .child(div().text_size(px(13.)).child(ev.label()))
+                        .child(div().text_size(px(T_LABEL)).child(ev.label()))
                         .child(
                             h_flex()
                                 .gap_1()
@@ -660,7 +676,7 @@ impl SettingsView {
                                         .cursor_pointer()
                                         .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                        .child(div().text_size(px(12.)).child(label))
+                                        .child(div().text_size(px(T_BODY)).child(label))
                                         .child(icon(
                                             if open { "chevron-up" } else { "chevron-down" },
                                             12.0,
@@ -698,7 +714,7 @@ impl SettingsView {
                                 .when(sel, |d| d.border_color(c(ACCENT)))
                                 .active(|s| s.opacity(0.8))
                                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                .text_size(px(11.))
+                                .text_size(px(T_SMALL))
                                 .text_color(c(if sel { ACCENT } else { TEXT }))
                                 .child(name)
                                 .on_click(cx.listener(move |_, _, _, cx| {
@@ -744,7 +760,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .when(on, |d| d.raised())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
@@ -761,10 +777,14 @@ impl SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .child(div().text_size(px(13.)).child("Countdown before capture"))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(T_LABEL))
+                            .child("Countdown before capture"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
                             .text_color(c(FAINT))
                             .child("Also set from the Timer button in the capture bar."),
                     ),
@@ -783,16 +803,19 @@ impl SettingsView {
                 .justify_between()
                 .child(
                     v_flex()
-                        .child(div().text_size(px(13.)).child(title))
-                        .child(div().text_size(px(11.)).text_color(c(FAINT)).child(sub)),
+                        .child(div().text_size(px(T_LABEL)).child(title))
+                        .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(sub)),
                 )
-                .child(Switch::new(id).checked(on).on_change(cx.listener(
-                    move |_, v: &bool, _, cx| {
-                        let v = *v;
-                        haptic::tap();
-                        update_settings(cx, |s| set(s, v));
-                    },
-                )))
+                .child(
+                    Switch::new(id)
+                        .checked(on)
+                        .color(c(TEXT))
+                        .on_change(cx.listener(move |_, v: &bool, _, cx| {
+                            let v = *v;
+                            haptic::tap();
+                            update_settings(cx, |s| set(s, v));
+                        })),
+                )
                 .into_any_element()
         };
         let auto_copy = toggle_row(
@@ -826,7 +849,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .when(on, |d| d.raised())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
@@ -843,8 +866,8 @@ impl SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .child(div().text_size(px(13.)).child("Recording controls"))
-                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child(
+                    .child(div().text_size(px(T_LABEL)).child("Recording controls"))
+                    .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(
                         "Screen edge for the recording indicator. You can drag it anywhere.",
                     )),
             )
@@ -869,7 +892,7 @@ impl SettingsView {
                     .rounded(px(7.))
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(px(T_BODY))
                     .when(on, |d| d.raised())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
@@ -890,10 +913,10 @@ impl SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .child(div().text_size(px(13.)).child("Theme"))
+                    .child(div().text_size(px(T_LABEL)).child("Theme"))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .text_color(c(FAINT))
                             .child("System follows macOS as it switches between light and dark."),
                     ),
@@ -905,8 +928,13 @@ impl SettingsView {
             .min_h(px(44.))
             .items_center()
             .justify_between()
-            .child(div().text_size(px(13.)).child("Settings file"))
-            .child(div().text_size(px(11.)).text_color(c(FAINT)).child(path))
+            .child(div().text_size(px(T_LABEL)).child("Settings file"))
+            .child(
+                div()
+                    .text_size(px(T_SMALL))
+                    .text_color(c(FAINT))
+                    .child(path),
+            )
             .into_any_element();
         v_flex()
             .gap_6()
@@ -982,7 +1010,7 @@ impl Render for SettingsView {
                     .gap_1()
                     .bg(c(0x111113))
                     .border_r_1()
-                    .border_color(c(0x27272a))
+                    .border_color(ca(HAIRLINE))
                     .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
                     .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
                     .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
@@ -999,7 +1027,7 @@ impl Render for SettingsView {
                     .gap_5()
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(px(T_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -1010,7 +1038,7 @@ impl Render for SettingsView {
                             .bg(c(0x2a1a12))
                             .border_1()
                             .border_color(c(0x7c2d12))
-                            .text_size(px(12.))
+                            .text_size(px(T_BODY))
                             .text_color(c(0xfdba74))
                             .child(p)
                     }))

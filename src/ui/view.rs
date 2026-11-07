@@ -3,8 +3,8 @@
 use super::editor::*;
 use super::params::Param;
 use super::*;
+use crate::project::Mode;
 use crate::project::*;
-use crate::project::{Fill, Mode};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,17 +38,20 @@ impl Editor {
         f: impl Fn(&mut Project, bool) + 'static,
     ) -> AnyElement {
         h_flex()
-            .h(px(28.))
+            .h(px(30.))
             .items_center()
             .justify_between()
-            .child(div().text_size(px(11.)).text_color(c(TEXT)).child(label))
-            .child(Switch::new(id).checked(on).on_change(cx.listener(
-                move |this, v: &bool, _, cx| {
-                    let v = *v;
-                    haptic::tap();
-                    this.edit(cx, |p| f(p, v));
-                },
-            )))
+            .child(div().text_size(px(T_BODY)).text_color(c(TEXT)).child(label))
+            .child(
+                Switch::new(id)
+                    .checked(on)
+                    .color(c(TEXT))
+                    .on_change(cx.listener(move |this, v: &bool, _, cx| {
+                        let v = *v;
+                        haptic::tap();
+                        this.edit(cx, |p| f(p, v));
+                    })),
+            )
             .into_any_element()
     }
 
@@ -61,10 +64,8 @@ impl Editor {
     ) -> AnyElement {
         let open = !self.collapsed.contains(id);
         v_flex()
-            .gap_2()
-            .pb(px(14.))
-            .border_b_1()
-            .border_color(c(0x3a3a40))
+            .gap(px(10.))
+            .pb(px(6.))
             .child(
                 h_flex()
                     .id(SharedString::from(format!("section-{id}")))
@@ -75,8 +76,8 @@ impl Editor {
                     .group("section-head")
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(T_LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT))
                             .child(title),
                     )
@@ -87,11 +88,12 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .group_hover("section-head", |s| s.bg(c(STACK)))
+                            .opacity(if open { 0.0 } else { 1.0 })
+                            .group_hover("section-head", |s| s.opacity(1.0).bg(ca(0xffffff0f)))
                             .child(icon(
                                 if open { "chevron-up" } else { "chevron-down" },
                                 12.0,
-                                MUTED,
+                                FAINT,
                             )),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -133,7 +135,7 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(11.))
+                            .text_size(px(T_SMALL))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_not_allowed()
                             .opacity(0.35)
@@ -148,7 +150,7 @@ impl Editor {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.))
+                        .text_size(px(T_SMALL))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .when(sel, |d| d.raised().text_color(c(TEXT)))
@@ -271,55 +273,66 @@ impl Editor {
         let is_shot = self.project.source.kind == SourceKind::Screenshot;
         let static_sel = self.project.mode == Mode::Static;
         let name = self.project.name.clone();
-        let icon_btn = |id: &'static str, name: &'static str| {
-            div()
+        let ghost_btn = |id: &'static str| {
+            h_flex()
                 .id(id)
-                .size(px(28.))
-                .rounded(px(8.))
-                .flex()
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(6.))
                 .items_center()
-                .justify_center()
+                .rounded(px(7.))
                 .cursor_pointer()
-                .hover(|s| s.raised())
+                .text_size(px(T_LABEL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(TEXT))
+                .hover(|s| s.bg(ca(0xffffff0f)))
                 .active(|s| s.opacity(0.8))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(icon(name, 14.0, MUTED))
         };
         h_flex()
-            .h(px(48.))
+            .h(px(52.))
             .w_full()
-            .pl(px(92.))
-            .pr_3()
+            .pl(px(88.))
+            .pr(px(12.))
             .items_center()
             .justify_between()
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
                     .items_center()
-                    .child(icon("folder", 14.0, MUTED))
-                    .child(div().text_size(px(11.)).text_color(c(MUTED)).child("Base"))
-                    .child(div().text_size(px(11.)).text_color(c(FAINT)).child("/"))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .max_w(px(190.))
+                            .text_size(px(T_LABEL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .max_w(px(280.))
                             .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .text_color(c(TEXT))
                             .child(name),
                     )
                     .child(
                         div()
                             .id("delete")
-                            .size(px(24.))
-                            .rounded(px(6.))
+                            .size(px(26.))
+                            .rounded(px(7.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.raised())
+                            .group("del")
+                            .hover(|s| s.bg(ca(0xffffff0f)))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(icon("trash", 13.0, DANGER))
+                            .child(
+                                icon("trash", 14.0, FAINT)
+                                    .group_hover("del", |s| s.text_color(c(DANGER))),
+                            )
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Delete capture")
+                                    .build(window, cx)
+                            })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_capture(window, cx)),
                             ),
@@ -330,7 +343,7 @@ impl Editor {
                     h_flex()
                         .p(px(2.))
                         .gap(px(2.))
-                        .rounded(px(10.))
+                        .rounded(px(9.))
                         .sunken()
                         .child(self.mode_pill("static", "Static", static_sel, Mode::Static, cx))
                         .child(self.mode_pill("motion", "Motion", !static_sel, Mode::Motion, cx)),
@@ -338,61 +351,34 @@ impl Editor {
             }))
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_1()
+                    .justify_end()
+                    .gap(px(6.))
                     .items_center()
-                    .child(icon_btn("bookmark", "bookmark").tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Save as preset")
-                            .build(window, cx)
-                    }))
                     .child(
-                        icon_btn("preview-mode", "gauge")
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Preview quality")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                                this.menu = if this.menu == Some(Popup::Preview) {
-                                    None
-                                } else {
-                                    Some(Popup::Preview)
-                                };
-                                this.menu_pos = e.position();
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().w(px(1.)).h(px(18.)).bg(c(BORDER)))
-                    .child(
-                        h_flex()
-                            .id("crop")
-                            .gap_1()
-                            .h(px(28.))
-                            .px_2()
-                            .items_center()
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .when(self.crop_mode, |d| d.raised())
-                            .hover(|s| s.raised())
-                            .active(|s| s.opacity(0.8))
-                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        ghost_btn("crop")
+                            .when(self.crop_mode, |d| d.bg(ca(0xffffff14)))
                             .child(icon("crop", 14.0, MUTED))
-                            .child(div().text_size(px(11.)).text_color(c(TEXT)).child("Crop"))
+                            .child("Crop")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
                     )
-                    .child(div().w(px(1.)).h(px(18.)).bg(c(BORDER)))
                     .child(
                         h_flex()
-                            .rounded(px(8.))
+                            .h(px(28.))
+                            .rounded(px(7.))
                             .raised()
                             .child(
                                 div()
                                     .id("export")
-                                    .h(px(28.))
-                                    .px_3()
+                                    .h_full()
+                                    .pl(px(12.))
+                                    .pr(px(10.))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(11.))
+                                    .text_size(px(T_LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(TEXT))
-                                    .rounded_l(px(8.))
+                                    .rounded_l(px(7.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(style::hover_bg(STACK)))
                                     .active(|s| s.opacity(0.8))
@@ -400,22 +386,21 @@ impl Editor {
                                     .child("Export")
                                     .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
                             )
+                            .child(div().w(px(1.)).h(px(14.)).bg(ca(HAIRLINE)))
                             .child(
                                 div()
                                     .id("export-menu")
-                                    .h(px(28.))
-                                    .w(px(26.))
+                                    .h_full()
+                                    .w(px(24.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_r(px(8.))
-                                    .border_l_1()
-                                    .border_color(ca(0x00000059))
+                                    .rounded_r(px(7.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(style::hover_bg(STACK)))
                                     .active(|s| s.opacity(0.8))
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .child(icon("chevron-down", 12.0, MUTED))
+                                    .child(icon("chevron-down", 13.0, MUTED))
                                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                                         this.menu = if this.menu == Some(Popup::Export) {
                                             None
@@ -431,17 +416,17 @@ impl Editor {
                         div()
                             .id("done")
                             .h(px(28.))
-                            .px_4()
+                            .px(px(14.))
                             .flex()
                             .items_center()
-                            .rounded(px(8.))
-                            .raised_on(ACCENT)
-                            .text_size(px(11.))
+                            .rounded(px(7.))
+                            .bg(c(ACCENT))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ON_ACCENT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(style::hover_bg(ACCENT)))
-                            .active(|s| s.opacity(0.85))
+                            .hover(|s| s.opacity(0.88))
+                            .active(|s| s.opacity(0.75))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child("Done")
                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
@@ -464,7 +449,7 @@ impl Editor {
             .rounded(px(8.))
             .flex()
             .items_center()
-            .text_size(px(11.))
+            .text_size(px(T_SMALL))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .when(sel, |d| d.raised())
@@ -504,7 +489,7 @@ impl Editor {
 
     fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let canvas_rect = self.canvas_rect();
-        let a = self.project.appearance.aspect;
+        let a = self.project.canvas_aspect();
         let img_el = match &self.frame {
             Some(f) => img(f.clone())
                 .w_full()
@@ -549,7 +534,7 @@ impl Editor {
                                         .p_4()
                                         .rounded(px(10.))
                                         .bg(c(PANEL))
-                                        .text_size(px(12.))
+                                        .text_size(px(T_BODY))
                                         .text_color(c(TEXT))
                                         .child(e),
                                 ),
@@ -575,16 +560,17 @@ impl Editor {
         let mut items: Vec<(Panel, &'static str, bool)> = if is_video {
             vec![]
         } else {
-            vec![(Panel::Zoom, "axis-3d", true)]
+            vec![(Panel::Zoom, "zoom-in", true)]
         };
-        items.push((Panel::Background, "image", true));
-        items.push((Panel::Window, "cog", true));
+        items.push((Panel::Background, "wallpaper", true));
+        items.push((Panel::Window, "app-window-mac", true));
         let motion_items: Vec<(Panel, &'static str, bool)> = if is_video {
-            vec![
-                (Panel::Cursor, "mouse-pointer-2", true),
-                (Panel::Camera, "webcam", self.project.source.has_camera),
-                (Panel::Audio, "volume-2", false),
-            ]
+            let mut v = vec![(Panel::Cursor, "mouse-pointer-2", true)];
+            // No camera track, no camera panel: a greyed-out button would just be dead weight.
+            if self.project.source.has_camera {
+                v.push((Panel::Camera, "webcam", true));
+            }
+            v
         } else if motion {
             vec![(Panel::Cursor, "mouse-pointer-2", true)]
         } else {
@@ -596,7 +582,6 @@ impl Editor {
             Panel::Window => "Window style",
             Panel::Cursor => "Cursor",
             Panel::Camera => "Camera",
-            Panel::Audio => "Audio",
             Panel::Layout => "Canvas size",
         };
         let rail_btn =
@@ -605,29 +590,20 @@ impl Editor {
                 let label = tip(panel);
                 div()
                     .id(("rail", panel as usize))
-                    .size(px(32.))
-                    .rounded(px(8.))
+                    .size(px(34.))
+                    .rounded(px(9.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .when(enabled && !sel, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.raised())
+                            .hover(|s| s.bg(ca(0xffffff0f)))
                             .active(|s| s.opacity(0.8))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     })
-                    .when(sel, |d| d.raised_on(ACCENT))
-                    .child(icon(
-                        name,
-                        16.0,
-                        if sel {
-                            ON_ACCENT
-                        } else if enabled {
-                            MUTED
-                        } else {
-                            0x52525b
-                        },
-                    ))
+                    .when(sel, |d| d.raised())
+                    .when(!enabled, |d| d.opacity(0.35))
+                    .child(icon(name, 16.0, if sel { TEXT } else { FAINT }))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                     })
@@ -638,13 +614,15 @@ impl Editor {
                         }))
                     })
             };
-        let divider = || div().w(px(14.)).h(px(1.)).bg(c(0x3f3f46)).my(px(3.));
+        let divider = || div().w(px(16.)).h(px(1.)).bg(ca(HAIRLINE)).my(px(2.));
         let mut col = v_flex()
-            .gap(px(6.))
+            .gap(px(4.))
             .items_center()
-            .p(px(5.))
-            .rounded(px(14.))
+            .p(px(4.))
+            .rounded(px(13.))
             .bg(c(PANEL))
+            .border_1()
+            .border_color(ca(0xffffff0a))
             .h_auto();
         for it in items.drain(..) {
             col = col.child(rail_btn(cx, it));
@@ -681,11 +659,13 @@ impl Render for Editor {
                         div()
                             .id("inspector")
                             .size_full()
-                            .rounded(px(14.))
+                            .rounded(px(13.))
                             .bg(c(PANEL))
-                            .px(px(12.))
-                            .pt(px(10.))
-                            .pb(px(4.))
+                            .border_1()
+                            .border_color(ca(0xffffff0a))
+                            .px(px(14.))
+                            .pt(px(12.))
+                            .pb(px(12.))
                             .overflow_y_scroll()
                             .child(self.inspector(cx)),
                     ),
@@ -704,7 +684,7 @@ impl Render for Editor {
             .size_full()
             .bg(c(BASE))
             .text_color(c(TEXT))
-            .text_size(px(12.))
+            .text_size(px(T_BODY))
             .on_key_down(
                 cx.listener(|this, e: &KeyDownEvent, window, cx| this.key_down(e, window, cx)),
             )

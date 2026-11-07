@@ -1,6 +1,7 @@
-//! Floating preview of the last capture in the bottom-left corner of the screen. Hover shows
-//! Copy / Delete and corner actions; clicking the preview opens the editor. Closes on its own
-//! after a few seconds unless hovered or pinned.
+//! Floating preview of the last capture in the bottom-left corner of the screen. At rest it is
+//! just the picture; hover reveals Copy / Delete and the corner actions. Clicking the preview
+//! opens the editor. After LINGER without the pointer on it (and not pinned) it slides down and
+//! closes.
 
 use super::*;
 use crate::export;
@@ -13,7 +14,9 @@ use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 248.0;
 const MARGIN: f32 = 18.0;
-const LINGER: Duration = Duration::from_secs(8);
+const LINGER: Duration = Duration::from_secs(3);
+/// Length of the slide-down exit.
+const EXIT: Duration = Duration::from_millis(380);
 
 pub struct PreviewCard {
     dir: PathBuf,
@@ -26,6 +29,8 @@ pub struct PreviewCard {
     confirm_delete: bool,
     /// Last moment the card was hovered or shown; it closes LINGER after this.
     last_active: Instant,
+    /// Set when the exit animation started; the window closes EXIT later.
+    closing: Option<Instant>,
     error: Option<String>,
 }
 
@@ -81,6 +86,7 @@ pub fn show(dir: PathBuf, cx: &mut App) {
             pinned: false,
             confirm_delete: false,
             last_active: Instant::now(),
+            closing: None,
             error: None,
         })
     });
@@ -114,13 +120,22 @@ pub fn show(dir: PathBuf, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(Duration::from_millis(50))
                 .await;
-            let done = weak.update(cx, |card, _| {
+            let done = weak.update(cx, |card, cx| {
                 if card.hovered || card.pinned {
                     card.last_active = Instant::now();
                 }
-                card.last_active.elapsed() > LINGER
+                match card.closing {
+                    Some(at) => at.elapsed() >= EXIT,
+                    None => {
+                        if card.last_active.elapsed() > LINGER {
+                            card.closing = Some(Instant::now());
+                            cx.notify();
+                        }
+                        false
+                    }
+                }
             });
             match done {
                 Ok(false) => continue,
@@ -211,8 +226,8 @@ impl PreviewCard {
             .flex()
             .items_center()
             .justify_center()
-            .raised_on(if active { 0xbae6fd } else { 0xe4e4e7 })
-            .hover(|s| s.bg(style::hover_bg(0xbae6fd)))
+            .raised_on(if active { 0xffffff } else { 0xe8e8e8 })
+            .hover(|s| s.bg(style::hover_bg(0xf4f4f4)))
             .active(|s| s.opacity(0.8))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
@@ -238,7 +253,7 @@ impl PreviewCard {
             .active(|s| s.opacity(0.8))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .text_size(px(14.))
+            .text_size(px(T_LABEL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(0x18181b))
             .child(content)
@@ -246,14 +261,14 @@ impl PreviewCard {
 }
 
 impl Render for PreviewCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_controls = self.hovered || self.pinned;
         let copy_label: AnyElement = h_row()
             .child(icon("copy", 15.0, 0x18181b))
             .child("Copy")
             .into_any_element();
         let confirm = self.confirm_delete;
-        div()
+        let card = div()
             .id("preview-card")
             .font_family(SANS)
             .relative()
@@ -287,7 +302,7 @@ impl Render for PreviewCard {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.))
+                        .text_size(px(T_BODY))
                         .text_color(c(MUTED))
                         .child("Preparing preview…"),
                 )
@@ -414,7 +429,7 @@ impl Render for PreviewCard {
                         .p(px(6.))
                         .rounded(px(8.))
                         .bg(ca(0x7f1d1df0))
-                        .text_size(px(11.))
+                        .text_size(px(T_SMALL))
                         .text_color(c(TEXT))
                         .child(e),
                 )
@@ -432,7 +447,22 @@ impl Render for PreviewCard {
                 "card-in",
                 Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
                 |d, t| d.opacity(t).ml(px(-24.0 * (1.0 - t))),
-            )
+            );
+        if self.closing.is_some() {
+            // Slide all the way past the screen edge, fading only at the very end.
+            let travel = f32::from(window.bounds().size.height) + MARGIN;
+            div()
+                .size_full()
+                .child(card)
+                .with_animation(
+                    "card-out",
+                    Animation::new(EXIT).with_easing(ease_in_out),
+                    move |d, t| d.opacity(1.0 - t * t).mt(px(travel * t)),
+                )
+                .into_any_element()
+        } else {
+            card.into_any_element()
+        }
     }
 }
 

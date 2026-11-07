@@ -30,7 +30,7 @@ fn block_zoom(p: &Project, tracks: &Tracks, t: f64) -> (f32, Option<(f32, f32)>,
     let follow = || tracks.cursor.as_ref().and_then(|c| c.follow_at(t));
     let (mut wsum, mut amount, mut scale, mut fx, mut fy, mut has_focus) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, false);
-    for b in &p.zoom.blocks {
+    for b in p.zoom.blocks.iter().filter(|b| !b.disabled) {
         let a = ease((t - b.start) / ZOOM_EASE).min(ease((b.end - t) / ZOOM_EASE));
         if a <= 0.0 {
             continue;
@@ -152,6 +152,7 @@ mod tests {
             end: 6.0,
             scale: 2.0,
             focus: Some((0.3, 0.3)),
+            disabled: false,
         }];
         p
     }
@@ -166,6 +167,13 @@ mod tests {
         assert_eq!(mid.focus, Some((0.3, 0.3)));
         let ramp = scene_at(&p, &t, 2.2).0.zoom;
         assert!(ramp > 1.0 && ramp < 2.0, "ramp {ramp}");
+    }
+
+    #[test]
+    fn disabled_block_is_not_applied() {
+        let mut p = rec();
+        p.zoom.blocks[0].disabled = true;
+        assert_eq!(scene_at(&p, &Tracks::default(), 4.0).0.zoom, 1.0);
     }
 
     #[test]
