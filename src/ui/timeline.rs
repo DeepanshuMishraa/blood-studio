@@ -206,9 +206,10 @@ impl Editor {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(if on { c(ACCENT) } else { ca(0x00000000) })
-            .hover(|s| s.bg(c(if on { ACCENT } else { 0x3a3a40 })))
+            .when(on, |d| d.raised_on(ACCENT))
+            .when(!on, |d| d.hover(|s| s.raised()))
             .active(|s| s.opacity(0.8))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(name, 15.0, if on { ON_ACCENT } else { MUTED }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
@@ -250,7 +251,7 @@ impl Editor {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(c(0x3a3a40)))
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
             .child(
                 self.tl_tool_btn("tl-text", "type", false, "Add text")
                     .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
@@ -307,7 +308,7 @@ impl Editor {
                 self.tl_tool_btn("tl-redo", "redo-2", false, "Redo")
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
-            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(c(0x3a3a40)))
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
             .child(
                 self.tl_tool_btn("tl-zout", "zoom-out", false, "Zoom out")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -320,9 +321,9 @@ impl Editor {
                     .id("tl-zoom-slider")
                     .relative()
                     .w(px(80.))
-                    .h(px(4.))
+                    .h(px(5.))
                     .rounded_full()
-                    .bg(c(0x3f3f46))
+                    .sunken()
                     .child(
                         div()
                             .absolute()
@@ -334,7 +335,7 @@ impl Editor {
                             .ml(px(-6.))
                             .size(px(12.))
                             .rounded_full()
-                            .bg(c(0xe4e4e7)),
+                            .raised_on(0xe4e4e7),
                     ),
             )
             .child(
@@ -403,10 +404,12 @@ impl Editor {
                     cx,
                     move |this, grab, cx| {
                         this.sel = Some(Sel::Zoom(i));
+                        this.panel = Panel::Zoom;
                         this.begin_tl(TlDrag::ZoomMove { idx: i, grab }, cx);
                     },
                     move |this, left, cx| {
                         this.sel = Some(Sel::Zoom(i));
+                        this.panel = Panel::Zoom;
                         this.begin_tl(TlDrag::ZoomResize { idx: i, left }, cx);
                     },
                 ))
@@ -517,7 +520,9 @@ impl Editor {
                         linear_color_stop(c(0x0866ff), 0.),
                         linear_color_stop(c(0x22a6ff), 1.),
                     ))
+                    .shadow(style::lift())
                     .hover(|s| s.opacity(0.95))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(
                         h_flex()
                             .absolute()
@@ -616,9 +621,12 @@ impl Editor {
         let ghost = self.tl_hover.and_then(|t| {
             let src = self.out_to_src(t);
             let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
-            let overlaps = self.project.zoom.blocks.iter().any(|b| {
-                self.src_to_out(b.start) < end && self.src_to_out(b.end) > t
-            });
+            let overlaps = self
+                .project
+                .zoom
+                .blocks
+                .iter()
+                .any(|b| self.src_to_out(b.start) < end && self.src_to_out(b.end) > t);
             (end - t > 0.3 && !overlaps).then(|| {
                 div()
                     .absolute()
@@ -819,8 +827,7 @@ impl Editor {
                                     .w(px(11.))
                                     .h(px(14.))
                                     .rounded(px(4.))
-                                    .bg(c(ACCENT))
-                                    .shadow_sm(),
+                                    .raised_on(ACCENT),
                             ),
                     ),
             );
@@ -871,8 +878,10 @@ impl Editor {
                 linear_color_stop(c(base), 0.),
                 linear_color_stop(c(light), 1.),
             ))
+            .shadow(style::lift())
             .cursor_grab()
             .hover(|s| s.opacity(0.94))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(
                 h_flex()
                     .absolute()
@@ -945,7 +954,32 @@ impl Editor {
 
     pub fn add_zoom_block(&mut self, t: f64, cx: &mut Context<Self>) {
         let src = self.out_to_src(t);
-        let end = (src + NEW_ZOOM_LEN).min(self.project.source.duration);
+        // The add-surface sits under the blocks and also sees clicks on them: a click inside a
+        // block selects it rather than stacking another one on top.
+        let hit = self
+            .project
+            .zoom
+            .blocks
+            .iter()
+            .position(|b| src >= b.start && src <= b.end);
+        if let Some(i) = hit {
+            self.sel = Some(Sel::Zoom(i));
+            self.panel = Panel::Zoom;
+            cx.notify();
+            return;
+        }
+        // Stop short of the next block instead of overlapping it.
+        let next = self
+            .project
+            .zoom
+            .blocks
+            .iter()
+            .map(|b| b.start)
+            .filter(|s| *s > src)
+            .fold(f64::INFINITY, f64::min);
+        let end = (src + NEW_ZOOM_LEN)
+            .min(self.project.source.duration)
+            .min(next);
         self.sel = None;
         self.edit(cx, |p| {
             if p.zoom.mode == ZoomMode::None || p.zoom.mode == ZoomMode::Auto {
@@ -961,6 +995,10 @@ impl Editor {
                 p.zoom.blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
             }
         });
+        if let Some(i) = self.project.zoom.blocks.iter().position(|b| b.start == src) {
+            self.sel = Some(Sel::Zoom(i));
+            self.panel = Panel::Zoom;
+        }
     }
 
     pub fn add_text_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -3,7 +3,7 @@
 use super::params::Param;
 use super::*;
 use crate::app::AppState;
-use crate::export::{self, ExportError, ImageFormat, VideoFormat, VideoSettings};
+use crate::export::{self, ExportError, ImageFormat, Resolution, VideoFormat, VideoSettings};
 use crate::preview::{Previewer, Request};
 use crate::project::*;
 use crate::project::{Fill, Mode};
@@ -16,6 +16,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Where a video export goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportTarget {
+    #[default]
+    File,
+    Clipboard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -42,6 +56,8 @@ pub enum Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PosTarget {
     ZoomPosition,
+    /// Focus point of the zoom block selected on the timeline.
+    ZoomFocus,
     ShadowOffset,
     CameraAnchor,
     WatermarkAnchor,
@@ -137,6 +153,8 @@ pub struct Editor {
     pub mask_busy: bool,
     pub playhead: f64,
     pub playing: Option<(Instant, f64)>,
+    /// Click times (source seconds) from cursor.json, loaded on first playback.
+    pub click_times: Option<Vec<f64>>,
     pub panel: Panel,
     pub collapsed: HashSet<&'static str>,
     pub drag: Option<Drag>,
@@ -156,6 +174,11 @@ pub struct Editor {
     pub tl_hover: Option<f64>,
     pub export_ui: ExportUi,
     pub export_settings: VideoSettings,
+    pub export_res: Resolution,
+    pub export_target: ExportTarget,
+    /// What the running export does with its file when it finishes.
+    pub export_after: ExportTarget,
+    pub fps_menu: bool,
     pub image_format: ImageFormat,
     pub export_name: String,
     pub export_dir: PathBuf,
@@ -168,24 +191,46 @@ pub struct Editor {
     pub low_power: bool,
     pub focus: FocusHandle,
     pub fill_tab: Option<&'static str>,
-    pub toast: Option<(String, Instant)>,
+    pub toast: Option<(ToastTone, String, Instant)>,
     pub gradient_hex: [String; 2],
     pub color_hex: String,
     pub open_picker: Option<(super::inspector::ColorTarget, &'static str)>,
     pub picker_hsv: (f32, f32, f32),
     pub hex_input: Entity<gpui_kit::component::input::InputState>,
     pub pending_hex: Option<String>,
-    pub pending_name: Option<String>,
-    pub name_input: Entity<gpui_kit::component::input::InputState>,
     pub tl_tool: TlTool,
     pub confirm_delete: bool,
     pub confirm_flatten: bool,
     pub crop_mode: bool,
     pub crop_rect: CropRect,
+    pub crop_aspect: super::tools::CropAspect,
+    pub crop_aspect_open: bool,
+    /// Image shown in the crop dialog (the screenshot, or an extracted video frame).
+    pub crop_still: Option<PathBuf>,
+    /// The W/H fields need refreshing from `crop_rect`.
+    pub crop_dims_dirty: bool,
+    pub crop_w_input: Entity<gpui_kit::component::input::InputState>,
+    pub crop_h_input: Entity<gpui_kit::component::input::InputState>,
     pub text_input: Entity<gpui_kit::component::input::InputState>,
     pub url_input: Entity<gpui_kit::component::input::InputState>,
     pub tab_input: Entity<gpui_kit::component::input::InputState>,
     pub _subs: Vec<Subscription>,
+}
+
+/// Detents every 1/20 of a slider's range, and a firmer bump at either end.
+fn slider_haptic(old: f32, new: f32, lo: f32, hi: f32) {
+    use super::haptic::{Haptic, play};
+    if (new - old).abs() < f32::EPSILON || hi <= lo {
+        return;
+    }
+    let at_edge = |v: f32| (v - lo).abs() < 1e-6 || (v - hi).abs() < 1e-6;
+    if at_edge(new) {
+        return play(Haptic::Edge);
+    }
+    let bucket = |v: f32| (((v - lo) / (hi - lo)) * 20.0).floor() as i32;
+    if bucket(old) != bucket(new) {
+        play(Haptic::Tick);
+    }
 }
 
 pub fn bkey(tag: &str, n: u32) -> u64 {
@@ -211,7 +256,20 @@ impl Editor {
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL"));
         let tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("TAB"));
         let hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#FFFFFF"));
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let crop_w_input = cx.new(|cx| InputState::new(window, cx));
+        let crop_h_input = cx.new(|cx| InputState::new(window, cx));
+        for (input, width) in [(&crop_w_input, true), (&crop_h_input, false)] {
+            subs.push(
+                cx.subscribe_in(input, window, move |this, state, ev, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                        && this.crop_mode
+                    {
+                        let value = state.read(cx).value().to_string();
+                        this.apply_crop_dim(width, &value, cx);
+                    }
+                }),
+            );
+        }
         subs.push(
             cx.subscribe_in(&hex_input, window, |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -270,6 +328,7 @@ impl Editor {
             mask_busy: false,
             playhead: 0.0,
             playing: None,
+            click_times: None,
             panel,
             collapsed: HashSet::new(),
             drag: None,
@@ -286,9 +345,15 @@ impl Editor {
             tl_hover: None,
             export_ui: ExportUi::Closed,
             export_settings: VideoSettings::default(),
+            export_res: Resolution::default(),
+            export_target: ExportTarget::default(),
+            export_after: ExportTarget::default(),
+            fps_menu: false,
             image_format: ImageFormat::Png,
             export_name: String::new(),
-            export_dir: dirs::document_dir().unwrap_or_else(std::env::temp_dir),
+            export_dir: dirs::download_dir()
+                .or_else(dirs::document_dir)
+                .unwrap_or_else(std::env::temp_dir),
             export_cancel: Arc::new(AtomicBool::new(false)),
             export_progress: Arc::new(std::sync::Mutex::new(None)),
             export_result: Arc::new(std::sync::Mutex::new(None)),
@@ -305,12 +370,16 @@ impl Editor {
             picker_hsv: (0.0, 0.0, 1.0),
             hex_input,
             pending_hex: None,
-            pending_name: None,
-            name_input,
             tl_tool: TlTool::Select,
             confirm_delete: false,
             confirm_flatten: false,
             crop_mode: false,
+            crop_aspect: super::tools::CropAspect::default(),
+            crop_aspect_open: false,
+            crop_still: None,
+            crop_dims_dirty: false,
+            crop_w_input,
+            crop_h_input,
             crop_rect: CropRect {
                 x: 0.0,
                 y: 0.0,
@@ -377,12 +446,61 @@ impl Editor {
     }
 
     pub fn toast(&mut self, msg: String, cx: &mut Context<Self>) {
-        self.toast = Some((msg, Instant::now()));
+        self.toast = Some((ToastTone::Info, msg, Instant::now()));
+        cx.notify();
+    }
+
+    pub fn toast_ok(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.toast = Some((ToastTone::Success, msg, Instant::now()));
         cx.notify();
     }
 
     pub fn set_param(&mut self, p: Param, v: f32, cx: &mut Context<Self>) {
         self.edit_continuing(cx, |pr| p.set(pr, v));
+    }
+
+    /// Play the click sound for any click passed between output times `from` and `to`.
+    fn play_clicks(&mut self, from: f64, to: f64) {
+        let Some((kind, vol)) = self.project.cursor.click_sound else {
+            return;
+        };
+        if to <= from || !self.is_video() {
+            return;
+        }
+        let dir = self.dir.clone();
+        let source = self.project.source.clone();
+        let clicks = self.click_times.get_or_insert_with(|| {
+            crate::cursor::CursorTrack::load(&store::cursor_file(&dir), &source)
+                .map(|t| t.clicks.iter().map(|c| c.t).collect())
+                .unwrap_or_default()
+        });
+        let hit = clicks
+            .iter()
+            .filter_map(|c| self.project.out_time(*c))
+            .any(|o| o > from && o <= to);
+        if hit {
+            let (press, _) = export::click_sound_files(kind);
+            crate::sound::play_file(press, (vol / 100.0).clamp(0.05, 1.0));
+        }
+    }
+
+    /// Park the playhead where zoom block `i` is fully zoomed in, so edits show live.
+    pub fn show_zoom_block(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(b) = self.project.zoom.blocks.get(i).copied() else {
+            return;
+        };
+        let inside = self
+            .project
+            .source_time(self.playhead)
+            .is_some_and(|(t, _)| t >= b.start && t <= b.end);
+        if inside {
+            return;
+        }
+        let mid = b.start + (b.end - b.start) / 2.0;
+        if let Some(t) = self.project.out_time(mid) {
+            self.playing = None;
+            self.seek(t, cx);
+        }
     }
 
     pub fn is_video(&self) -> bool {
@@ -439,6 +557,7 @@ impl Editor {
         }
         // Advance playback.
         if let Some((started, from)) = self.playing {
+            let prev = self.playhead;
             let t = from + started.elapsed().as_secs_f64();
             if t >= self.out_duration() {
                 self.playhead = self.out_duration();
@@ -446,11 +565,16 @@ impl Editor {
             } else {
                 self.playhead = t;
             }
+            self.play_clicks(prev, self.playhead);
             self.dirty = true;
             cx.notify();
         }
-        if let Some((_, at)) = &self.toast {
-            if at.elapsed() > Duration::from_secs(5) {
+        if let Some((tone, _, at)) = &self.toast {
+            let linger = match tone {
+                ToastTone::Success => Duration::from_millis(2200),
+                ToastTone::Info => Duration::from_secs(5),
+            };
+            if at.elapsed() > linger {
                 self.toast = None;
                 cx.notify();
             }
@@ -459,9 +583,13 @@ impl Editor {
             self.hex_input
                 .update(cx, |s, cx| s.set_value(h, window, cx));
         }
-        if let Some(n) = self.pending_name.take() {
-            self.name_input
-                .update(cx, |s, cx| s.set_value(n, window, cx));
+        if self.crop_mode && self.crop_dims_dirty {
+            self.crop_dims_dirty = false;
+            let (w, h) = self.crop_px();
+            self.crop_w_input
+                .update(cx, |s, cx| s.set_value(w.to_string(), window, cx));
+            self.crop_h_input
+                .update(cx, |s, cx| s.set_value(h.to_string(), window, cx));
         }
         self.poll_export(cx);
         if self.tl_fit_pending && self.has_timeline() && self.fit_timeline() {
@@ -485,9 +613,13 @@ impl Editor {
             h = ah;
             w = h * aspect;
         }
-        let q = self.preview_quality
-            * if self.low_power { 0.6 } else { 1.0 }
-            * window.scale_factor().min(2.0);
+        // While playing, render at 1x so frames keep up; paused frames go back to Retina.
+        let density = if self.playing.is_some() {
+            1.0
+        } else {
+            window.scale_factor().min(2.0)
+        };
+        let q = self.preview_quality * if self.low_power { 0.6 } else { 1.0 } * density;
         let w = ((w * q).round() as u32).clamp(160, 2400) & !1;
         let h = ((h * q).round() as u32).clamp(90, 2400) & !1;
         (w, h)
@@ -523,6 +655,8 @@ impl Editor {
         }
         if self.playing.is_some() {
             self.playing = None;
+            // Re-render the paused frame at full density.
+            self.dirty = true;
         } else {
             if self.playhead >= self.out_duration() - 0.05 {
                 self.playhead = 0.0;
@@ -638,6 +772,8 @@ impl Editor {
                     let mut v = lo + (hi - lo) * f;
                     let step = param.step();
                     v = (v / step).round() * step;
+                    let old = param.get(&self.project);
+                    slider_haptic(old, v, lo, hi);
                     self.set_param(param, v, cx);
                     if param.affects_cursor_track() {
                         self.dirty = true;
@@ -681,6 +817,14 @@ impl Editor {
             return;
         };
         match target {
+            PosTarget::ZoomFocus => {
+                let Some(Sel::Zoom(i)) = self.sel else { return };
+                self.edit_continuing(cx, |p| {
+                    if let Some(b) = p.zoom.blocks.get_mut(i) {
+                        b.focus = Some((fx, fy));
+                    }
+                });
+            }
             PosTarget::ZoomPosition => {
                 let (cw, ch) = (
                     self.project.source.width as f32,
@@ -735,28 +879,91 @@ impl Editor {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Capture".into());
-        self.pending_name = Some(self.export_name.clone());
-        self.export_ui = ExportUi::Settings;
         self.menu = None;
-        cx.notify();
+        self.fps_menu = false;
+        if self.is_video() {
+            self.export_ui = ExportUi::Settings;
+            cx.notify();
+        } else {
+            self.export_via_panel(cx);
+        }
     }
 
-    pub fn start_export(&mut self, cx: &mut Context<Self>) {
-        let is_video = self.is_video();
-        let ext = if is_video {
-            match self.export_settings.format {
-                VideoFormat::Mp4 => "mp4",
-                VideoFormat::Gif => "gif",
-            }
-        } else {
-            match self.image_format {
-                ImageFormat::Png => "png",
-                ImageFormat::Jpeg => "jpg",
-            }
+    /// Ask where to save with the system save panel, then export there.
+    pub fn export_via_panel(&mut self, cx: &mut Context<Self>) {
+        let video = self.is_video();
+        let extensions: &[&str] = match (video, self.export_settings.format, self.image_format) {
+            (true, VideoFormat::Mp4, _) => &["mp4"],
+            (true, VideoFormat::Gif, _) => &["gif"],
+            (false, _, ImageFormat::Png) => &["png", "jpg"],
+            (false, _, ImageFormat::Jpeg) => &["jpg", "png"],
         };
-        let out = self
-            .export_dir
-            .join(format!("{}.{ext}", self.export_name.trim()));
+        let rx = super::native::save_panel(super::native::SaveRequest {
+            title: if video {
+                "Export Video"
+            } else {
+                "Export Capture"
+            },
+            name: &self.export_name,
+            dir: Some(&self.export_dir),
+            extensions,
+        });
+        cx.activate(true);
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(path)) = rx.await else { return };
+            let _ = this.update(cx, |ed, cx| {
+                if !video {
+                    let ext = path
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+                    ed.image_format = match ext.as_deref() {
+                        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+                        _ => ImageFormat::Png,
+                    };
+                }
+                if let Some(parent) = path.parent() {
+                    ed.export_dir = parent.to_path_buf();
+                }
+                if let Some(stem) = path.file_stem() {
+                    ed.export_name = stem.to_string_lossy().to_string();
+                }
+                ed.start_export(path, ExportTarget::File, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Export a video to a temporary file and put that file on the clipboard.
+    pub fn export_video_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let ext = match self.export_settings.format {
+            VideoFormat::Mp4 => "mp4",
+            VideoFormat::Gif => "gif",
+        };
+        let safe: String = self
+            .export_name
+            .chars()
+            .map(|c| if c == '/' || c == ':' { '-' } else { c })
+            .collect();
+        let dir = std::env::temp_dir().join("rec-clipboard");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.export_ui = ExportUi::Failed(format!(
+                "Could not create {} for the clipboard copy: {e}. Your project is unchanged.",
+                dir.display()
+            ));
+            cx.notify();
+            return;
+        }
+        self.start_export(
+            dir.join(format!("{safe}.{ext}")),
+            ExportTarget::Clipboard,
+            cx,
+        );
+    }
+
+    pub fn start_export(&mut self, out: PathBuf, after: ExportTarget, cx: &mut Context<Self>) {
+        let is_video = self.is_video();
+        self.export_after = after;
+        self.export_settings.scale = self.export_res.scale(&self.project);
         let project = self.project.clone();
         let dir = self.dir.clone();
         let renderer = self.app.renderer.clone();
@@ -813,12 +1020,27 @@ impl Editor {
         match finished {
             Some(Ok(path)) => {
                 self.export_ui = ExportUi::Closed;
-                crate::sound::play(crate::settings::SoundEvent::ExportFinished, cx);
-                self.toast(format!("Saved {}", path.display()), cx);
-                let _ = std::process::Command::new("open")
-                    .arg("-R")
-                    .arg(&path)
-                    .spawn();
+                match self.export_after {
+                    ExportTarget::File => {
+                        crate::sound::play(crate::settings::SoundEvent::ExportFinished, cx);
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        self.toast_ok(format!("Saved {name}"), cx);
+                        let _ = std::process::Command::new("open")
+                            .arg("-R")
+                            .arg(&path)
+                            .spawn();
+                    }
+                    ExportTarget::Clipboard => match export::copy_file_to_clipboard(&path) {
+                        Ok(()) => {
+                            crate::sound::play(crate::settings::SoundEvent::Copied, cx);
+                            self.toast_ok("Copied to clipboard".into(), cx);
+                        }
+                        Err(e) => self.export_ui = ExportUi::Failed(e.to_string()),
+                    },
+                }
             }
             Some(Err(ExportError::Cancelled)) => {
                 self.export_ui = ExportUi::Closed;
@@ -832,10 +1054,9 @@ impl Editor {
     pub fn export_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         if self.is_video() {
-            self.toast(
-                "Video can't be copied to the clipboard. Use Export to save a file.".into(),
-                cx,
-            );
+            self.export_target = ExportTarget::Clipboard;
+            self.export_ui = ExportUi::Settings;
+            cx.notify();
             return;
         }
         let tmp = std::env::temp_dir().join("rec-clipboard.png");
@@ -851,7 +1072,7 @@ impl Editor {
         {
             Ok(()) => {
                 crate::sound::play(crate::settings::SoundEvent::Copied, cx);
-                self.toast("Copied to the clipboard.".into(), cx)
+                self.toast_ok("Copied to clipboard".into(), cx)
             }
             Err(e) => self.toast(e.to_string(), cx),
         }

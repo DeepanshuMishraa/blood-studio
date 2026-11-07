@@ -45,6 +45,7 @@ impl Editor {
             .child(Switch::new(id).checked(on).on_change(cx.listener(
                 move |this, v: &bool, _, cx| {
                     let v = *v;
+                    haptic::tap();
                     this.edit(cx, |p| f(p, v));
                 },
             )))
@@ -94,6 +95,7 @@ impl Editor {
                             )),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        haptic::tap();
                         if !this.collapsed.remove(id) {
                             this.collapsed.insert(id);
                         }
@@ -102,16 +104,6 @@ impl Editor {
             )
             .when(open, |s| s.child(body))
             .into_any_element()
-    }
-
-    pub fn segmented<const N: usize>(
-        &self,
-        id: &'static str,
-        items: [(&'static str, bool); N],
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        self.segmented_gated(id, items, [false; N], cx, on)
     }
 
     /// `segmented` where some options can't be picked; those are greyed out and ignore clicks.
@@ -124,49 +116,55 @@ impl Editor {
         on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         h_flex()
-            .gap_1()
+            .gap(px(2.))
+            .p(px(2.))
             .w_full()
-            .children(items.into_iter().zip(disabled).enumerate().map(|(i, ((label, sel), off))| {
-                let on = on.clone();
-                if off {
-                    return div()
+            .rounded(px(10.))
+            .sunken()
+            .children(items.into_iter().zip(disabled).enumerate().map(
+                |(i, ((label, sel), off))| {
+                    let on = on.clone();
+                    if off {
+                        return div()
+                            .id((id, i))
+                            .flex_1()
+                            .h(px(26.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_not_allowed()
+                            .opacity(0.35)
+                            .text_color(c(FAINT))
+                            .child(label);
+                    }
+                    div()
                         .id((id, i))
                         .flex_1()
-                        .h(px(28.))
+                        .h(px(26.))
                         .rounded(px(8.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
-                        .cursor_not_allowed()
-                        .border_1()
-                        .border_color(c(STACK))
-                        .bg(c(STACK))
-                        .opacity(0.4)
-                        .text_color(c(FAINT))
-                        .child(label);
-                }
-                div()
-                    .id((id, i))
-                    .flex_1()
-                    .h(px(28.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(c(if sel { 0x0084d1 } else { STACK }))
-                    .bg(c(if sel { 0x024a70 } else { STACK }))
-                    .text_color(c(if sel { 0x00bcff } else { MUTED }))
-                    .hover(|s| s.bg(c(if sel { 0x0069a8 } else { STACK_HOVER })))
-                    .active(|s| s.opacity(0.85))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| on(this, i, cx)))
-            }))
+                        .cursor_pointer()
+                        .when(sel, |d| d.raised().text_color(c(TEXT)))
+                        .when(!sel, |d| {
+                            d.text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)))
+                        })
+                        .active(|s| s.opacity(0.85))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !sel {
+                                haptic::tap();
+                            }
+                            on(this, i, cx)
+                        }))
+                },
+            ))
             .into_any_element()
     }
 
@@ -192,8 +190,10 @@ impl Editor {
             .bg(c(0x3f3f46))
             .border_2()
             .border_color(c(if selected { ACCENT } else { 0x3f3f46 }))
+            .shadow(style::lift())
             .hover(|s| s.border_color(c(if selected { ACCENT } else { 0x71717a })))
             .active(|s| s.opacity(0.85))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(content)
     }
 
@@ -256,7 +256,7 @@ impl Editor {
         div()
             .size(px(size))
             .rounded(px(5.))
-            .bg(c(color.u32()))
+            .bg(raw(color.u32()))
             .border_1()
             .border_color(c(0x52525b))
     }
@@ -280,8 +280,9 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(c(STACK)))
-                .active(|s| s.bg(c(STACK_HOVER)))
+                .hover(|s| s.raised())
+                .active(|s| s.opacity(0.8))
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(icon(name, 14.0, MUTED))
         };
         h_flex()
@@ -316,7 +317,8 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(STACK)))
+                            .hover(|s| s.raised())
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(icon("trash", 13.0, DANGER))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_capture(window, cx)),
@@ -326,9 +328,10 @@ impl Editor {
             .child(div().when(is_shot, |d| {
                 d.child(
                     h_flex()
-                        .p(px(3.))
+                        .p(px(2.))
+                        .gap(px(2.))
                         .rounded(px(10.))
-                        .bg(c(0x09090b))
+                        .sunken()
                         .child(self.mode_pill("static", "Static", static_sel, Mode::Static, cx))
                         .child(self.mode_pill("motion", "Motion", !static_sel, Mode::Motion, cx)),
                 )
@@ -367,9 +370,10 @@ impl Editor {
                             .items_center()
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .when(self.crop_mode, |d| d.bg(c(STACK)))
-                            .hover(|s| s.bg(c(STACK)))
-                            .active(|s| s.bg(c(STACK_HOVER)))
+                            .when(self.crop_mode, |d| d.raised())
+                            .hover(|s| s.raised())
+                            .active(|s| s.opacity(0.8))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(icon("crop", 14.0, MUTED))
                             .child(div().text_size(px(11.)).text_color(c(TEXT)).child("Crop"))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
@@ -378,7 +382,7 @@ impl Editor {
                     .child(
                         h_flex()
                             .rounded(px(8.))
-                            .bg(c(STACK))
+                            .raised()
                             .child(
                                 div()
                                     .id("export")
@@ -390,8 +394,9 @@ impl Editor {
                                     .text_color(c(TEXT))
                                     .rounded_l(px(8.))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(STACK_HOVER)))
-                                    .active(|s| s.bg(c(0x5a5a63)))
+                                    .hover(|s| s.bg(style::hover_bg(STACK)))
+                                    .active(|s| s.opacity(0.8))
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .child("Export")
                                     .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
                             )
@@ -405,10 +410,11 @@ impl Editor {
                                     .justify_center()
                                     .rounded_r(px(8.))
                                     .border_l_1()
-                                    .border_color(c(BASE))
+                                    .border_color(ca(0x00000059))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(STACK_HOVER)))
-                                    .active(|s| s.bg(c(0x5a5a63)))
+                                    .hover(|s| s.bg(style::hover_bg(STACK)))
+                                    .active(|s| s.opacity(0.8))
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .child(icon("chevron-down", 12.0, MUTED))
                                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                                         this.menu = if this.menu == Some(Popup::Export) {
@@ -429,13 +435,14 @@ impl Editor {
                             .flex()
                             .items_center()
                             .rounded(px(8.))
-                            .bg(c(ACCENT))
+                            .raised_on(ACCENT)
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ON_ACCENT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(0x1fb4ff)))
-                            .active(|s| s.bg(c(0x0084d1)))
+                            .hover(|s| s.bg(style::hover_bg(ACCENT)))
+                            .active(|s| s.opacity(0.85))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child("Done")
                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                     ),
@@ -460,11 +467,16 @@ impl Editor {
             .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .bg(c(if sel { 0x3f3f46 } else { 0x09090b }))
+            .when(sel, |d| d.raised())
             .text_color(c(if sel { TEXT } else { FAINT }))
             .hover(|s| s.text_color(c(TEXT)))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !sel {
+                    haptic::tap();
+                }
+                this.set_mode(mode, cx)
+            }))
     }
 
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -544,7 +556,6 @@ impl Editor {
                         )
                     })
                     .children(self.annotation_overlays(canvas_rect, cx))
-                    .when(self.crop_mode, |d| d.child(self.crop_overlay(cx)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -601,10 +612,11 @@ impl Editor {
                     .justify_center()
                     .when(enabled && !sel, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.bg(c(STACK)))
-                            .active(|s| s.bg(c(STACK_HOVER)))
+                            .hover(|s| s.raised())
+                            .active(|s| s.opacity(0.8))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     })
-                    .when(sel, |d| d.bg(c(ACCENT)))
+                    .when(sel, |d| d.raised_on(ACCENT))
                     .child(icon(
                         name,
                         16.0,
@@ -685,6 +697,7 @@ impl Render for Editor {
         };
         v_flex()
             .id("editor-root")
+            .font_family(SANS)
             .relative()
             .key_context("Editor")
             .track_focus(&self.focus)

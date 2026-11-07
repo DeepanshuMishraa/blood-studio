@@ -3,7 +3,7 @@
 use super::editor::*;
 use super::inspector::ColorTarget;
 use super::*;
-use crate::export::{ImageFormat, VideoFormat};
+use crate::export::{ImageFormat, Quality, Resolution, VideoFormat};
 use crate::project::*;
 use crate::project::{Fill, Mode};
 use gpui_kit::component::input::Input;
@@ -235,7 +235,7 @@ impl Editor {
                         .rounded(px(8.))
                         .overflow_hidden()
                         .cursor_crosshair()
-                        .bg(c(hue_col.u32()))
+                        .bg(raw(hue_col.u32()))
                         .child(self.track(bkey("picker-sv", 0)))
                         .child(div().absolute().size_full().bg(linear_gradient(
                             90.,
@@ -287,7 +287,7 @@ impl Editor {
                                 .rounded_full()
                                 .border_2()
                                 .border_color(c(0xffffff))
-                                .bg(c(hue_col.u32())),
+                                .bg(raw(hue_col.u32())),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -331,15 +331,23 @@ impl Editor {
             } else {
                 TEXT
             }))
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c(0x2a2a2e))))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.raised())
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            })
             .child(h_flex().gap_2().items_center().child(label.to_string()))
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .children(
-                        shortcut.map(|s| div().text_color(c(FAINT)).text_size(px(10.)).child(s)),
-                    )
+                    .children(shortcut.map(|s| {
+                        div()
+                            .font_family(MONO)
+                            .text_color(c(FAINT))
+                            .text_size(px(10.))
+                            .child(s)
+                    }))
                     .when(checked, |d| d.child(icon("check", 12.0, MUTED))),
             )
     }
@@ -352,10 +360,7 @@ impl Editor {
             .w(px(w))
             .p(px(5.))
             .rounded(px(12.))
-            .bg(c(0x09090b))
-            .border_1()
-            .border_color(c(0x27272a))
-            .shadow_lg()
+            .floating(0x121214)
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -419,10 +424,11 @@ impl Editor {
                         .justify_center()
                         .cursor_pointer()
                         .text_size(px(11.))
-                        .bg(c(if on { 0x3f3f46 } else { 0x0c0c0e }))
+                        .when(on, |d| d.raised())
                         .text_color(c(if on { TEXT } else { MUTED }))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            haptic::tap();
                             this.preview_quality = v;
                             this.dirty = true;
                             cx.notify();
@@ -433,7 +439,7 @@ impl Editor {
                         .p_3()
                         .gap_2()
                         .child(div().text_size(px(11.)).child("Preview mode"))
-                        .child(h_flex().p(px(3.)).rounded(px(9.)).bg(c(0x18181b)).child(mode("pq-sharp", "Sharp", 1.5, q > 1.2, cx)).child(mode("pq-bal", "Balanced", 1.0, (0.8..=1.2).contains(&q), cx)).child(mode("pq-fast", "Fast", 0.6, q < 0.8, cx)))
+                        .child(h_flex().p(px(2.)).gap(px(2.)).rounded(px(9.)).sunken().child(mode("pq-sharp", "Sharp", 1.5, q > 1.2, cx)).child(mode("pq-bal", "Balanced", 1.0, (0.8..=1.2).contains(&q), cx)).child(mode("pq-fast", "Fast", 0.6, q < 0.8, cx)))
                         .child(div().text_size(px(10.)).text_color(c(FAINT)).child("Renders the editor preview with extra detail for sharper motion edits."))
                         .child(h_flex().justify_between().items_center().child(div().text_size(px(11.)).child("Low power mode")).child(gpui_kit::component::switch::Switch::new("low-power").checked(self.low_power).on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.low_power = *v;
@@ -462,7 +468,7 @@ impl Editor {
                             .items_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(0x2a2a2e)))
+                            .hover(|s| s.raised())
                             .child(icon(ic, 13.0, MUTED))
                             .child(div().text_size(px(12.)).child(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -639,6 +645,13 @@ impl Editor {
         primary: bool,
         danger: bool,
     ) -> Stateful<Div> {
+        let base = if danger {
+            DANGER
+        } else if primary {
+            ACCENT
+        } else {
+            STACK
+        };
         div()
             .id(id)
             .h(px(32.))
@@ -649,224 +662,70 @@ impl Editor {
             .justify_center()
             .text_size(px(12.))
             .cursor_pointer()
-            .bg(c(if danger {
-                DANGER
-            } else if primary {
-                ACCENT
-            } else {
-                STACK
-            }))
+            .raised_on(base)
             .text_color(c(if primary || danger { ON_ACCENT } else { TEXT }))
             .font_weight(FontWeight::MEDIUM)
-            .hover(|s| s.opacity(0.9))
-            .active(|s| s.opacity(0.75))
+            .hover(move |s| s.bg(style::hover_bg(base)))
+            .active(|s| s.opacity(0.8))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(label)
+    }
+
+    /// Pill segmented control used by the export dialog.
+    fn export_seg<const N: usize>(
+        &self,
+        id: &'static str,
+        items: [(&'static str, bool); N],
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
+        h_flex()
+            .w_full()
+            .h(px(36.))
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(10.))
+            .sunken()
+            .children(items.into_iter().enumerate().map(|(i, (label, sel))| {
+                let on = on.clone();
+                div()
+                    .id((id, i))
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(sel, |d| d.raised().text_color(c(TEXT)))
+                    .when(!sel, |d| {
+                        d.text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)))
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !sel {
+                            haptic::tap();
+                        }
+                        this.fps_menu = false;
+                        on(this, i, cx)
+                    }))
+            }))
+    }
+
+    fn export_field(label: &'static str, body: impl IntoElement) -> Div {
+        v_flex()
+            .flex_1()
+            .gap(px(10.))
+            .child(div().text_size(px(13.)).text_color(c(MUTED)).child(label))
+            .child(body)
     }
 
     fn export_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match &self.export_ui {
             ExportUi::Closed => None,
-            ExportUi::Settings => {
-                let video = self.is_video();
-                let folders: [(&str, Option<std::path::PathBuf>); 3] = [
-                    ("Documents", dirs::document_dir()),
-                    ("Desktop", dirs::desktop_dir()),
-                    ("Downloads", dirs::download_dir()),
-                ];
-                let folder_row = h_flex()
-                    .gap_1()
-                    .children(folders.into_iter().enumerate().map(|(i, (name, dir))| {
-                        let on = dir.as_ref() == Some(&self.export_dir);
-                        div()
-                            .id(("folder", i))
-                            .flex_1()
-                            .h(px(26.))
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .bg(c(if on { ACCENT_DIM } else { STACK }))
-                            .border_1()
-                            .border_color(c(if on { ACCENT } else { STACK }))
-                            .text_color(c(if on { ACCENT } else { MUTED }))
-                            .child(name)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(d) = dir.clone() {
-                                    this.export_dir = d;
-                                }
-                                cx.notify();
-                            }))
-                    }));
-                let fmt_row: AnyElement = if video {
-                    let f = self.export_settings.format;
-                    self.segmented(
-                        "vfmt",
-                        [
-                            ("MP4", f == VideoFormat::Mp4),
-                            ("GIF", f == VideoFormat::Gif),
-                        ],
-                        cx,
-                        |this, i, cx| {
-                            this.export_settings.format = if i == 0 {
-                                VideoFormat::Mp4
-                            } else {
-                                VideoFormat::Gif
-                            };
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element()
-                } else {
-                    let f = self.image_format;
-                    self.segmented(
-                        "ifmt",
-                        [
-                            ("PNG", f == ImageFormat::Png),
-                            ("JPEG", f == ImageFormat::Jpeg),
-                        ],
-                        cx,
-                        |this, i, cx| {
-                            this.image_format = if i == 0 {
-                                ImageFormat::Png
-                            } else {
-                                ImageFormat::Jpeg
-                            };
-                            cx.notify();
-                        },
-                    )
-                    .into_any_element()
-                };
-                let a = self.project.appearance.aspect;
-                let sc = self.export_settings.scale;
-                Some(
-                    self.modal(
-                        v_flex()
-                            .id("export-dialog")
-                            .w(px(420.))
-                            .p_5()
-                            .gap_3()
-                            .rounded(px(14.))
-                            .bg(c(0x1d1d20))
-                            .border_1()
-                            .border_color(c(0x303034))
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if video {
-                                        "Export Video"
-                                    } else {
-                                        "Export Capture"
-                                    }),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(c(MUTED))
-                                            .child("Save as"),
-                                    )
-                                    .child(Input::new(&self.name_input)),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(c(MUTED))
-                                            .child("Where"),
-                                    )
-                                    .child(folder_row),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(c(MUTED))
-                                            .child("Format"),
-                                    )
-                                    .child(fmt_row),
-                            )
-                            .when(video, |d| {
-                                d.child(
-                                    v_flex()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(c(MUTED))
-                                                .child(format!("Size ({} x {} at 1x)", a.w, a.h)),
-                                        )
-                                        .child(self.segmented(
-                                            "vscale",
-                                            [("1x", sc >= 0.99), ("0.5x", sc < 0.99)],
-                                            cx,
-                                            |this, i, cx| {
-                                                this.export_settings.scale =
-                                                    if i == 0 { 1.0 } else { 0.5 };
-                                                cx.notify();
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(c(MUTED))
-                                                .child("Frame rate"),
-                                        )
-                                        .child(self.segmented(
-                                            "vfps",
-                                            [
-                                                ("30 fps", self.export_settings.fps == 30),
-                                                ("60 fps", self.export_settings.fps == 60),
-                                            ],
-                                            cx,
-                                            |this, i, cx| {
-                                                this.export_settings.fps =
-                                                    if i == 0 { 30 } else { 60 };
-                                                cx.notify();
-                                            },
-                                        )),
-                                )
-                            })
-                            .child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        self.dialog_btn("exp-cancel", "Cancel", false, false)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_ui = ExportUi::Closed;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        self.dialog_btn("exp-save", "Save", true, false).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                let name =
-                                                    this.name_input.read(cx).value().to_string();
-                                                if !name.trim().is_empty() {
-                                                    this.export_name = name;
-                                                }
-                                                this.start_export(cx)
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .into_any_element(),
-                )
-            }
+            ExportUi::Settings => Some(self.video_export_dialog(cx)),
             ExportUi::Running {
                 done,
                 total,
@@ -876,72 +735,80 @@ impl Editor {
                 let frac = (*done as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
                 let mb = *bytes as f64 / 1_048_576.0;
                 let rem = *remaining as u64;
+                let title = match (self.is_video(), self.export_after) {
+                    (true, ExportTarget::Clipboard) => "Preparing clipboard copy",
+                    (true, ExportTarget::File) => "Exporting video",
+                    (false, _) => "Exporting",
+                };
+                let stat = |name: &'static str, text: String| {
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(icon(name, 13.0, FAINT))
+                        .child(text)
+                };
                 Some(
                     self.modal(
                         v_flex()
-                            .w(px(560.))
-                            .p(px(40.))
-                            .gap_5()
-                            .items_center()
-                            .rounded(px(24.))
-                            .bg(c(0x1b1b1e))
-                            .border_1()
-                            .border_color(c(0x303034))
+                            .id("export-progress")
+                            .w(px(420.))
+                            .p(px(22.))
+                            .gap(px(16.))
+                            .rounded(px(20.))
+                            .floating(0x1c1c1f)
                             .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(if self.is_video() {
-                                        "Exporting Video"
-                                    } else {
-                                        "Exporting"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(8.))
-                                    .rounded_full()
-                                    .bg(c(0x2a2a2e))
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
                                     .child(
                                         div()
-                                            .h_full()
-                                            .w(relative(frac.max(0.02)))
-                                            .rounded_full()
-                                            .bg(c(0x0ea5e9)),
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(MUTED))
+                                            .child(format!("{}%", (frac * 100.0).round() as u32)),
                                     ),
+                            )
+                            .child(
+                                div().w_full().h(px(8.)).rounded_full().sunken().child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(frac.max(0.02)))
+                                        .rounded_full()
+                                        .raised_on(ACCENT),
+                                ),
                             )
                             .child(
                                 h_flex()
-                                    .gap_8()
-                                    .text_size(px(15.))
-                                    .text_color(c(MUTED))
+                                    .justify_between()
+                                    .items_center()
                                     .child(
                                         h_flex()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(icon("download", 16.0, MUTED))
-                                            .child(format!("{mb:.1} MB")),
+                                            .gap(px(16.))
+                                            .text_size(px(12.))
+                                            .text_color(c(MUTED))
+                                            .child(stat("hard-drive", format!("{mb:.1} MB")))
+                                            .child(stat(
+                                                "clock",
+                                                format!("{:02}:{:02} left", rem / 60, rem % 60),
+                                            )),
                                     )
                                     .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(icon("timer", 16.0, MUTED))
-                                            .child(format!(
-                                                "Remaining: {:02}:{:02}",
-                                                rem / 60,
-                                                rem % 60
-                                            )),
+                                        self.dialog_btn("exp-stop", "Stop", false, false).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.export_cancel.store(
+                                                    true,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
-                            )
-                            .child(
-                                self.dialog_btn("exp-stop", "Stop export", false, false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.export_cancel
-                                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                                        cx.notify();
-                                    })),
                             ),
                     )
                     .into_any_element(),
@@ -950,11 +817,11 @@ impl Editor {
             ExportUi::Failed(msg) => Some(
                 self.modal(
                     v_flex()
-                        .w(px(460.))
-                        .p_5()
+                        .w(px(440.))
+                        .p(px(22.))
                         .gap_3()
-                        .rounded(px(14.))
-                        .bg(c(0x1d1d20))
+                        .rounded(px(20.))
+                        .floating(0x1c1c1f)
                         .child(
                             div()
                                 .text_size(px(15.))
@@ -979,6 +846,305 @@ impl Editor {
                 .into_any_element(),
             ),
         }
+    }
+
+    fn video_export_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.export_settings;
+        let target = self.export_target;
+        let res = self.export_res;
+        let size = crate::export::output_size(&self.project, res.scale(&self.project));
+        let secs = self.out_duration();
+        let est = s.estimated_bytes(size, secs) as f64 / 1_048_576.0;
+        let dur = secs.round() as u64;
+        let tab = |id: &'static str,
+                   name: &'static str,
+                   label: &'static str,
+                   t: ExportTarget,
+                   cx: &mut Context<Self>| {
+            let on = target == t;
+            let fg = if on { ACCENT } else { MUTED };
+            v_flex()
+                .id(id)
+                .flex_1()
+                .cursor_pointer()
+                .child(
+                    h_flex()
+                        .h(px(44.))
+                        .gap(px(8.))
+                        .items_center()
+                        .justify_center()
+                        .child(icon(name, 16.0, fg))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(fg))
+                                .child(label),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(2.))
+                        .mx(px(8.))
+                        .rounded_full()
+                        .when(on, |d| d.bg(c(ACCENT))),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.export_target != t {
+                        haptic::tap();
+                    }
+                    this.export_target = t;
+                    this.fps_menu = false;
+                    cx.notify();
+                }))
+        };
+        let fmt = self.export_seg(
+            "vfmt",
+            [
+                ("MP4", s.format == VideoFormat::Mp4),
+                ("GIF", s.format == VideoFormat::Gif),
+            ],
+            cx,
+            |this, i, cx| {
+                this.export_settings.format = if i == 0 {
+                    VideoFormat::Mp4
+                } else {
+                    VideoFormat::Gif
+                };
+                cx.notify();
+            },
+        );
+        let fps_label = if s.format == VideoFormat::Gif {
+            format!("{} fps", s.effective_fps())
+        } else {
+            format!("{} fps", s.fps)
+        };
+        let fps_btn = div()
+            .relative()
+            .w_full()
+            .child(
+                h_flex()
+                    .id("vfps")
+                    .w_full()
+                    .h(px(36.))
+                    .px(px(14.))
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(10.))
+                    .raised_on(0x3a3a40)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover_bg(0x3a3a40)))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(fps_label),
+                    )
+                    .child(icon("chevron-down", 14.0, MUTED))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fps_menu = !this.fps_menu;
+                        cx.notify();
+                    })),
+            )
+            .when(self.fps_menu, |d| {
+                // Deferred so it paints above the Quality/Resolution rows laid out after it.
+                d.child(deferred(
+                    v_flex()
+                        .id("fps-menu")
+                        .occlude()
+                        .absolute()
+                        .top(px(40.))
+                        .left_0()
+                        .right_0()
+                        .p(px(4.))
+                        .rounded(px(10.))
+                        .floating(0x121214)
+                        .children([24u32, 30, 60].into_iter().map(|f| {
+                            h_flex()
+                                .id(("fps-opt", f as usize))
+                                .h(px(30.))
+                                .px(px(10.))
+                                .items_center()
+                                .justify_between()
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .hover(|s| s.raised())
+                                .child(format!("{f} fps"))
+                                .when(s.fps == f, |d| d.child(icon("check", 13.0, MUTED)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    haptic::tap();
+                                    this.export_settings.fps = f;
+                                    this.fps_menu = false;
+                                    cx.notify();
+                                }))
+                        })),
+                ))
+            });
+        let quality = self.export_seg(
+            "vq",
+            [
+                ("High", s.quality == Quality::High),
+                ("Medium", s.quality == Quality::Medium),
+                ("Low", s.quality == Quality::Low),
+            ],
+            cx,
+            |this, i, cx| {
+                this.export_settings.quality = [Quality::High, Quality::Medium, Quality::Low][i];
+                cx.notify();
+            },
+        );
+        let resolution = self.export_seg(
+            "vres",
+            [
+                ("Auto", res == Resolution::Auto),
+                ("720p", res == Resolution::P720),
+                ("1080p", res == Resolution::P1080),
+                ("4K", res == Resolution::P2160),
+            ],
+            cx,
+            |this, i, cx| {
+                this.export_res = [
+                    Resolution::Auto,
+                    Resolution::P720,
+                    Resolution::P1080,
+                    Resolution::P2160,
+                ][i];
+                cx.notify();
+            },
+        );
+        let stat = |name: &'static str, text: String| {
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(icon(name, 15.0, FAINT))
+                .child(text)
+        };
+        let (cta, cta_id) = match target {
+            ExportTarget::File => ("Export to file", "exp-file"),
+            ExportTarget::Clipboard => ("Copy to clipboard", "exp-clip"),
+        };
+        let body = v_flex()
+            .id("export-dialog")
+            .w(px(560.))
+            .rounded(px(22.))
+            .floating(0x1c1c1f)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(8.))
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Export"),
+                    )
+                    .child(
+                        div()
+                            .id("exp-x")
+                            .size(px(28.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.raised())
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(icon("x", 16.0, MUTED))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export_ui = ExportUi::Closed;
+                                this.fps_menu = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(ca(0xffffff12))
+                    .child(tab("tab-file", "file", "File", ExportTarget::File, cx))
+                    .child(tab(
+                        "tab-clip",
+                        "clipboard",
+                        "Clipboard",
+                        ExportTarget::Clipboard,
+                        cx,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .p(px(24.))
+                    .gap(px(22.))
+                    .child(
+                        h_flex()
+                            .gap(px(20.))
+                            .child(Self::export_field("Format", fmt))
+                            .child(Self::export_field("Frame rate", fps_btn)),
+                    )
+                    .child(Self::export_field("Quality", quality))
+                    .child(Self::export_field("Resolution", resolution)),
+            )
+            .child(
+                h_flex()
+                    .px(px(24.))
+                    .py(px(16.))
+                    .justify_between()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(ca(0xffffff12))
+                    .child(
+                        h_flex()
+                            .gap(px(20.))
+                            .text_size(px(13.))
+                            .text_color(c(MUTED))
+                            .child(stat("video", format!("{:02}:{:02}", dur / 60, dur % 60)))
+                            .child(stat("monitor", format!("{} x {}", size.0, size.1)))
+                            .child(stat("hard-drive", format!("~{est:.1} MB"))),
+                    )
+                    .child(
+                        div()
+                            .id(cta_id)
+                            .h(px(38.))
+                            .px(px(18.))
+                            .rounded(px(10.))
+                            .flex()
+                            .items_center()
+                            .raised_on(ACCENT)
+                            .text_color(c(ON_ACCENT))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::hover_bg(ACCENT)))
+                            .active(|s| s.opacity(0.85))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(cta)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fps_menu = false;
+                                match target {
+                                    ExportTarget::File => {
+                                        this.export_ui = ExportUi::Closed;
+                                        cx.notify();
+                                        this.export_via_panel(cx);
+                                    }
+                                    ExportTarget::Clipboard => this.export_video_to_clipboard(cx),
+                                }
+                            })),
+                    ),
+            );
+        self.modal(body)
+            .id("export-scrim")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.export_ui = ExportUi::Closed;
+                this.fps_menu = false;
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn confirm_dialogs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1018,7 +1184,7 @@ impl Editor {
                         .p_5()
                         .gap_3()
                         .rounded(px(16.))
-                        .bg(c(0x2a2a2e))
+                        .floating(0x1c1c1f)
                         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Annotations Will Be Applied"))
                         .child(div().text_size(px(12.)).text_color(c(MUTED)).child("Drawings and other annotations will be permanently flattened into this capture and can no longer be edited after switching to Motion. Existing Motion text layers are not affected."))
                         .child(
@@ -1075,31 +1241,54 @@ impl Editor {
         for (i, d) in self.export_dialog(cx).into_iter().enumerate() {
             out.push(animate(d, format!("export-{export_key}-{i}"), 200, 8.0));
         }
+        if self.crop_mode {
+            out.push(animate(self.crop_modal(cx), "crop".into(), 200, 8.0));
+        }
         for (i, d) in self.confirm_dialogs(cx).into_iter().enumerate() {
             out.push(animate(d, format!("confirm-{i}"), 200, 8.0));
         }
-        if let Some((msg, at)) = &self.toast {
+        if let Some((tone, msg, at)) = &self.toast {
             let toast = div()
                 .absolute()
-                .bottom(px(84.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
+                .bottom(px(20.))
+                .right(px(20.))
                 .child(
                     h_flex()
-                        .max_w(px(560.))
-                        .px_4()
-                        .py_2()
-                        .gap_2()
+                        .max_w(px(520.))
+                        .h(px(44.))
+                        .pl(px(if *tone == ToastTone::Success {
+                            14.
+                        } else {
+                            18.
+                        }))
+                        .pr(px(18.))
+                        .gap(px(10.))
                         .items_center()
-                        .rounded(px(10.))
-                        .bg(c(0x09090b))
-                        .border_1()
-                        .border_color(c(0x27272a))
-                        .shadow_lg()
-                        .text_size(px(12.))
-                        .child(msg.clone()),
+                        .rounded(px(13.))
+                        .floating(0x0b0b0c)
+                        .when(*tone == ToastTone::Success, |d| {
+                            d.child(
+                                div()
+                                    .size(px(18.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(c(0x3f9142))
+                                    .child(icon("check", 11.0, 0x0b0b0c)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(0xd4d4d8))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(msg.clone()),
+                        ),
                 )
                 .into_any_element();
             out.push(animate(toast, format!("toast-{at:?}"), 220, 10.0));

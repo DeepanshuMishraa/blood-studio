@@ -20,6 +20,112 @@ pub enum CropHandle {
     SW,
 }
 
+pub const FULL_CROP: CropRect = CropRect {
+    x: 0.0,
+    y: 0.0,
+    w: 1.0,
+    h: 1.0,
+};
+
+/// Shape lock for the crop dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CropAspect {
+    #[default]
+    Any,
+    Original,
+    Wide,
+    Standard,
+    Square,
+    Portrait,
+}
+
+impl CropAspect {
+    pub const ALL: [CropAspect; 6] = [
+        CropAspect::Any,
+        CropAspect::Original,
+        CropAspect::Wide,
+        CropAspect::Standard,
+        CropAspect::Square,
+        CropAspect::Portrait,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CropAspect::Any => "Any",
+            CropAspect::Original => "Original",
+            CropAspect::Wide => "16:9",
+            CropAspect::Standard => "4:3",
+            CropAspect::Square => "1:1",
+            CropAspect::Portrait => "9:16",
+        }
+    }
+
+    /// Width over height in pixels; None when free.
+    pub fn ratio(self, source: f32) -> Option<f32> {
+        match self {
+            CropAspect::Any => None,
+            CropAspect::Original => Some(source),
+            CropAspect::Wide => Some(16.0 / 9.0),
+            CropAspect::Standard => Some(4.0 / 3.0),
+            CropAspect::Square => Some(1.0),
+            CropAspect::Portrait => Some(9.0 / 16.0),
+        }
+    }
+}
+
+/// Bend a freely dragged crop rect back to width/height `k` (fraction units), anchored on the
+/// side or corner opposite the dragged handle of `old`.
+pub fn lock_aspect(r: CropRect, handle: CropHandle, k: f32, old: CropRect) -> CropRect {
+    use CropHandle as H;
+    let mut r = r;
+    match handle {
+        H::Move => {}
+        H::N | H::S => {
+            let mut h = r.h.min(1.0 / k);
+            let w = (h * k).min(1.0);
+            h = w / k;
+            let cx0 = old.x + old.w / 2.0;
+            r.w = w;
+            r.x = (cx0 - w / 2.0).clamp(0.0, 1.0 - w);
+            if handle == H::N {
+                r.y = (old.y + old.h - h).max(0.0);
+            }
+            r.h = h;
+        }
+        H::E | H::W => {
+            let mut w = r.w.min(k);
+            let h = (w / k).min(1.0);
+            w = h * k;
+            let cy0 = old.y + old.h / 2.0;
+            r.h = h;
+            r.y = (cy0 - h / 2.0).clamp(0.0, 1.0 - h);
+            if handle == H::W {
+                r.x = (old.x + old.w - w).max(0.0);
+            }
+            r.w = w;
+        }
+        H::NW | H::NE | H::SW | H::SE => {
+            let west = matches!(handle, H::NW | H::SW);
+            let north = matches!(handle, H::NW | H::NE);
+            let ax = if west { old.x + old.w } else { old.x };
+            let ay = if north { old.y + old.h } else { old.y };
+            let max_w = if west { ax } else { 1.0 - ax };
+            let max_h = if north { ay } else { 1.0 - ay };
+            let mut w = r.w.min(max_w);
+            let mut h = w / k;
+            if h > max_h {
+                h = max_h;
+                w = h * k;
+            }
+            r.w = w;
+            r.h = h;
+            r.x = if west { ax - w } else { ax };
+            r.y = if north { ay - h } else { ay };
+        }
+    }
+    r
+}
+
 const TOOL_SIZE: f32 = 32.0;
 const TEXT_PLACEHOLDER: &str = "Add text";
 const TEXT_SIZES: [f32; 9] = [16.0, 24.0, 32.0, 40.0, 56.0, 72.0, 96.0, 128.0, 160.0];
@@ -66,22 +172,27 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .bg(if on { c(ACCENT) } else { ca(0x00000000) })
-                .when(!on, |d| d.hover(|s| s.bg(c(0x3a3a40))))
+                .when(on, |d| d.raised_on(ACCENT))
+                .when(!on, |d| d.hover(|s| s.raised()))
                 .active(|s| s.opacity(0.8))
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(icon(name, 16.0, if on { ON_ACCENT } else { MUTED }))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
         };
-        let sep = || div().w(px(1.)).h(px(18.)).mx(px(3.)).bg(c(0x3f3f46));
+        let sep = || div().w(px(1.)).h(px(18.)).mx(px(3.)).bg(ca(0xffffff14));
         let shapes_on = matches!(self.tool, Tool::Shape(_));
+        // Always the shape the button will draw: the active one, else the last used.
         let shape_icon = match self.tool {
-            Tool::Shape(ShapeKind::Ellipse) => "circle",
-            Tool::Shape(ShapeKind::Line) => "minus",
-            Tool::Shape(ShapeKind::Arrow) => "arrow-up-right",
-            Tool::Shape(ShapeKind::Rect) => "square",
-            _ => "triangle",
+            Tool::Shape(k) => k,
+            _ => self.last_shape,
+        };
+        let shape_icon = match shape_icon {
+            ShapeKind::Ellipse => "circle",
+            ShapeKind::Line => "minus",
+            ShapeKind::Arrow => "arrow-up-right",
+            ShapeKind::Rect => "square",
         };
         let (t_select, t_shapes, t_text, t_blur, t_spot, t_pen, t_hl) = (
             tip("Select", C::ToolSelect),
@@ -103,10 +214,7 @@ impl Editor {
             .gap(px(4.))
             .p(px(6.))
             .rounded(px(16.))
-            .bg(c(PANEL))
-            .border_1()
-            .border_color(c(0x323238))
-            .shadow_lg()
+            .floating(PANEL)
             .items_center()
             .child(
                 tool_btn(
@@ -121,9 +229,14 @@ impl Editor {
             .child(
                 tool_btn("t-shapes", shape_icon, shapes_on, t_shapes).on_click(cx.listener(
                     |this, e: &ClickEvent, _, cx| {
-                        this.menu = Some(Popup::Shapes);
-                        this.menu_pos = e.position();
-                        cx.notify();
+                        // First click picks the shape tool; clicking it again offers the others.
+                        if matches!(this.tool, Tool::Shape(_)) {
+                            this.menu = Some(Popup::Shapes);
+                            this.menu_pos = e.position();
+                            cx.notify();
+                        } else {
+                            this.set_tool(Tool::Shape(this.last_shape), cx);
+                        }
                     },
                 )),
             )
@@ -501,7 +614,11 @@ impl Editor {
         else {
             return None;
         };
-        let shown = if text.is_empty() { TEXT_PLACEHOLDER } else { text };
+        let shown = if text.is_empty() {
+            TEXT_PLACEHOLDER
+        } else {
+            text
+        };
         self.app
             .renderer
             .text_box_norm(*style, shown, *size, self.canvas_aspect())
@@ -552,10 +669,15 @@ impl Editor {
     }
 
     pub fn begin_text_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.project.annotations.iter().find(|a| a.id == id).and_then(|a| match &a.kind {
-            AnnotationKind::Text { text, .. } => Some(text.clone()),
-            _ => None,
-        });
+        let current = self
+            .project
+            .annotations
+            .iter()
+            .find(|a| a.id == id)
+            .and_then(|a| match &a.kind {
+                AnnotationKind::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            });
         let Some(current) = current else { return };
         self.selected_annotation = Some(id);
         self.text_menu = None;
@@ -569,10 +691,13 @@ impl Editor {
 
     /// Close the text box. A box left empty is removed rather than kept as an invisible layer.
     pub fn end_text_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.editing_text.take() else { return };
+        let Some(id) = self.editing_text.take() else {
+            return;
+        };
         self.text_menu = None;
         let empty = self.project.annotations.iter().any(|a| {
-            a.id == id && matches!(&a.kind, AnnotationKind::Text { text, .. } if text.trim().is_empty())
+            a.id == id
+                && matches!(&a.kind, AnnotationKind::Text { text, .. } if text.trim().is_empty())
         });
         if empty {
             self.project.annotations.retain(|a| a.id != id);
@@ -696,13 +821,15 @@ impl Editor {
             .child(grip(true))
             .child(grip(false));
         if editing {
+            // Match the faces the renderer paints with (bundled Geist).
             let font = match style {
-                TextFace::Mono => Some("Menlo"),
-                _ => None,
+                TextFace::Mono => Some(MONO),
+                TextFace::Simple | TextFace::Bold => Some(SANS),
+                TextFace::Rounded => None,
             };
             let weight = match style {
                 TextFace::Bold => FontWeight::BOLD,
-                _ => FontWeight::NORMAL,
+                _ => FontWeight::MEDIUM,
             };
             let caret_x = if text.is_empty() { pad } else { bw - pad };
             boxed = boxed
@@ -741,33 +868,24 @@ impl Editor {
                 )
                 // The real input stays focused for typing and IME but is not drawn: the
                 // canvas shows the text exactly as it will export.
-                .child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .opacity(0.)
-                        .child(
-                            gpui_kit::component::input::Input::new(&self.text_input)
-                                .appearance(false),
-                        ),
-                );
+                .child(div().absolute().size_full().opacity(0.).child(
+                    gpui_kit::component::input::Input::new(&self.text_input).appearance(false),
+                ));
         }
         let mut out = vec![boxed.into_any_element()];
         if editing {
             // Above the box, or below it when there's no room on top.
-            let bar_y = if by - 48.0 >= 0.0 { by - 48.0 } else { by + bh + 10.0 };
+            let bar_y = if by - 48.0 >= 0.0 {
+                by - 48.0
+            } else {
+                by + bh + 10.0
+            };
             out.push(self.text_style_bar(bx, bar_y, a, cx));
         }
         out
     }
 
-    fn text_style_bar(
-        &self,
-        x: f32,
-        y: f32,
-        a: &Annotation,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn text_style_bar(&self, x: f32, y: f32, a: &Annotation, cx: &mut Context<Self>) -> AnyElement {
         let AnnotationKind::Text {
             size, color, style, ..
         } = &a.kind
@@ -794,7 +912,11 @@ impl Editor {
                 .child(body)
                 .child(icon("chevron-down", 12.0, MUTED))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.text_menu = if this.text_menu == Some(menu) { None } else { Some(menu) };
+                    this.text_menu = if this.text_menu == Some(menu) {
+                        None
+                    } else {
+                        Some(menu)
+                    };
                     cx.notify();
                 }))
         };
@@ -803,7 +925,7 @@ impl Editor {
             div()
                 .size(px(d))
                 .rounded_full()
-                .bg(c(col.u32()))
+                .bg(raw(col.u32()))
                 .border_1()
                 .border_color(ca(0xffffff40))
         };
@@ -830,19 +952,25 @@ impl Editor {
                     0.0,
                     v_flex()
                         .children(
-                            [TextFace::Simple, TextFace::Bold, TextFace::Mono, TextFace::Rounded]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, f)| {
-                                    let label = div()
-                                        .when(f == TextFace::Bold, |d| d.font_weight(FontWeight::BOLD))
-                                        .when(f == TextFace::Mono, |d| d.font_family("Menlo"))
-                                        .child(face_name(f));
-                                    row(("tx-face", i), f == style, label.into_any_element())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.edit_text_kind(id, cx, |s, _, _| *s = f)
-                                        }))
-                                }),
+                            [
+                                TextFace::Simple,
+                                TextFace::Bold,
+                                TextFace::Mono,
+                                TextFace::Rounded,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, f)| {
+                                let label = div()
+                                    .when(f == TextFace::Bold, |d| d.font_weight(FontWeight::BOLD))
+                                    .when(f == TextFace::Mono, |d| d.font_family(MONO))
+                                    .child(face_name(f));
+                                row(("tx-face", i), f == style, label.into_any_element()).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.edit_text_kind(id, cx, |s, _, _| *s = f)
+                                    }),
+                                )
+                            }),
                         )
                         .into_any_element(),
                 ),
@@ -855,9 +983,11 @@ impl Editor {
                                 (sz - size).abs() < 0.5,
                                 div().child(format!("{}", sz as i32)).into_any_element(),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.edit_text_kind(id, cx, |_, s, _| *s = sz)
-                            }))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.edit_text_kind(id, cx, |_, s, _| *s = sz)
+                                },
+                            ))
                         }))
                         .into_any_element(),
                 ),
@@ -878,7 +1008,11 @@ impl Editor {
                                 .justify_center()
                                 .cursor_pointer()
                                 .border_2()
-                                .border_color(if col == color { c(ACCENT) } else { ca(0x00000000) })
+                                .border_color(if col == color {
+                                    c(ACCENT)
+                                } else {
+                                    ca(0x00000000)
+                                })
                                 .child(dot(col, 18.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.edit_text_kind(id, cx, |_, _, cl| *cl = col)
@@ -929,10 +1063,17 @@ impl Editor {
                     .child(trigger(
                         "tx-size",
                         TextMenu::Size,
-                        div().w(px(24.)).child(format!("{}", size as i32)).into_any_element(),
+                        div()
+                            .w(px(24.))
+                            .child(format!("{}", size as i32))
+                            .into_any_element(),
                     ))
                     .child(sep())
-                    .child(trigger("tx-color", TextMenu::Color, dot(color, 16.0).into_any_element())),
+                    .child(trigger(
+                        "tx-color",
+                        TextMenu::Color,
+                        dot(color, 16.0).into_any_element(),
+                    )),
             )
             .children(dropdown)
             .into_any_element()
@@ -964,220 +1105,492 @@ impl Editor {
         if self.crop_mode {
             self.crop_mode = false;
         } else {
-            self.crop_rect = self.project.appearance.crop.unwrap_or(CropRect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            });
+            self.crop_rect = self.project.appearance.crop.unwrap_or(FULL_CROP);
             self.crop_mode = true;
+            self.crop_aspect_open = false;
+            self.crop_dims_dirty = true;
             self.playing = None;
+            self.prepare_crop_still(cx);
         }
         self.dirty = true;
         cx.notify();
     }
 
-    pub fn crop_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The image shown in the crop dialog: the screenshot itself, or a video frame.
+    fn prepare_crop_still(&mut self, cx: &mut Context<Self>) {
+        if !self.is_video() {
+            self.crop_still = Some(crate::store::screenshot_file(&self.dir));
+            return;
+        }
+        if self.crop_still.as_ref().is_some_and(|p| p.exists()) {
+            return;
+        }
+        let video = crate::store::screen_video(&self.dir);
+        let (sw, sh) = (self.project.source.width, self.project.source.height);
+        let t = self
+            .project
+            .segments
+            .first()
+            .map(|s| s.start)
+            .unwrap_or(0.0);
+        let name = self
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "capture".into());
+        let out = std::env::temp_dir().join(format!("rec-crop-{name}.png"));
+        cx.spawn(async move |this, cx| {
+            let o2 = out.clone();
+            let ok = cx
+                .background_spawn(async move {
+                    let scale = (1600.0 / sw.max(1) as f32).min(1.0);
+                    let (w, h) = ((sw as f32 * scale) as u32, (sh as f32 * scale) as u32);
+                    crate::media::frame_at(&video, t, w.max(2), h.max(2))
+                        .is_some_and(|pm| pm.save_png(&o2).is_ok())
+                })
+                .await;
+            let _ = this.update(cx, |ed, cx| {
+                if ok {
+                    ed.crop_still = Some(out);
+                } else {
+                    ed.toast(
+                        "Could not read a frame for the crop preview. The crop itself still works on Save.".into(),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_crop(&mut self, cx: &mut Context<Self>) {
         let r = self.crop_rect;
+        let full = r.x <= 0.001 && r.y <= 0.001 && r.w >= 0.999 && r.h >= 0.999;
+        self.crop_mode = false;
+        self.edit(cx, |p| {
+            p.appearance.crop = if full { None } else { Some(r) }
+        });
+    }
+
+    pub fn cancel_crop(&mut self, cx: &mut Context<Self>) {
+        self.crop_mode = false;
+        self.crop_aspect_open = false;
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Crop width/height in source pixels.
+    pub fn crop_px(&self) -> (u32, u32) {
         let (sw, sh) = (
             self.project.source.width as f32,
             self.project.source.height as f32,
         );
-        let (pw, ph) = ((r.w * sw).round() as i32, (r.h * sh).round() as i32);
+        (
+            (self.crop_rect.w * sw).round() as u32,
+            (self.crop_rect.h * sh).round() as u32,
+        )
+    }
+
+    /// Width-over-height of the crop in fraction units for the chosen aspect, if locked.
+    fn crop_k(&self) -> Option<f32> {
+        let (sw, sh) = (
+            self.project.source.width.max(1) as f32,
+            self.project.source.height.max(1) as f32,
+        );
+        self.crop_aspect.ratio(sw / sh).map(|r| r * sh / sw)
+    }
+
+    pub fn set_crop_aspect(&mut self, a: CropAspect, cx: &mut Context<Self>) {
+        self.crop_aspect = a;
+        self.crop_aspect_open = false;
+        if let Some(k) = self.crop_k() {
+            // Largest rect of that shape, centred on the current crop.
+            let (cx0, cy0) = (
+                self.crop_rect.x + self.crop_rect.w / 2.0,
+                self.crop_rect.y + self.crop_rect.h / 2.0,
+            );
+            let (mut w, mut h) = (1.0f32, 1.0 / k);
+            if h > 1.0 {
+                h = 1.0;
+                w = k;
+            }
+            self.crop_rect = CropRect {
+                x: (cx0 - w / 2.0).clamp(0.0, 1.0 - w),
+                y: (cy0 - h / 2.0).clamp(0.0, 1.0 - h),
+                w,
+                h,
+            };
+        }
+        self.crop_dims_dirty = true;
+        cx.notify();
+    }
+
+    /// Apply a typed width or height (source pixels), keeping the locked aspect.
+    pub fn apply_crop_dim(&mut self, width: bool, text: &str, cx: &mut Context<Self>) {
+        let Ok(v) = text.trim().parse::<f32>() else {
+            self.crop_dims_dirty = true;
+            cx.notify();
+            return;
+        };
+        let (sw, sh) = (
+            self.project.source.width.max(1) as f32,
+            self.project.source.height.max(1) as f32,
+        );
+        let mut r = self.crop_rect;
+        const MIN: f32 = 0.04;
+        if width {
+            r.w = (v / sw).clamp(MIN, 1.0);
+            if let Some(k) = self.crop_k() {
+                r.h = (r.w / k).min(1.0);
+                r.w = r.h * k;
+            }
+        } else {
+            r.h = (v / sh).clamp(MIN, 1.0);
+            if let Some(k) = self.crop_k() {
+                r.w = (r.h * k).min(1.0);
+                r.h = r.w / k;
+            }
+        }
+        r.x = r.x.min(1.0 - r.w).max(0.0);
+        r.y = r.y.min(1.0 - r.h).max(0.0);
+        self.crop_rect = r;
+        self.crop_dims_dirty = true;
+        cx.notify();
+    }
+
+    pub fn crop_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let r = self.crop_rect;
+        let (sw, sh) = (
+            self.project.source.width.max(1) as f32,
+            self.project.source.height.max(1) as f32,
+        );
+        // Fit the source into the stage measured last frame.
+        let fit = self.bounds_of(bkey("crop-stage", 0)).map(|b| {
+            let (aw, ah) = (f32::from(b.size.width), f32::from(b.size.height));
+            let aspect = sw / sh;
+            let (mut w, mut h) = (aw, aw / aspect);
+            if h > ah {
+                h = ah;
+                w = h * aspect;
+            }
+            ((aw - w) / 2.0, (ah - h) / 2.0, w, h)
+        });
         let handle = |h: CropHandle, l: f32, t: f32| {
             div()
                 .id(("crop-h", h as usize))
                 .absolute()
                 .left(relative(l))
                 .top(relative(t))
-                .ml(px(-6.))
-                .mt(px(-6.))
-                .size(px(12.))
+                .ml(px(-7.))
+                .mt(px(-7.))
+                .size(px(14.))
                 .rounded_full()
-                .bg(c(0xffffff))
-                .border_1()
-                .border_color(c(0x000000))
+                .bg(c(0x1c1c1f))
+                .border_2()
+                .border_color(c(0xffffff))
+                .cursor(match h {
+                    CropHandle::N | CropHandle::S => CursorStyle::ResizeUpDown,
+                    CropHandle::E | CropHandle::W => CursorStyle::ResizeLeftRight,
+                    _ => CursorStyle::Crosshair,
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
                         this.begin_crop_drag(h, e.position, cx)
                     }),
                 )
         };
-        let dim = |l: f32, t: f32, w: f32, h: f32| {
+        let shade = |l: f32, t: f32, w: f32, h: f32| {
             div()
                 .absolute()
                 .left(relative(l))
                 .top(relative(t))
                 .w(relative(w))
                 .h(relative(h))
-                .bg(ca(0x000000b0))
+                .bg(ca(0x000000a6))
         };
-        let _ = dim;
-        let cr = self.canvas_rect();
-        let pb = self.bounds_of(bkey("preview", 0));
-        let (ox, oy, w, h) = match (cr, pb) {
-            (Some(cr), Some(pb)) => (
-                f32::from(cr.origin.x - pb.origin.x),
-                f32::from(cr.origin.y - pb.origin.y),
-                f32::from(cr.size.width),
-                f32::from(cr.size.height),
-            ),
-            _ => (0.0, 0.0, 100.0, 100.0),
-        };
-        div()
-            .absolute()
-            .size_full()
+        let image = fit.map(|(ox, oy, w, h)| {
+            div()
+                .absolute()
+                .left(px(ox))
+                .top(px(oy))
+                .w(px(w))
+                .h(px(h))
+                .child(self.track(bkey("crop-area", 0)))
+                .children(
+                    self.crop_still
+                        .clone()
+                        .map(|p| img(p).absolute().size_full().object_fit(ObjectFit::Fill)),
+                )
+                .child(shade(0.0, 0.0, 1.0, r.y))
+                .child(shade(0.0, r.y + r.h, 1.0, 1.0 - r.y - r.h))
+                .child(shade(0.0, r.y, r.x, r.h))
+                .child(shade(r.x + r.w, r.y, 1.0 - r.x - r.w, r.h))
+                .child(
+                    div()
+                        .id("crop-box")
+                        .absolute()
+                        .left(relative(r.x))
+                        .top(relative(r.y))
+                        .w(relative(r.w))
+                        .h(relative(r.h))
+                        .border_2()
+                        .border_color(c(0xffffff))
+                        .cursor_move()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.begin_crop_drag(CropHandle::Move, e.position, cx)
+                            }),
+                        ),
+                )
+                .child(handle(CropHandle::NW, r.x, r.y))
+                .child(handle(CropHandle::NE, r.x + r.w, r.y))
+                .child(handle(CropHandle::SW, r.x, r.y + r.h))
+                .child(handle(CropHandle::SE, r.x + r.w, r.y + r.h))
+                .child(handle(CropHandle::N, r.x + r.w / 2.0, r.y))
+                .child(handle(CropHandle::S, r.x + r.w / 2.0, r.y + r.h))
+                .child(handle(CropHandle::W, r.x, r.y + r.h / 2.0))
+                .child(handle(CropHandle::E, r.x + r.w, r.y + r.h / 2.0))
+        });
+        let dim_field =
+            |label: &'static str, input: &Entity<gpui_kit::component::input::InputState>| {
+                h_flex()
+                    .w(px(112.))
+                    .h(px(34.))
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(px(10.))
+                    .bg(c(0x2a2a2e))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(FAINT))
+                            .child(label),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            gpui_kit::component::input::Input::new(input)
+                                .appearance(false)
+                                .text_size(px(13.)),
+                        ),
+                    )
+            };
+        let aspect_menu = div()
+            .relative()
             .child(
-                div()
-                    .absolute()
-                    .left(px(ox))
-                    .top(px(oy))
-                    .w(px(w))
-                    .h(px(h))
-                    .child(self.track(bkey("crop-area", 0)))
+                h_flex()
+                    .id("crop-aspect")
+                    .h(px(34.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.raised())
+                    .when(self.crop_aspect_open, |d| d.bg(c(0x2a2a2e)))
+                    .child(icon("layout-template", 15.0, MUTED))
                     .child(
                         div()
-                            .absolute()
-                            .left(relative(0.0))
-                            .top(relative(0.0))
-                            .w(relative(1.0))
-                            .h(relative(r.y))
-                            .bg(ca(0x000000b0)),
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.crop_aspect.label()),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(0.0))
-                            .top(relative(r.y + r.h))
-                            .w(relative(1.0))
-                            .h(relative(1.0 - r.y - r.h))
-                            .bg(ca(0x000000b0)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(0.0))
-                            .top(relative(r.y))
-                            .w(relative(r.x))
-                            .h(relative(r.h))
-                            .bg(ca(0x000000b0)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(r.x + r.w))
-                            .top(relative(r.y))
-                            .w(relative(1.0 - r.x - r.w))
-                            .h(relative(r.h))
-                            .bg(ca(0x000000b0)),
-                    )
-                    .child(
-                        div()
-                            .id("crop-box")
-                            .absolute()
-                            .left(relative(r.x))
-                            .top(relative(r.y))
-                            .w(relative(r.w))
-                            .h(relative(r.h))
-                            .border_2()
-                            .border_color(c(0xffffff))
-                            .cursor_move()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                                    this.begin_crop_drag(CropHandle::Move, e.position, cx)
-                                }),
-                            ),
-                    )
-                    .child(handle(CropHandle::NW, r.x, r.y))
-                    .child(handle(CropHandle::NE, r.x + r.w, r.y))
-                    .child(handle(CropHandle::SW, r.x, r.y + r.h))
-                    .child(handle(CropHandle::SE, r.x + r.w, r.y + r.h))
-                    .child(handle(CropHandle::N, r.x + r.w / 2.0, r.y))
-                    .child(handle(CropHandle::S, r.x + r.w / 2.0, r.y + r.h))
-                    .child(handle(CropHandle::W, r.x, r.y + r.h / 2.0))
-                    .child(handle(CropHandle::E, r.x + r.w, r.y + r.h / 2.0)),
+                    .child(icon("chevron-down", 13.0, MUTED))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.crop_aspect_open = !this.crop_aspect_open;
+                        cx.notify();
+                    })),
+            )
+            .when(self.crop_aspect_open, |d| {
+                // Deferred so it paints above the image stage laid out after it.
+                d.child(deferred(
+                    v_flex()
+                        .id("aspect-menu")
+                        .occlude()
+                        .absolute()
+                        .top(px(40.))
+                        .left_0()
+                        .w(px(160.))
+                        .p(px(4.))
+                        .rounded(px(10.))
+                        .floating(0x121214)
+                        .children(CropAspect::ALL.into_iter().enumerate().map(|(i, a)| {
+                            h_flex()
+                                .id(("aspect", i))
+                                .h(px(30.))
+                                .px(px(10.))
+                                .items_center()
+                                .justify_between()
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .hover(|s| s.raised())
+                                .child(a.label())
+                                .when(self.crop_aspect == a, |d| {
+                                    d.child(icon("check", 13.0, MUTED))
+                                })
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.set_crop_aspect(a, cx)),
+                                )
+                        })),
+                ))
+            });
+        let header = h_flex()
+            .h(px(60.))
+            .px(px(16.))
+            .items_center()
+            .child(
+                h_flex().flex_1().child(
+                    h_flex()
+                        .id("crop-reset")
+                        .h(px(32.))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .child(icon("rotate-ccw", 16.0, MUTED))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Reset"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.crop_rect = FULL_CROP;
+                            this.crop_aspect = CropAspect::Any;
+                            this.crop_dims_dirty = true;
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
                 h_flex()
-                    .absolute()
-                    .bottom(px(8.))
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .p(px(6.))
-                            .rounded(px(12.))
-                            .bg(c(0x0c0c0e))
-                            .items_center()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .text_size(px(11.))
-                                    .text_color(c(MUTED))
-                                    .child(format!("{pw} x {ph}")),
-                            )
-                            .child(self.crop_btn("crop-reset", "Reset", false, cx, |this, cx| {
-                                this.crop_rect = CropRect {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    w: 1.0,
-                                    h: 1.0,
-                                };
-                                cx.notify();
-                            }))
-                            .child(
-                                self.crop_btn("crop-cancel", "Cancel", false, cx, |this, cx| {
-                                    this.crop_mode = false;
-                                    this.dirty = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.crop_btn(
-                                "crop-save",
-                                "Save changes",
-                                true,
-                                cx,
-                                |this, cx| {
-                                    let r = this.crop_rect;
-                                    let full = r.x <= 0.001
-                                        && r.y <= 0.001
-                                        && r.w >= 0.999
-                                        && r.h >= 0.999;
-                                    this.crop_mode = false;
-                                    this.edit(cx, |p| {
-                                        p.appearance.crop = if full { None } else { Some(r) }
-                                    });
-                                },
-                            )),
-                    ),
+                    .gap(px(10.))
+                    .items_center()
+                    .child(dim_field("W", &self.crop_w_input))
+                    .child(dim_field("H", &self.crop_h_input))
+                    .child(aspect_menu),
             )
-    }
-
-    fn crop_btn(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        primary: bool,
-        cx: &mut Context<Self>,
-        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        div()
-            .id(id)
-            .h(px(26.))
-            .px_3()
-            .rounded(px(8.))
-            .flex()
+            .child(
+                h_flex().flex_1().justify_end().child(
+                    div()
+                        .id("crop-x")
+                        .size(px(30.))
+                        .rounded(px(9.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.raised())
+                        .child(icon("x", 18.0, MUTED))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_crop(cx))),
+                ),
+            );
+        let footer = h_flex()
+            .h(px(62.))
+            .px(px(16.))
             .items_center()
-            .text_size(px(11.))
-            .cursor_pointer()
-            .bg(c(if primary { ACCENT } else { STACK }))
-            .text_color(c(if primary { 0x04141e } else { TEXT }))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+            .justify_between()
+            .child(
+                h_flex()
+                    .id("crop-cancel")
+                    .h(px(34.))
+                    .px(px(14.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(10.))
+                    .raised_on(0x3a3a40)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover_bg(0x3a3a40)))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(FAINT))
+                            .child("ESC"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_crop(cx))),
+            )
+            .child(
+                h_flex()
+                    .id("crop-save")
+                    .h(px(34.))
+                    .px(px(14.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(10.))
+                    .raised_on(ACCENT)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover_bg(ACCENT)))
+                    .active(|s| s.opacity(0.85))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ON_ACCENT))
+                            .child("Save changes"),
+                    )
+                    .child(icon("corner-down-left", 15.0, ON_ACCENT))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_crop(cx))),
+            );
+        div()
+            .id("crop-scrim")
+            .absolute()
+            .size_full()
+            // Clear the title bar so the traffic lights stay free.
+            .pt(px(52.))
+            .pb(px(28.))
+            .px(px(40.))
+            .flex()
+            .justify_center()
+            .bg(ca(0x000000a0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(1040.))
+                    .h_full()
+                    .max_h(px(780.))
+                    .rounded(px(18.))
+                    .floating(0x1c1c1f)
+                    .child(header)
+                    .child(
+                        div()
+                            .flex_1()
+                            .relative()
+                            .mx(px(28.))
+                            .my(px(4.))
+                            .child(self.track(bkey("crop-stage", 0)))
+                            .children(image),
+                    )
+                    .child(footer),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.crop_aspect_open {
+                        this.crop_aspect_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .into_any_element()
     }
 
@@ -1231,7 +1644,11 @@ impl Editor {
             }
             _ => {}
         }
+        if let Some(k) = self.crop_k() {
+            r = lock_aspect(r, handle, k, self.crop_rect);
+        }
         self.crop_rect = r;
+        self.crop_dims_dirty = true;
         cx.notify();
     }
 
@@ -1256,9 +1673,11 @@ impl Editor {
             return;
         }
         match k {
+            "enter" if self.crop_mode => self.save_crop(cx),
             "escape" => {
                 if self.crop_mode {
                     self.crop_mode = false;
+                    self.crop_aspect_open = false;
                     self.dirty = true;
                 }
                 self.tool = Tool::Select;
@@ -1362,5 +1781,95 @@ impl Editor {
     #[allow(dead_code)]
     fn unused_v(&self) -> impl IntoElement {
         v_flex()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: gpui exports its own `test` attribute.
+    use super::{CropHandle, lock_aspect};
+    use crate::project::CropRect;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    fn inside(r: CropRect) -> bool {
+        r.x >= -1e-4 && r.y >= -1e-4 && r.x + r.w <= 1.0 + 1e-4 && r.y + r.h <= 1.0 + 1e-4
+    }
+
+    #[test]
+    fn corner_drag_keeps_ratio_and_opposite_corner() {
+        let old = CropRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.4,
+            h: 0.4,
+        };
+        let dragged = CropRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.5,
+            h: 0.3,
+        };
+        let r = lock_aspect(dragged, CropHandle::SE, 1.0, old);
+        assert!(approx(r.w / r.h, 1.0));
+        assert!(approx(r.x, 0.2) && approx(r.y, 0.2));
+        assert!(inside(r));
+    }
+
+    #[test]
+    fn north_west_drag_stays_anchored_bottom_right() {
+        let old = CropRect {
+            x: 0.3,
+            y: 0.3,
+            w: 0.4,
+            h: 0.4,
+        };
+        let dragged = CropRect {
+            x: 0.0,
+            y: 0.25,
+            w: 0.7,
+            h: 0.45,
+        };
+        let r = lock_aspect(dragged, CropHandle::NW, 2.0, old);
+        assert!(approx(r.w / r.h, 2.0));
+        assert!(approx(r.x + r.w, 0.7) && approx(r.y + r.h, 0.7));
+        assert!(inside(r));
+    }
+
+    #[test]
+    fn locked_rect_never_leaves_the_image() {
+        for (i, handle) in [
+            CropHandle::N,
+            CropHandle::S,
+            CropHandle::E,
+            CropHandle::W,
+            CropHandle::NE,
+            CropHandle::NW,
+            CropHandle::SE,
+            CropHandle::SW,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for k in [0.5f32, 1.0, 1.7, 3.0] {
+                let old = CropRect {
+                    x: 0.1,
+                    y: 0.15,
+                    w: 0.6,
+                    h: 0.5,
+                };
+                let dragged = CropRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                };
+                let r = lock_aspect(dragged, handle, k, old);
+                assert!(inside(r), "case {i} k {k}: {r:?}");
+                assert!(approx(r.w / r.h, k), "case {i} k {k}: {r:?}");
+            }
+        }
     }
 }

@@ -91,7 +91,7 @@ impl Editor {
                     .h(px(110.))
                     .rounded(px(10.))
                     .overflow_hidden()
-                    .bg(c(0x101012))
+                    .sunken()
                     .child(thumb)
                     .child(
                         div()
@@ -125,11 +125,135 @@ impl Editor {
             .child(self.slider(Param::RotX, cx))
             .child(self.slider(Param::RotY, cx))
             .child(self.slider(Param::RotZ, cx));
+        let selected = match self.sel {
+            Some(Sel::Zoom(i)) if mode != ZoomMode::None && motion => {
+                self.project.zoom.blocks.get(i).copied().map(|b| (i, b))
+            }
+            _ => None,
+        };
+        let focus = selected.map(|(i, b)| {
+            let picker = self.zoom_focus_picker(i, b, cx);
+            self.section("zoom-focus", "Zoom point", picker, cx)
+        });
         v_flex()
             .gap_4()
             .child(self.section("zoom", "Zoom", body, cx))
+            .children(focus)
             .child(self.section("position", "Position", position, cx))
             .child(self.section("rotation", "Rotation", rotation, cx))
+    }
+
+    /// Where the selected zoom block looks: drag on the frame to pin it, or follow the cursor.
+    fn zoom_focus_picker(
+        &self,
+        i: usize,
+        b: ZoomBlock,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let key = bkey("posgrid", PosTarget::ZoomFocus as u32);
+        let (sw, sh) = (
+            self.project.source.width.max(1) as f32,
+            self.project.source.height.max(1) as f32,
+        );
+        // Match the source shape so pad fractions are source fractions.
+        let w = self
+            .bounds_of(key)
+            .map(|r| f32::from(r.size.width))
+            .unwrap_or(260.0);
+        let h = (w * sh / sw).clamp(80.0, 240.0);
+        let thumb = self.dir.join("thumb.png");
+        let following = b.focus.is_none();
+        let (fx, fy) = b.focus.unwrap_or((0.5, 0.5));
+        // Visible area at this block's zoom, kept inside the frame.
+        let vw = (1.0 / b.scale.max(1.0)).min(1.0);
+        let (vx, vy) = (
+            (fx - vw / 2.0).clamp(0.0, 1.0 - vw),
+            (fy - vw / 2.0).clamp(0.0, 1.0 - vw),
+        );
+        let pad = div()
+            .id("zoom-focus")
+            .relative()
+            .w_full()
+            .h(px(h))
+            .rounded(px(8.))
+            .sunken()
+            .cursor_crosshair()
+            .child(self.track(key))
+            .when(thumb.exists(), |d| {
+                d.child(
+                    img(thumb)
+                        .absolute()
+                        .size_full()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Fill),
+                )
+            })
+            .when(!following, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(relative(vx))
+                        .top(relative(vy))
+                        .w(relative(vw))
+                        .h(relative(vw))
+                        .rounded(px(4.))
+                        .border_2()
+                        .border_color(c(0xffffff))
+                        .bg(ca(0xffffff14)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(fx))
+                        .top(relative(fy))
+                        .ml(px(-7.))
+                        .mt(px(-7.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .border_2()
+                        .border_color(c(0xffffff)),
+                )
+            })
+            .when(following, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.))
+                                .bg(ca(0x000000a0))
+                                .text_size(px(10.))
+                                .text_color(c(TEXT))
+                                .child("Following cursor · click to pin"),
+                        ),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.sel = Some(Sel::Zoom(i));
+                    this.show_zoom_block(i, cx);
+                    this.begin_position(PosTarget::ZoomFocus, e.position, cx)
+                }),
+            );
+        v_flex().gap_2().child(pad).child(self.toggle_row(
+            "zoom-follow",
+            "Follow cursor",
+            following,
+            cx,
+            move |p, v| {
+                if let Some(b) = p.zoom.blocks.get_mut(i) {
+                    b.focus = if v { None } else { Some((0.5, 0.5)) };
+                }
+            },
+        ))
     }
 
     pub fn set_zoom_mode(&mut self, m: ZoomMode, cx: &mut Context<Self>) {
@@ -161,14 +285,14 @@ impl Editor {
             .h(px(30.))
             .px_2()
             .rounded(px(8.))
-            .bg(c(STACK))
+            .sunken()
             .child(
                 div()
                     .id(id)
                     .size(px(20.))
                     .rounded(px(5.))
                     .cursor_pointer()
-                    .bg(c(color.u32()))
+                    .bg(raw(color.u32()))
                     .border_1()
                     .border_color(c(0x71717a))
                     .on_click(
@@ -200,8 +324,9 @@ impl Editor {
         let rows = ["None", "Color", "Gradient", "Wallpapers", "Image"];
         v_flex()
             .rounded(px(8.))
-            .overflow_hidden()
-            .bg(c(0x2e2e33))
+            .p(px(2.))
+            .gap(px(2.))
+            .sunken()
             .children(rows.into_iter().map(|row| {
                 let on = sel == row;
                 let body: Option<AnyElement> = if on {
@@ -222,9 +347,11 @@ impl Editor {
                             .items_center()
                             .text_size(px(11.))
                             .cursor_pointer()
-                            .bg(c(if on { 0x4a4a52 } else { 0x2e2e33 }))
+                            .rounded(px(6.))
+                            .when(on, |d| d.raised())
                             .text_color(c(if on { TEXT } else { MUTED }))
-                            .hover(|s| s.bg(c(0x44444b)))
+                            .hover(|s| s.text_color(c(TEXT)))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(row)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_fill_kind(is_cam, row, cx)
@@ -300,8 +427,8 @@ impl Editor {
                                     .border_color(c(0x52525b))
                                     .bg(linear_gradient(
                                         135.,
-                                        linear_color_stop(c(a.u32()), 0.),
-                                        linear_color_stop(c(b.u32()), 1.),
+                                        linear_color_stop(raw(a.u32()), 0.),
+                                        linear_color_stop(raw(b.u32()), 1.),
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_fill(is_cam, Fill::Gradient { from: a, to: b }, cx)
@@ -337,9 +464,10 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .bg(c(0x52525b))
-                    .hover(|s| s.bg(c(0x63636c)))
+                    .raised_on(0x52525b)
+                    .hover(|s| s.bg(style::hover_bg(0x52525b)))
                     .active(|s| s.opacity(0.8))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(icon(
                         if expanded {
                             "chevron-up"
@@ -368,8 +496,10 @@ impl Editor {
                         .border_2()
                         .border_color(c(if on { ACCENT } else { 0x3f3f46 }))
                         .bg(c(0x1f1f23))
+                        .shadow(style::lift())
                         .hover(move |s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
                         .active(|s| s.opacity(0.85))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(img(path).size_full().object_fit(ObjectFit::Cover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_fill(is_cam, Fill::Wallpaper(i), cx)
@@ -405,12 +535,13 @@ impl Editor {
                             })
                             .h(px(28.))
                             .rounded(px(8.))
-                            .bg(c(STACK))
+                            .raised()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(STACK_HOVER)))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .hover(|s| s.bg(style::hover_bg(STACK)))
                             .text_size(px(11.))
                             .child("Choose image…")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -480,9 +611,9 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(c(if on { ACCENT_DIM } else { STACK }))
-                            .border_1()
-                            .border_color(c(if on { ACCENT } else { STACK }))
+                            .raised_on(if on { ACCENT_DIM } else { STACK })
+                            .when(on, |d| d.border_color(c(ACCENT)))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(
                                 div()
                                     .size(px(16.))
@@ -557,13 +688,14 @@ impl Editor {
                     .id("wm-upload")
                     .h(px(34.))
                     .rounded(px(8.))
-                    .bg(c(STACK))
+                    .raised()
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap_2()
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(STACK_HOVER)))
+                    .hover(|s| s.bg(style::hover_bg(STACK)))
                     .child(icon("image-plus", 14.0, MUTED))
                     .child(div().text_size(px(11.)).child(if wm.is_some() {
                         "Replace watermark…"
@@ -598,7 +730,7 @@ impl Editor {
                             .cursor_pointer()
                             .text_size(px(11.))
                             .text_color(c(DANGER))
-                            .hover(|s| s.bg(c(STACK)))
+                            .hover(|s| s.raised())
                             .child("Remove watermark")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.edit(cx, |p| p.appearance.watermark = None)
@@ -668,6 +800,8 @@ impl Editor {
                                     .bg(c(0x1f1f23))
                                     .border_2()
                                     .border_color(c(if on { ACCENT } else { 0x1f1f23 }))
+                                    .shadow(style::lift())
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .text_size(px(10.))
                                     .text_color(c(MUTED))
                                     .child(label)
@@ -866,8 +1000,10 @@ impl Editor {
                             .rounded(px(6.))
                             .flex()
                             .items_center()
-                            .bg(c(STACK))
+                            .raised()
                             .cursor_pointer()
+                            .hover(|s| s.bg(style::hover_bg(STACK)))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .text_size(px(10.))
                             .child("Reset")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -876,17 +1012,12 @@ impl Editor {
                     ),
             )
             .child(
-                div()
-                    .relative()
-                    .h(px(86.))
-                    .rounded(px(10.))
-                    .bg(c(0x2e2e33))
-                    .child(
-                        icon("mouse-pointer-2", 14.0, MUTED)
-                            .absolute()
-                            .left(relative(pad_pos.0))
-                            .top(relative(pad_pos.1)),
-                    ),
+                div().relative().h(px(86.)).rounded(px(10.)).sunken().child(
+                    icon("mouse-pointer-2", 14.0, MUTED)
+                        .absolute()
+                        .left(relative(pad_pos.0))
+                        .top(relative(pad_pos.1)),
+                ),
             )
             .child(self.slider(Param::Tilt, cx))
             .child(self.slider(Param::Snappiness, cx))
@@ -901,8 +1032,8 @@ impl Editor {
 
     pub fn preview_click_sound(&self, s: ClickSound) {
         let (press, _) = crate::export::click_sound_files(s);
-        let path = self.app.res.path(&format!("sounds/{press}"));
-        let _ = std::process::Command::new("afplay").arg(path).spawn();
+        let vol = self.project.cursor.click_sound.map(|c| c.1).unwrap_or(25.0);
+        crate::sound::play_file(press, (vol / 100.0).clamp(0.2, 1.0));
     }
 
     // ------------------------------------------------------------ camera
@@ -1209,9 +1340,9 @@ impl Editor {
                                         .w(px(56.))
                                         .h(px(44.))
                                         .rounded(px(8.))
-                                        .bg(c(if on { ACCENT_DIM } else { STACK }))
-                                        .border_1()
-                                        .border_color(c(if on { ACCENT } else { STACK }))
+                                        .raised_on(if on { ACCENT_DIM } else { STACK })
+                                        .when(on, |d| d.border_color(c(ACCENT)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -1271,8 +1402,8 @@ fn browser_glyph(b: BrowserChrome) -> Div {
             .size_full()
             .rounded(px(4.))
             .overflow_hidden()
-            .child(div().h(px(11.)).w_full().bg(c(bar)))
-            .child(div().flex_1().bg(c(body))),
+            .child(div().h(px(11.)).w_full().bg(raw(bar)))
+            .child(div().flex_1().bg(raw(body))),
     )
 }
 
