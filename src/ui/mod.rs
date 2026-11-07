@@ -132,6 +132,7 @@ pub mod editor;
 pub mod haptic;
 pub mod inspector;
 pub mod library;
+pub mod movement;
 pub mod native;
 pub mod overlays;
 pub mod preview_card;

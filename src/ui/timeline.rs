@@ -914,7 +914,10 @@ impl Editor {
                                     if let Some(t) = this.t_of_x(e.position.x) {
                                         this.tl_hover = None;
                                         if let Some(i) = this.add_zoom_block(t, cx) {
-                                            this.begin_tl(TlDrag::ZoomCreate { idx: i, origin: t }, cx);
+                                            this.begin_tl(
+                                                TlDrag::ZoomCreate { idx: i, origin: t },
+                                                cx,
+                                            );
                                         }
                                     }
                                 }),

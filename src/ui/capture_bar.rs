@@ -69,7 +69,10 @@ impl CaptureBar {
         });
         // Return in the address field captures the page, like the Capture button.
         let web_enter = cx.subscribe_in(&web_input, window, |this, state, ev, window, cx| {
-            if matches!(ev, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+            if matches!(
+                ev,
+                gpui_kit::component::input::InputEvent::PressEnter { .. }
+            ) {
                 let url = state.read(cx).value().to_string();
                 this.begin_web(url, window, cx);
             }
@@ -489,18 +492,22 @@ impl CaptureBar {
                 v_flex()
                     .p(px(4.))
                     .gap(px(2.))
-                    .child(row("web-dark", "Dark mode", self.web_dark).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.web_dark = !this.web_dark;
-                            cx.notify();
-                        },
-                    )))
-                    .child(row("web-chat", "Chat widgets", self.web_chat).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.web_chat = !this.web_chat;
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        row("web-dark", "Dark mode", self.web_dark).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.web_dark = !this.web_dark;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        row("web-chat", "Chat widgets", self.web_chat).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.web_chat = !this.web_chat;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         row("web-cookies", "Cookie banners", self.web_cookies).on_click(
                             cx.listener(|this, _, _, cx| {

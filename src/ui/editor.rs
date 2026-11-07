@@ -72,15 +72,39 @@ pub enum Sel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TlDrag {
     Playhead,
-    ZoomMove { idx: usize, grab: f64 },
-    ZoomResize { idx: usize, left: bool },
+    ZoomMove {
+        idx: usize,
+        grab: f64,
+    },
+    ZoomResize {
+        idx: usize,
+        left: bool,
+    },
     /// Dragging out a new zoom block. A click that barely moves keeps the default length.
-    ZoomCreate { idx: usize, origin: f64 },
-    TextMove { id: u64, grab: f64 },
-    TextResize { id: u64, left: bool },
-    ClipMove { idx: usize, grab: f64 },
-    ClipResize { idx: usize, left: bool },
-    TrimSegment { idx: usize, left: bool },
+    ZoomCreate {
+        idx: usize,
+        origin: f64,
+    },
+    TextMove {
+        id: u64,
+        grab: f64,
+    },
+    TextResize {
+        id: u64,
+        left: bool,
+    },
+    ClipMove {
+        idx: usize,
+        grab: f64,
+    },
+    ClipResize {
+        idx: usize,
+        left: bool,
+    },
+    TrimSegment {
+        idx: usize,
+        left: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -236,6 +260,8 @@ pub struct Editor {
     pub text_input: Entity<gpui_kit::component::input::InputState>,
     pub url_input: Entity<gpui_kit::component::input::InputState>,
     pub tab_input: Entity<gpui_kit::component::input::InputState>,
+    /// Live cursor-movement preview in the Cursor panel.
+    pub movement: Entity<super::movement::MovementPreview>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -413,6 +439,7 @@ impl Editor {
             text_input,
             url_input,
             tab_input,
+            movement: cx.new(|_| super::movement::MovementPreview::new()),
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();

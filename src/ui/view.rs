@@ -62,6 +62,19 @@ impl Editor {
         body: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.section_with(id, title, None, body, cx)
+    }
+
+    /// A section whose header also carries an action (e.g. Reset) beside the collapse chevron.
+    /// The action should stop propagation so clicking it doesn't collapse the section.
+    pub fn section_with(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        action: Option<AnyElement>,
+        body: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = !self.collapsed.contains(id);
         v_flex()
             .gap(px(10.))
@@ -82,19 +95,21 @@ impl Editor {
                             .child(title),
                     )
                     .child(
-                        div()
-                            .size(px(20.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .opacity(if open { 0.0 } else { 1.0 })
-                            .group_hover("section-head", |s| s.opacity(1.0).bg(ca(0xffffff0f)))
-                            .child(icon(
-                                if open { "chevron-up" } else { "chevron-down" },
-                                12.0,
-                                FAINT,
-                            )),
+                        h_flex().gap(px(6.)).items_center().children(action).child(
+                            div()
+                                .size(px(20.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(if open { 0.0 } else { 1.0 })
+                                .group_hover("section-head", |s| s.opacity(1.0).bg(ca(0xffffff0f)))
+                                .child(icon(
+                                    if open { "chevron-up" } else { "chevron-down" },
+                                    12.0,
+                                    FAINT,
+                                )),
+                        ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         haptic::tap();

@@ -768,39 +768,42 @@ impl Editor {
             .child(Input::new(&self.tab_input));
 
         let ss = a.scene_shadow;
-        let shadow_cell = |id: ElementId,
-                           on: bool,
-                           body: AnyElement,
-                           cx: &mut Context<Self>,
-                           click: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(58.))
-                .rounded(px(8.))
-                .overflow_hidden()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(c(0x2a2a2e))
-                .border_2()
-                .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
-                .shadow(style::lift())
-                .hover(|s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
-                .active(|s| s.opacity(0.88))
-                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(body)
-                .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
-        };
-        let mut cells: Vec<AnyElement> = vec![shadow_cell(
-            "ss-none".into(),
-            ss.is_none(),
-            icon("ban", 16.0, if ss.is_none() { ACCENT } else { MUTED }).into_any_element(),
-            cx,
-            Box::new(|this, cx| this.edit(cx, |p| p.appearance.scene_shadow = None)),
-        )
-        .into_any_element()];
+        let shadow_cell =
+            |id: ElementId,
+             on: bool,
+             body: AnyElement,
+             cx: &mut Context<Self>,
+             click: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
+                div()
+                    .id(id)
+                    .flex_1()
+                    .h(px(58.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c(0x2a2a2e))
+                    .border_2()
+                    .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
+                    .shadow(style::lift())
+                    .hover(|s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
+                    .active(|s| s.opacity(0.88))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(body)
+                    .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+            };
+        let mut cells: Vec<AnyElement> = vec![
+            shadow_cell(
+                "ss-none".into(),
+                ss.is_none(),
+                icon("ban", 16.0, if ss.is_none() { ACCENT } else { MUTED }).into_any_element(),
+                cx,
+                Box::new(|this, cx| this.edit(cx, |p| p.appearance.scene_shadow = None)),
+            )
+            .into_any_element(),
+        ];
         for i in 0..SHADOW_COUNT {
             let on = ss.map(|s| s.pattern as usize == i).unwrap_or(false);
             let path = app::shadow_preview_path(&self.app.res, i);
@@ -838,47 +841,42 @@ impl Editor {
             }
             rows.push(line);
         }
-        let place_card = |label: &'static str,
-                          file: &'static str,
-                          overlay: bool,
-                          cx: &mut Context<Self>| {
-            let on = ss.map(|s| s.overlay == overlay).unwrap_or(false);
-            let path = self.app.res.path(file);
-            v_flex()
-                .id(label)
-                .flex_1()
-                .gap(px(4.))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(
-                    div()
-                        .h(px(78.))
-                        .w_full()
-                        .rounded(px(8.))
-                        .overflow_hidden()
-                        .border_2()
-                        .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
-                        .child(img(path).size_full().object_fit(ObjectFit::Cover)),
-                )
-                .child(
-                    div()
-                        .text_size(px(T_MICRO))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(if on { TEXT } else { MUTED }))
-                        .child(label),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edit(cx, |p| {
-                        if let Some(s) = p.appearance.scene_shadow.as_mut() {
-                            s.overlay = overlay;
-                        }
-                    })
-                }))
-        };
-        let scene = v_flex()
-            .gap(px(8.))
-            .children(rows)
-            .when(ss.is_some(), |d| {
+        let place_card =
+            |label: &'static str, file: &'static str, overlay: bool, cx: &mut Context<Self>| {
+                let on = ss.map(|s| s.overlay == overlay).unwrap_or(false);
+                let path = self.app.res.path(file);
+                v_flex()
+                    .id(label)
+                    .flex_1()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(
+                        div()
+                            .h(px(78.))
+                            .w_full()
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .border_2()
+                            .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
+                            .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(T_MICRO))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(if on { TEXT } else { MUTED }))
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit(cx, |p| {
+                            if let Some(s) = p.appearance.scene_shadow.as_mut() {
+                                s.overlay = overlay;
+                            }
+                        })
+                    }))
+            };
+        let scene = v_flex().gap(px(8.)).children(rows).when(ss.is_some(), |d| {
             d.child(self.slider(Param::SceneShadowOpacity, cx)).child(
                 h_flex()
                     .gap(px(8.))
@@ -897,6 +895,8 @@ impl Editor {
 
     fn cursor_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let cur = &self.project.cursor;
+        // The preview animates on its own; it only needs the latest settings.
+        self.movement.update(cx, |m, _| m.sync(cur));
         let style_tile = |i: usize, s: CursorShape, file: &'static str, cx: &mut Context<Self>| {
             let on = cur.style == s;
             let path = self.app.res.path(file);
@@ -969,14 +969,14 @@ impl Editor {
                 cx,
                 |p, v| p.cursor.click_ripple = v,
             ))
-            .child(self.toggle_row(
-                "motion-blur",
-                "Motion blur",
-                cur.motion_blur,
-                cx,
-                |p, v| p.cursor.motion_blur = v,
-            ))
-            .when(cur.motion_blur, |d| d.child(self.slider(Param::MotionBlur, cx)))
+            .child(
+                self.toggle_row("motion-blur", "Motion blur", cur.motion_blur, cx, |p, v| {
+                    p.cursor.motion_blur = v
+                }),
+            )
+            .when(cur.motion_blur, |d| {
+                d.child(self.slider(Param::MotionBlur, cx))
+            })
             .child(
                 div()
                     .text_size(px(T_MICRO))
@@ -1055,45 +1055,29 @@ impl Editor {
                 .child(self.slider(Param::ClickVolume, cx))
             });
 
-        let m = cur.motion;
-        let pad_pos = (
-            ((m.snappiness - 60.0) / 740.0).clamp(0.0, 1.0),
-            (1.0 - (m.drag - 4.0) / 96.0).clamp(0.0, 1.0),
-        );
+        let reset = div()
+            .id("movement-reset")
+            .h(px(26.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .raised()
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover_bg(STACK)))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .text_size(px(T_SMALL))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(TEXT))
+            .child("Reset")
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.edit(cx, |p| p.cursor.motion = CursorMotion::DEFAULT)
+            }))
+            .into_any_element();
         let movement = v_flex()
             .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_size(px(T_SMALL)).child("Movement"))
-                    .child(
-                        div()
-                            .id("movement-reset")
-                            .h(px(22.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .raised()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(style::hover_bg(STACK)))
-                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .text_size(px(T_MICRO))
-                            .child("Reset")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.edit(cx, |p| p.cursor.motion = CursorMotion::DEFAULT)
-                            })),
-                    ),
-            )
-            .child(
-                div().relative().h(px(86.)).rounded(px(10.)).sunken().child(
-                    icon("mouse-pointer-2", 14.0, MUTED)
-                        .absolute()
-                        .left(relative(pad_pos.0))
-                        .top(relative(pad_pos.1)),
-                ),
-            )
+            .child(self.movement.clone())
             .child(self.slider(Param::Tilt, cx))
             .child(self.slider(Param::Snappiness, cx))
             .child(self.slider(Param::Drag, cx))
@@ -1102,7 +1086,7 @@ impl Editor {
             .gap_4()
             .child(self.section("cursor", "Cursor", show, cx))
             .child(self.section("click", "Click", sound, cx))
-            .child(self.section("movement", "Movement", movement, cx))
+            .child(self.section_with("movement", "Movement", Some(reset), movement, cx))
     }
 
     pub fn preview_click_sound(&self, s: ClickSound) {
