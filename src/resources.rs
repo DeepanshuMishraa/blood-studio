@@ -98,9 +98,10 @@ impl Resources {
 
     pub fn cursor(&self, style: CursorShape) -> Option<CursorImage> {
         let rel = match style {
-            CursorShape::Pointer => "ui/Pointer-darkmode.png",
-            CursorShape::Circle => "ui/Circle-darkmode.png",
-            CursorShape::Wedge => "ui/Wedge-darkmode.png",
+            // Transparent cursor art. The *-darkmode.png files are opaque picker tiles.
+            CursorShape::Pointer => "ui/Arrow.png",
+            CursorShape::Circle => "ui/CircleCursor.png",
+            CursorShape::Wedge => "ui/WedgeCursor.png",
         };
         let pm = self.load(rel)?;
         let hot = match style {

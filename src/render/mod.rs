@@ -361,7 +361,18 @@ impl Renderer {
 
         let chrome_frac = chrome_height_frac(app.browser.chrome) * app.browser.size;
         let aspect = cw / (ch + chrome_frac * cw);
-        let dev0 = content.fit(aspect);
+        let dev0 = if app.background.padding <= 0.0 && chrome_frac <= 0.0 {
+            // No padding means edge to edge: cover the frame (centre-cropping the overflow)
+            // instead of letterboxing, so no background shows when the aspects differ.
+            let (mut dw, mut dh) = (content.w, content.w / aspect);
+            if dh < content.h {
+                dh = content.h;
+                dw = dh * aspect;
+            }
+            R::new(content.cx() - dw / 2.0, content.cy() - dh / 2.0, dw, dh)
+        } else {
+            content.fit(aspect)
+        };
         let chrome_h0 = chrome_frac * dev0.w;
 
         // Zoom transform on the device rect.
@@ -681,8 +692,8 @@ impl Renderer {
         let Some(img) = self.assets.cursor(style) else {
             return;
         };
-        // 600px art drawn at ~34px nominal height on a 1080p canvas.
-        let target = 34.0 * k * cur.size * if c.pressed { 0.9 } else { 1.0 };
+        // 64px art with ~1/3 transparent margin: the visible cursor is ~34px tall on a 1080p canvas.
+        let target = 52.0 * k * cur.size * if c.pressed { 0.9 } else { 1.0 };
         let scale = target / img.pm.height() as f32
             * if style == CursorShape::Circle {
                 1.6
@@ -1369,13 +1380,17 @@ mod tests {
     #[test]
     fn text_box_matches_painted_text() {
         let r = renderer();
-        let faces = [TextFace::Simple, TextFace::Bold, TextFace::Mono, TextFace::Rounded];
+        let faces = [
+            TextFace::Simple,
+            TextFace::Bold,
+            TextFace::Mono,
+            TextFace::Rounded,
+        ];
         for (face, (w, h)) in faces
             .into_iter()
             .flat_map(|f| [(1600u32, 900u32), (900, 1600), (1000, 1000)].map(|d| (f, d)))
         {
-            let Some((nw, nh)) = r.text_box_norm(face, "Hello", 40.0, w as f32 / h as f32)
-            else {
+            let Some((nw, nh)) = r.text_box_norm(face, "Hello", 40.0, w as f32 / h as f32) else {
                 return; // No system font in this environment.
             };
             let (bw, bh) = (nw * w as f32, nh * h as f32);
@@ -1383,7 +1398,12 @@ mod tests {
             let mut p = demo_project();
             p.annotations.push(Annotation {
                 id: 1,
-                rect: NRect { x: 0.0, y: 0.0, w: nw, h: nh },
+                rect: NRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: nw,
+                    h: nh,
+                },
                 kind: AnnotationKind::Text {
                     text: "Hello".into(),
                     size: 40.0,
@@ -1403,8 +1423,14 @@ mod tests {
                 }
             }
             assert!(max_x > 0, "nothing painted for {face:?} at {w}x{h}");
-            assert!((max_x as f32) < bw && (max_y as f32) < bh, "{face:?}: ink {max_x},{max_y} outside box {bw}x{bh} at {w}x{h}");
-            assert!((max_x as f32) > bw * 0.75, "box {bw} much wider than ink {max_x} at {w}x{h}");
+            assert!(
+                (max_x as f32) < bw && (max_y as f32) < bh,
+                "{face:?}: ink {max_x},{max_y} outside box {bw}x{bh} at {w}x{h}"
+            );
+            assert!(
+                (max_x as f32) > bw * 0.75,
+                "box {bw} much wider than ink {max_x} at {w}x{h}"
+            );
         }
     }
 
@@ -1453,6 +1479,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.pixel(1, 1).unwrap().green(), 200);
+    }
+
+    #[test]
+    fn zero_padding_covers_canvas_when_aspects_differ() {
+        let mut p = demo_project();
+        p.appearance.background.padding = 0.0;
+        p.appearance.border.radius = 0.0;
+        p.appearance.shadow.opacity = 0.0;
+        // 3:2 screen in a 16:9 canvas.
+        let screen = flat(450, 300, [0, 200, 0, 255]);
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &Scene::still(),
+            )
+            .unwrap();
+        for (x, y) in [(1, 1), (478, 1), (1, 268), (478, 268), (240, 135)] {
+            assert_eq!(out.pixel(x, y).unwrap().green(), 200, "at {x},{y}");
+        }
     }
 
     #[test]

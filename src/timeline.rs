@@ -12,32 +12,44 @@ pub struct Tracks {
     pub silence: Vec<(f64, f64)>,
 }
 
+/// Smootherstep: zero velocity *and* acceleration at both ends, so zooms glide in and settle.
 fn ease(x: f64) -> f32 {
     let t = x.clamp(0.0, 1.0);
-    (t * t * (3.0 - 2.0 * t)) as f32
+    (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)) as f32
 }
 
-const ZOOM_EASE: f64 = 0.55;
+/// Seconds a zoom takes to ease in (and out).
+const ZOOM_EASE: f64 = 0.8;
 
-/// (zoom factor, focus, amount 0..1) from blocks at source time `t`.
+/// (zoom factor, focus, amount 0..1) from blocks at source time `t`. Overlapping ramps of
+/// neighbouring blocks blend their scale and focus instead of snapping between them.
 fn block_zoom(p: &Project, tracks: &Tracks, t: f64) -> (f32, Option<(f32, f32)>, f32) {
     if p.zoom.mode == ZoomMode::None {
         return (1.0, None, 0.0);
     }
-    let mut best: Option<(f32, &ZoomBlock)> = None;
+    let follow = || tracks.cursor.as_ref().and_then(|c| c.follow_at(t));
+    let (mut wsum, mut amount, mut scale, mut fx, mut fy, mut has_focus) =
+        (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, false);
     for b in &p.zoom.blocks {
         let a = ease((t - b.start) / ZOOM_EASE).min(ease((b.end - t) / ZOOM_EASE));
-        if a > 0.0 && best.map(|(ba, _)| a > ba).unwrap_or(true) {
-            best = Some((a, b));
+        if a <= 0.0 {
+            continue;
+        }
+        wsum += a;
+        amount = amount.max(a);
+        scale += b.scale * a;
+        if let Some((x, y)) = b.focus.or_else(follow) {
+            fx += x * a;
+            fy += y * a;
+            has_focus = true;
         }
     }
-    let Some((a, b)) = best else {
+    if wsum <= 0.0 {
         return (1.0, None, 0.0);
-    };
-    let focus = b
-        .focus
-        .or_else(|| tracks.cursor.as_ref().and_then(|c| c.follow_at(t)));
-    (1.0 + (b.scale - 1.0) * a, focus, a)
+    }
+    let scale = scale / wsum;
+    let focus = has_focus.then(|| (fx / wsum, fy / wsum));
+    (1.0 + (scale - 1.0) * amount, focus, amount)
 }
 
 pub fn layout_at(p: &Project, out_t: f64) -> CameraLayout {

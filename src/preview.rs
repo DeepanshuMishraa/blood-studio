@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tiny_skia::Pixmap;
 
+const PREVIEW_DECODE_MAX_W: u32 = 1920;
+
 pub struct Request {
     pub id: u64,
     pub dir: PathBuf,
@@ -95,7 +97,6 @@ fn blank(req: &Request, msg: String) -> Frame {
 
 fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request) -> Frame {
     let p = &req.project;
-    let (w, h) = req.size;
 
     let need_new = session
         .as_ref()
@@ -171,7 +172,10 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 s.mask = MaskTrack::load(&store::mask_file(&req.dir));
                 s.mask_rev = req.mask_rev;
             }
-            let dec_w = p.source.width.min(((w as f32) * 1.8) as u32).max(2);
+            // Fixed decode width (not tied to the preview size) so switching between playback
+            // and paused resolution never restarts the decoder. 1920 keeps 1.8x zooms sharp
+            // and decodes 3K recordings at ~170 fps; full width managed ~30.
+            let dec_w = p.source.width.min(PREVIEW_DECODE_MAX_W).max(2);
             if s.screen.is_none() || s.dec_w != dec_w {
                 let dec_h =
                     (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;

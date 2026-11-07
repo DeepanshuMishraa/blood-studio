@@ -374,14 +374,21 @@ fn load_font(path: &str, index: u32) -> Option<fontdue::Font> {
 
 impl Fonts {
     pub fn load() -> Fonts {
+        // Bundled Geist first (matches the UI), system faces as fallback.
+        let geist = |f: &str| {
+            let p = crate::resources::Resources::dir().join("fonts").join(f);
+            load_font(&p.to_string_lossy(), 0)
+        };
         Fonts {
-            // Helvetica Neue Medium (index 10): close to the system UI face at medium weight.
-            regular: load_font("/System/Library/Fonts/HelveticaNeue.ttc", 10)
+            regular: geist("Geist-Medium.ttf")
+                .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 10))
                 .or_else(|| load_font("/System/Library/Fonts/SFNS.ttf", 0))
                 .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 0)),
-            bold: load_font("/System/Library/Fonts/HelveticaNeue.ttc", 1)
+            bold: geist("Geist-Bold.ttf")
+                .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 1))
                 .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 1)),
-            mono: load_font("/System/Library/Fonts/Menlo.ttc", 0),
+            mono: geist("GeistMono-Medium.ttf")
+                .or_else(|| load_font("/System/Library/Fonts/Menlo.ttc", 0)),
             rounded: load_font("/System/Library/Fonts/SFNSRounded.ttf", 0),
         }
     }
@@ -391,7 +398,9 @@ pub fn text_width(font: &fontdue::Font, text: &str, px: f32) -> f32 {
     let mut prev = None;
     text.chars()
         .map(|c| {
-            let kern = prev.and_then(|p| font.horizontal_kern(p, c, px)).unwrap_or(0.0);
+            let kern = prev
+                .and_then(|p| font.horizontal_kern(p, c, px))
+                .unwrap_or(0.0);
             prev = Some(c);
             font.metrics(c, px).advance_width + kern
         })
@@ -449,7 +458,16 @@ pub fn draw_text_shadowed(
     let light = (c.0 as u32 + c.1 as u32 + c.2 as u32) > 3 * 110;
     if light {
         if let Some(mut sh_pm) = Pixmap::new(sw.max(1), sh.max(1)) {
-            draw_text(&mut sh_pm, font, text, margin, margin + ascent, px, Rgb::BLACK, 1.0);
+            draw_text(
+                &mut sh_pm,
+                font,
+                text,
+                margin,
+                margin + ascent,
+                px,
+                Rgb::BLACK,
+                1.0,
+            );
             blur(&mut sh_pm, radius);
             let paint = tiny_skia::PixmapPaint {
                 opacity: 0.45,
