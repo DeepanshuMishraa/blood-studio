@@ -143,7 +143,7 @@ impl Target {
     }
 }
 
-fn helper_cmd() -> Result<Command, MediaError> {
+pub(crate) fn helper_cmd() -> Result<Command, MediaError> {
     let p = helper_path();
     if !p.exists() {
         return Err(MediaError::HelperMissing(p));
@@ -259,7 +259,14 @@ impl Recording {
             }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                 match v["event"].as_str() {
-                    Some("started") => break,
+                    Some("started") => {
+                        if v["excluded_apps"].as_u64() == Some(0) {
+                            eprintln!(
+                                "rec-helper could not find Rec among running apps; its HUD may appear in this recording."
+                            );
+                        }
+                        break;
+                    }
                     Some("error") => {
                         let _ = child.wait();
                         return Err(MediaError::Helper(
@@ -283,6 +290,24 @@ impl Recording {
             stdin,
             dir: dir.to_path_buf(),
         })
+    }
+
+    /// Stop writing samples until `resume`; the paused time is cut from the files.
+    pub fn pause(&mut self) -> Result<(), MediaError> {
+        self.send(b"pause\n")
+    }
+
+    pub fn resume(&mut self) -> Result<(), MediaError> {
+        self.send(b"resume\n")
+    }
+
+    fn send(&mut self, line: &[u8]) -> Result<(), MediaError> {
+        let s = self.stdin.as_mut().ok_or_else(|| {
+            MediaError::Helper("The capture helper is no longer listening; stop the recording to save what was captured.".into())
+        })?;
+        s.write_all(line)?;
+        s.flush()?;
+        Ok(())
     }
 
     /// Finalise files. Blocks until the helper has flushed the writers.
@@ -526,7 +551,9 @@ impl VideoReader {
             .args([
                 "-an",
                 "-vf",
-                &format!("scale={w}:{h}:flags=bicubic,fps={fps}"),
+                // Drop to the target rate before scaling: scaling every source frame first was
+                // the main cost (3K HEVC at 60 fps decoded at ~30 fps).
+                &format!("fps={fps},scale={w}:{h}:flags=bicubic"),
                 "-f",
                 "rawvideo",
                 "-pix_fmt",

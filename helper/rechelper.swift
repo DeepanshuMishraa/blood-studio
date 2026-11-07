@@ -5,7 +5,10 @@
 //   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--fps N]
 //          (stop by writing "stop\n" to stdin or sending SIGINT)
 //   segment --in CAMERA.mp4 --out MASK.bin
+//          (stdin: "pause", "resume", "stop"; or SIGINT to stop)
 //   camera-preview --camera ID --out FILE.png   (single still)
+//   camera-stream --camera ID [--size N]        (binary frames on stdout until stdin closes:
+//          "RCAM" u32le side, then side*side*4 BGRA bytes; square, mirrored)
 import AVFoundation
 import AppKit
 import CoreImage
@@ -88,6 +91,8 @@ func runList() async {
 
 struct Target {
     var filter: SCContentFilter
+    /// Apps left out of the capture (Rec itself when recording).
+    var excludedApps: Int = 0
     var width: Int
     var height: Int
     var sourceRect: CGRect?
@@ -98,7 +103,22 @@ struct Target {
     var sizePoints: CGSize
 }
 
-func resolveTarget(_ spec: String) async -> Target {
+/// The app that launched us (Rec). Recordings exclude its windows: HUD, camera bubble, countdown.
+/// Looked up among all apps: when recording starts Rec may have no window on screen yet, and
+/// an on-screen-only query would then leave it out (and its HUD would end up in the video).
+func parentApp() async -> [SCRunningApplication] {
+    let ppid = getppid()
+    let bundle = NSRunningApplication(processIdentifier: ppid)?.bundleIdentifier
+    guard
+        let all = try? await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: false)
+    else { return [] }
+    return all.applications.filter {
+        $0.processID == ppid || (bundle != nil && $0.bundleIdentifier == bundle)
+    }
+}
+
+func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target {
     let content: SCShareableContent
     do {
         content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -106,6 +126,7 @@ func resolveTarget(_ spec: String) async -> Target {
         fail("Screen Recording permission missing: \(error.localizedDescription)")
     }
     let parts = spec.split(separator: ":").map(String.init)
+    let ours = excludeParent ? await parentApp() : []
     func scaleFor(_ id: CGDirectDisplayID) -> CGFloat {
         NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id
@@ -118,7 +139,10 @@ func resolveTarget(_ spec: String) async -> Target {
         else { fail("Unknown display in target '\(spec)'.") }
         let s = scaleFor(d.displayID)
         return Target(
-            filter: SCContentFilter(display: d, excludingWindows: []),
+            filter: excludeParent
+                ? SCContentFilter(display: d, excludingApplications: ours, exceptingWindows: [])
+                : SCContentFilter(display: d, excludingWindows: []),
+            excludedApps: ours.count,
             width: Int(CGFloat(d.width) * s), height: Int(CGFloat(d.height) * s), sourceRect: nil,
             displayId: d.displayID, scale: s, origin: d.frame.origin,
             sizePoints: CGSize(width: d.width, height: d.height))
@@ -139,7 +163,10 @@ func resolveTarget(_ spec: String) async -> Target {
         else { fail("Bad area target '\(spec)'. Expected area:DISPLAY:x:y:w:h.") }
         let s = scaleFor(d.displayID)
         return Target(
-            filter: SCContentFilter(display: d, excludingWindows: []),
+            filter: excludeParent
+                ? SCContentFilter(display: d, excludingApplications: ours, exceptingWindows: [])
+                : SCContentFilter(display: d, excludingWindows: []),
+            excludedApps: ours.count,
             width: Int(w * s) & ~1, height: Int(h * s) & ~1,
             sourceRect: CGRect(x: x, y: y, width: w, height: h), displayId: d.displayID, scale: s,
             origin: CGPoint(x: d.frame.origin.x + x, y: d.frame.origin.y + y),
@@ -196,6 +223,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     var lastPTS = CMTime.zero
     let q = DispatchQueue(label: "rec.writer")
 
+    // pause: samples are dropped while paused; later samples shift back by the paused time.
+    var paused = false
+    var pauseStart: Double = 0
+    var offset: Double = 0
+
     // camera
     var camSession: AVCaptureSession?
     var camWriter: AVAssetWriter?
@@ -205,7 +237,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
 
     // cursor
     var events: [[String: Any]] = []
-    var monitors: [Any] = []
+    var cursorTimer: DispatchSourceTimer?
+    var lastLoc = CGPoint(x: -1, y: -1)
+    var lastLeft = false
+    var lastRight = false
     var wantSystem: Bool
     var wantMic: Bool
 
@@ -268,7 +303,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         if let cid = cameraId { try startCamera(cid) }
         startCursorMonitors()
         try await s.startCapture()
-        emit(["event": "started", "width": target.width, "height": target.height])
+        emit([
+            "event": "started", "width": target.width, "height": target.height,
+            "excluded_apps": target.excludedApps,
+        ])
     }
 
     func startCamera(_ id: String) throws {
@@ -305,33 +343,33 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         session.startRunning()
     }
 
+    /// Sample the pointer at ~120 Hz. NSEvent global monitors never fire here because this
+    /// process doesn't run an AppKit event loop; CoreGraphics queries work from any thread.
     func startCursorMonitors() {
-        let mask: NSEvent.EventTypeMask = [
-            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .leftMouseDown, .leftMouseUp,
-            .rightMouseDown, .rightMouseUp, .scrollWheel,
-        ]
-        let handler: (NSEvent) -> Void = { [weak self] e in
-            guard let self = self else { return }
-            let loc = NSEvent.mouseLocation  // bottom-left origin, global points
-            let screenH = NSScreen.screens.first?.frame.height ?? 0
-            let x = Double(loc.x - self.target.origin.x)
-            let y = Double((screenH - loc.y) - self.target.origin.y)
-            var kind = "move"
-            switch e.type {
-            case .leftMouseDown, .rightMouseDown: kind = "down"
-            case .leftMouseUp, .rightMouseUp: kind = "up"
-            case .scrollWheel: kind = "scroll"
-            default: kind = "move"
-            }
-            let ev: [String: Any] = [
-                "t": e.timestamp, "x": x, "y": y, "k": kind,
-                "b": (e.type == .rightMouseDown || e.type == .rightMouseUp) ? 1 : 0,
-            ]
-            self.q.async { self.events.append(ev) }
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now(), repeating: .milliseconds(8))
+        t.setEventHandler { [weak self] in self?.pollCursor() }
+        t.resume()
+        cursorTimer = t
+    }
+
+    /// Runs on `q`.
+    func pollCursor() {
+        if paused { return }
+        guard let loc = CGEvent(source: nil)?.location else { return }  // global, top-left origin
+        let x = Double(loc.x - target.origin.x)
+        let y = Double(loc.y - target.origin.y)
+        let t = now() - offset
+        let left = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        let right = CGEventSource.buttonState(.combinedSessionState, button: .right)
+        func push(_ k: String, _ b: Int) {
+            events.append(["t": t, "x": x, "y": y, "k": k, "b": b])
         }
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler) { monitors.append(m) }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { e in handler(e); return e }) {
-            monitors.append(m)
+        if left != lastLeft { push(left ? "down" : "up", 0); lastLeft = left }
+        if right != lastRight { push(right ? "down" : "up", 1); lastRight = right }
+        if loc != lastLoc {
+            push("move", 0)
+            lastLoc = loc
         }
     }
 
@@ -344,6 +382,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
                 as? [[SCStreamFrameInfo: Any]],
                 let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete
             else { return }
+            if paused { return }
+            guard let sb = retimed(sb) else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sb)
             if !started {
                 started = true
@@ -352,12 +392,14 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             }
             if vIn.isReadyForMoreMediaData { vIn.append(sb); lastPTS = pts }
         case .audio:
-            if started, let i = sysIn, i.isReadyForMoreMediaData,
+            if paused { return }
+            if started, let i = sysIn, i.isReadyForMoreMediaData, let sb = retimed(sb),
                 CMSampleBufferGetPresentationTimeStamp(sb).seconds >= t0
             { i.append(sb) }
         default:
             if #available(macOS 15.0, *), type == .microphone {
-                if started, let i = micIn, i.isReadyForMoreMediaData,
+                if paused { return }
+                if started, let i = micIn, i.isReadyForMoreMediaData, let sb = retimed(sb),
                     CMSampleBufferGetPresentationTimeStamp(sb).seconds >= t0
                 { i.append(sb) }
             }
@@ -370,7 +412,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
 
     // AVCapture camera frames
     func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
-        guard let w = camWriter, let i = camIn, w.status == .writing else { return }
+        guard let w = camWriter, let i = camIn, w.status == .writing, !paused, let sb = retimed(sb)
+        else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         if !camStarted {
             camStarted = true
@@ -380,9 +423,49 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         if i.isReadyForMoreMediaData { i.append(sb) }
     }
 
+    /// Shift a sample back by the total paused time so the file has no gap.
+    func retimed(_ sb: CMSampleBuffer) -> CMSampleBuffer? {
+        if offset == 0 { return sb }
+        var count: CMItemCount = 0
+        CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
+        if count == 0 { return sb }
+        var info = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+        CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: count, arrayToFill: &info, entriesNeededOut: &count)
+        let d = CMTime(seconds: offset, preferredTimescale: 1_000_000_000)
+        for k in 0..<count {
+            info[k].presentationTimeStamp = CMTimeSubtract(info[k].presentationTimeStamp, d)
+            if info[k].decodeTimeStamp.isValid {
+                info[k].decodeTimeStamp = CMTimeSubtract(info[k].decodeTimeStamp, d)
+            }
+        }
+        var out: CMSampleBuffer?
+        CMSampleBufferCreateCopyWithNewTiming(
+            allocator: nil, sampleBuffer: sb, sampleTimingEntryCount: count, sampleTimingArray: &info,
+            sampleBufferOut: &out)
+        return out
+    }
+
+    func pause() {
+        q.async {
+            if !self.paused {
+                self.paused = true
+                self.pauseStart = now()
+            }
+        }
+    }
+
+    func resume() {
+        q.async {
+            if self.paused {
+                self.offset += now() - self.pauseStart
+                self.paused = false
+            }
+        }
+    }
+
     func stop() async {
-        for m in monitors { NSEvent.removeMonitor(m) }
-        monitors = []
+        cursorTimer?.cancel()
+        cursorTimer = nil
         try? await stream?.stopCapture()
         camSession?.stopRunning()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -416,7 +499,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
 
 func runRecord() async {
     guard let spec = arg("--target"), let out = arg("--out") else { fail("record needs --target and --out") }
-    let t = await resolveTarget(spec)
+    let t = await resolveTarget(spec, excludeParent: true)
     let rec = Recorder(
         dir: URL(fileURLWithPath: out), target: t, fps: Int(arg("--fps") ?? "60") ?? 60,
         system: flag("--system-audio"), mic: arg("--mic") != nil)
@@ -428,7 +511,14 @@ func runRecord() async {
     sig.setEventHandler { stopper.signal() }
     sig.resume()
     DispatchQueue.global().async {
-        while let line = readLine() { if line.trimmingCharacters(in: .whitespaces) == "stop" { break } }
+        while let line = readLine() {
+            switch line.trimmingCharacters(in: .whitespaces) {
+            case "stop": stopper.signal(); return
+            case "pause": rec.pause()
+            case "resume": rec.resume()
+            default: break
+            }
+        }
         stopper.signal()
     }
     await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
@@ -519,6 +609,69 @@ func runCameraStill() async {
     session.startRunning()
     try? await Task.sleep(nanoseconds: 6_000_000_000)
     fail("Camera produced no frames within 6s.")
+}
+
+// MARK: - camera stream
+
+func runCameraStream() async {
+    guard let id = arg("--camera") else { fail("camera-stream needs --camera") }
+    let side = max(64, min(1024, Int(arg("--size") ?? "360") ?? 360))
+    guard let dev = AVCaptureDevice(uniqueID: id) else { fail("Camera '\(id)' not found.") }
+    let session = AVCaptureSession()
+    session.sessionPreset = .high
+    guard let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) else {
+        fail("Cannot open camera '\(dev.localizedName)'. Check Camera access in System Settings.")
+    }
+    session.addInput(input)
+    let output = AVCaptureVideoDataOutput()
+    output.alwaysDiscardsLateVideoFrames = true
+    output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    final class Pump: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+        let side: Int
+        let ctx = CIContext()
+        var buf: [UInt8]
+        let header: Data
+        init(_ side: Int) {
+            self.side = side
+            buf = [UInt8](repeating: 0, count: side * side * 4)
+            var h = Data("RCAM".utf8)
+            var le = UInt32(side).littleEndian
+            h.append(Data(bytes: &le, count: 4))
+            header = h
+        }
+        func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
+            guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+            var ci = CIImage(cvPixelBuffer: pb)
+            let e = ci.extent
+            let s = min(e.width, e.height)
+            ci = ci.cropped(to: CGRect(x: e.midX - s / 2, y: e.midY - s / 2, width: s, height: s))
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+            let k = CGFloat(side) / s
+            // Scale to the target size and mirror, like a selfie view.
+            ci = ci.transformed(by: CGAffineTransform(a: -k, b: 0, c: 0, d: k, tx: CGFloat(side), ty: 0))
+            ctx.render(
+                ci, toBitmap: &buf, rowBytes: side * 4,
+                bounds: CGRect(x: 0, y: 0, width: side, height: side), format: .BGRA8,
+                colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            var frame = header
+            frame.append(contentsOf: buf)
+            FileHandle.standardOutput.write(frame)
+        }
+    }
+    let pump = Pump(side)
+    output.setSampleBufferDelegate(pump, queue: DispatchQueue(label: "camera.stream"))
+    guard session.canAddOutput(output) else { fail("Cannot read frames from '\(dev.localizedName)'.") }
+    session.addOutput(output)
+    session.startRunning()
+    // Run until the app closes our stdin (or goes away).
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+            while readLine() != nil {}
+            c.resume()
+        }
+    }
+    session.stopRunning()
+    _ = pump
 }
 
 // MARK: - web page snapshot
@@ -612,6 +765,7 @@ struct Main {
         case "record": await runRecord()
         case "segment": await runSegment()
         case "camera-preview": await runCameraStill()
+        case "camera-stream": await runCameraStream()
         case "webshot": await runWebshot()
         case "frontmost": await runFrontmost()
         default: fail("Usage: rec-helper list|screenshot|record|segment|camera-preview")

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 const WIDTH: f32 = 248.0;
 const MARGIN: f32 = 18.0;
 const LINGER: Duration = Duration::from_secs(8);
-const COPIED_FOR: Duration = Duration::from_millis(1400);
 
 pub struct PreviewCard {
     dir: PathBuf,
@@ -23,7 +22,8 @@ pub struct PreviewCard {
     still: Option<PathBuf>,
     hovered: bool,
     pinned: bool,
-    copied_at: Option<Instant>,
+    /// Delete was pressed once; the next press deletes. Reset when the pointer leaves.
+    confirm_delete: bool,
     /// Last moment the card was hovered or shown; it closes LINGER after this.
     last_active: Instant,
     error: Option<String>,
@@ -71,14 +71,15 @@ pub fn show(dir: PathBuf, cx: &mut App) {
     let kind = project.source.kind;
     let first = project.segments.first().map(|s| s.start).unwrap_or(0.0);
     let (w, h) = (project.source.width, project.source.height);
-    let opened = cx.open_window(opts, move |_, cx| {
+    let opened = cx.open_window(opts, move |window, cx| {
+        super::native::frameless(window);
         cx.new(|_| PreviewCard {
             dir: dir.clone(),
             kind,
             still: (kind == SourceKind::Screenshot).then(|| store::screenshot_file(&dir)),
             hovered: false,
             pinned: false,
-            copied_at: None,
+            confirm_delete: false,
             last_active: Instant::now(),
             error: None,
         })
@@ -108,20 +109,16 @@ pub fn show(dir: PathBuf, cx: &mut App) {
         })
         .detach();
     }
-    // Close after LINGER of inactivity; redraw while the "copied" tick is showing.
+    // Close after LINGER of inactivity.
     let weak = card.downgrade();
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
-            let done = weak.update(cx, |card, cx| {
+            let done = weak.update(cx, |card, _| {
                 if card.hovered || card.pinned {
                     card.last_active = Instant::now();
-                }
-                if card.copied_at.is_some_and(|t| t.elapsed() > COPIED_FOR) {
-                    card.copied_at = None;
-                    cx.notify();
                 }
                 card.last_active.elapsed() > LINGER
             });
@@ -165,7 +162,7 @@ impl PreviewCard {
         match res {
             Ok(()) => {
                 crate::sound::play(crate::settings::SoundEvent::Copied, cx);
-                self.copied_at = Some(Instant::now());
+                super::toast::success("Copied to clipboard", cx);
                 self.error = None;
             }
             Err(e) => self.error = Some(format!("Copy failed: {e}")),
@@ -174,6 +171,11 @@ impl PreviewCard {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.confirm_delete {
+            self.confirm_delete = true;
+            cx.notify();
+            return;
+        }
         match store::delete(&self.dir) {
             Ok(()) => {
                 if let Some(p) = &self.still {
@@ -182,8 +184,10 @@ impl PreviewCard {
                     }
                 }
                 window.remove_window();
+                super::toast::success("Capture deleted", cx);
             }
             Err(e) => {
+                self.confirm_delete = false;
                 self.error = Some(format!(
                     "Could not delete {}: {e}. The capture is still there.",
                     self.dir.display()
@@ -207,11 +211,11 @@ impl PreviewCard {
             .flex()
             .items_center()
             .justify_center()
-            .bg(ca(if active { 0xbae6fdf0 } else { 0xe4e4e7e6 }))
-            .hover(|s| s.bg(c(0xbae6fd)))
+            .raised_on(if active { 0xbae6fd } else { 0xe4e4e7 })
+            .hover(|s| s.bg(style::hover_bg(0xbae6fd)))
             .active(|s| s.opacity(0.8))
             .cursor_pointer()
-            .shadow_sm()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(name, 14.0, 0x18181b))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -229,11 +233,11 @@ impl PreviewCard {
             .items_center()
             .justify_center()
             .gap(px(7.))
-            .bg(ca(0xe4e4e7eb))
-            .hover(|s| s.bg(c(0xf4f4f5)))
+            .raised_on(0xe4e4e7)
+            .hover(|s| s.bg(style::hover_bg(0xe4e4e7)))
             .active(|s| s.opacity(0.8))
             .cursor_pointer()
-            .shadow_sm()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(0x18181b))
@@ -243,34 +247,37 @@ impl PreviewCard {
 
 impl Render for PreviewCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let copied = self.copied_at.is_some();
         let show_controls = self.hovered || self.pinned;
-        let copy_label: AnyElement = if copied {
-            icon("check", 16.0, 0x18181b).into_any_element()
-        } else {
-            h_row()
-                .child(icon("copy", 15.0, 0x18181b))
-                .child("Copy")
-                .into_any_element()
-        };
+        let copy_label: AnyElement = h_row()
+            .child(icon("copy", 15.0, 0x18181b))
+            .child("Copy")
+            .into_any_element();
+        let confirm = self.confirm_delete;
         div()
             .id("preview-card")
+            .font_family(SANS)
             .relative()
             .size_full()
             .rounded(px(14.))
-            .overflow_hidden()
             .bg(c(0x18181b))
-            .border_1()
-            .border_color(ca(0xffffff26))
             .cursor_pointer()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
+                if !*hovered {
+                    this.confirm_delete = false;
+                }
                 this.last_active = Instant::now();
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx)))
             .when_some(self.still.clone(), |d, p| {
-                d.child(img(p).absolute().size_full().object_fit(ObjectFit::Cover))
+                d.child(
+                    img(p)
+                        .absolute()
+                        .size_full()
+                        .rounded(px(14.))
+                        .object_fit(ObjectFit::Cover),
+                )
             })
             .when(self.still.is_none(), |d| {
                 d.child(
@@ -288,11 +295,15 @@ impl Render for PreviewCard {
             .when(show_controls, |d| {
                 d.child(
                     // Darken toward the bottom, like the reference card.
-                    div().absolute().size_full().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(ca(0x18181b8c), 0.0),
-                        linear_color_stop(ca(0x09090bd9), 1.0),
-                    )),
+                    div()
+                        .absolute()
+                        .size_full()
+                        .rounded(px(14.))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(ca(0x18181b8c), 0.0),
+                            linear_color_stop(ca(0x09090bd9), 1.0),
+                        )),
                 )
                 .child(
                     v_col()
@@ -310,11 +321,20 @@ impl Render for PreviewCard {
                         .child(
                             Self::pill(
                                 "pc-delete",
-                                h_row()
-                                    .child(icon("trash", 15.0, 0x18181b))
-                                    .child("Delete")
-                                    .into_any_element(),
+                                if confirm {
+                                    div().child("Confirm").into_any_element()
+                                } else {
+                                    h_row()
+                                        .child(icon("trash", 15.0, 0x18181b))
+                                        .child("Delete")
+                                        .into_any_element()
+                                },
                             )
+                            .when(confirm, |d| {
+                                d.raised_on(0x9b1c1c)
+                                    .text_color(c(0xfde2e2))
+                                    .hover(|s| s.bg(style::hover_bg(0x9b1c1c)))
+                            })
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -399,6 +419,15 @@ impl Render for PreviewCard {
                         .child(e),
                 )
             })
+            // Hairline on top of the picture; GPUI clips children to a rectangle, not the radius.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(ca(0xffffff26)),
+            )
             .with_animation(
                 "card-in",
                 Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),

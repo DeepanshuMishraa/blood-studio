@@ -114,12 +114,34 @@ impl CaptureBar {
     fn begin(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let (mode, opts, timer) = (self.mode, self.opts(), self.timer);
         // Close the bar first so it isn't in the capture.
-        window.remove_window();
+        let keep_camera = mode == CaptureMode::Video && opts.camera.is_some();
+        self.close(keep_camera, window, cx);
         start_after_countdown(timer, cx, move |cx| match mode {
             CaptureMode::Screenshot => run_screenshot(target, cx),
             CaptureMode::Video => run_recording(target, opts, cx),
             CaptureMode::Web => {}
         });
+    }
+
+    /// Show or hide the live camera bubble to match the camera choice and the preview setting.
+    fn sync_bubble(&mut self, cx: &mut Context<Self>) {
+        let preview = cx
+            .try_global::<AppSettings>()
+            .is_some_and(|s| s.settings.camera_preview);
+        match (&self.camera, preview && self.mode == CaptureMode::Video) {
+            (Some(id), true) => {
+                if let Err(e) = super::camera_bubble::show_bubble(id, cx) {
+                    self.devices_error = Some(e.to_string());
+                }
+            }
+            _ => super::camera_bubble::hide_bubble(false, cx),
+        }
+    }
+
+    /// Close the bar. The camera keeps running only if a recording is about to use it.
+    fn close(&mut self, keep_camera: bool, window: &mut Window, cx: &mut Context<Self>) {
+        super::camera_bubble::hide_bubble(keep_camera, cx);
+        window.remove_window();
     }
 
     fn toggle_menu(&mut self, m: BarMenu, cx: &mut Context<Self>) {
@@ -144,9 +166,10 @@ impl CaptureBar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(if on { c(MODE_ON) } else { ca(0x00000000) })
-            .when(!on, |d| d.hover(|s| s.bg(c(BAR_HOVER))))
+            .when(on, |d| d.raised_on(MODE_ON))
+            .when(!on, |d| d.hover(|s| s.raised()))
             .active(|s| s.opacity(0.85))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(name, 18.0, if on { 0xffffff } else { 0xd4d4d8 }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
@@ -154,6 +177,7 @@ impl CaptureBar {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.mode = mode;
                 this.menu = None;
+                this.sync_bubble(cx);
                 cx.notify();
             }))
     }
@@ -180,23 +204,11 @@ impl CaptureBar {
             .gap(px(3.))
             .rounded(px(9.))
             .cursor_pointer()
-            .bg(if open {
-                c(BAR_OPEN)
-            } else if on {
-                c(MOD_BASE)
-            } else {
-                ca(0x00000000)
-            })
-            .hover(move |s| {
-                s.bg(c(if open {
-                    BAR_OPEN
-                } else if on {
-                    MOD_HOVER
-                } else {
-                    BAR_HOVER
-                }))
-            })
+            .when(open, |d| d.raised_on(BAR_OPEN))
+            .when(on && !open, |d| d.raised_on(MOD_BASE))
+            .when(!on && !open, |d| d.hover(|s| s.raised()))
             .active(|s| s.opacity(0.8))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(name, 17.0, fg))
             .child(
                 div()
@@ -227,23 +239,11 @@ impl CaptureBar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(if open {
-                c(BAR_OPEN)
-            } else if on {
-                c(MOD_BASE)
-            } else {
-                ca(0x00000000)
-            })
-            .hover(move |s| {
-                s.bg(c(if open {
-                    BAR_OPEN
-                } else if on {
-                    MOD_HOVER
-                } else {
-                    BAR_HOVER
-                }))
-            })
+            .when(open, |d| d.raised_on(BAR_OPEN))
+            .when(on && !open, |d| d.raised_on(MOD_BASE))
+            .when(!on && !open, |d| d.hover(|s| s.raised()))
             .active(|s| s.opacity(0.8))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(icon(
                 name,
                 19.0,
@@ -277,8 +277,9 @@ impl CaptureBar {
             .text_color(c(TEXT))
             .cursor_pointer()
             .rounded(px(6.))
-            .hover(|s| s.bg(c(BAR_HOVER)))
-            .active(|s| s.bg(c(BAR_BORDER)))
+            .hover(|s| s.raised())
+            .active(|s| s.opacity(0.85))
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(
                 div()
                     .max_w(px(230.))
@@ -305,10 +306,7 @@ impl CaptureBar {
                 div()
                     .p(px(5.))
                     .rounded(px(12.))
-                    .bg(c(BAR_STACK))
-                    .border_1()
-                    .border_color(c(BAR_HOVER))
-                    .shadow_lg()
+                    .floating(0x121214)
                     .child(body),
             )
             .with_animation(
@@ -326,6 +324,7 @@ impl CaptureBar {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.camera = None;
                             this.menu = None;
+                            this.sync_bubble(cx);
                             cx.notify();
                         })),
                 );
@@ -337,22 +336,23 @@ impl CaptureBar {
                         cx.listener(move |this, _, _, cx| {
                             this.camera = Some(id.clone());
                             this.menu = None;
+                            this.sync_bubble(cx);
                             cx.notify();
                         }),
                     ));
                 }
+                let preview = cx
+                    .try_global::<AppSettings>()
+                    .is_some_and(|s| s.settings.camera_preview);
                 v.child(self.sep())
                     .child(
-                        self.menu_item("cam-preview", "Show preview".into(), false)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        self.menu_item("cam-preview", "Show preview".into(), preview)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.menu = None;
-                                if let Some(id) = this
-                                    .camera
-                                    .clone()
-                                    .or_else(|| this.devices.cameras.first().map(|d| d.id.clone()))
-                                {
-                                    show_camera_preview(id, cx);
-                                }
+                                super::settings::update_settings(cx, |s| {
+                                    s.camera_preview = !preview
+                                });
+                                this.sync_bubble(cx);
                                 cx.notify();
                             })),
                     )
@@ -462,11 +462,11 @@ impl Render for CaptureBar {
         let video = self.mode == CaptureMode::Video;
         let vdiv = || {
             div()
-                .w(px(1.5))
+                .w(px(1.))
                 .h(px(22.))
                 .mx(px(6.))
                 .rounded_full()
-                .bg(c(BAR_BORDER))
+                .bg(ca(0xffffff14))
         };
         let menu = self.menu;
         let timer_label = if self.timer == 0 {
@@ -490,16 +490,13 @@ impl Render for CaptureBar {
             .gap(px(2.))
             .items_center()
             .rounded(px(16.))
-            .bg(c(BAR_BASE))
-            .border_1()
-            .border_color(c(BAR_BORDER))
-            .shadow_lg()
+            .floating(BAR_BASE)
             .child(
                 h_flex()
                     .gap(px(2.))
                     .p(px(4.))
                     .rounded(px(13.))
-                    .bg(c(BAR_STACK))
+                    .sunken()
                     .child(self.mode_btn("m-shot", "image", "Screenshot", CaptureMode::Screenshot, cx))
                     .child(self.mode_btn("m-video", "video", "Screen recording", CaptureMode::Video, cx))
                     .child(self.mode_btn("m-web", "globe", "Web page", CaptureMode::Web, cx)),
@@ -530,7 +527,8 @@ impl Render for CaptureBar {
                 .child(self.target_btn("t-area", "scan", "Area".into(), false, false, cx, |this, window, cx| {
                     let (mode, opts, display, timer) = (this.mode, this.opts(), this.primary_display(), this.timer);
                     if let Some(display) = display {
-                        window.remove_window();
+                        let keep_camera = mode == CaptureMode::Video && opts.camera.is_some();
+                        this.close(keep_camera, window, cx);
                         open_area_selector(display, mode, opts, timer, cx);
                     }
                 }))
@@ -546,13 +544,14 @@ impl Render for CaptureBar {
                             .rounded(px(9.))
                             .flex()
                             .items_center()
-                            .bg(c(MODE_ON))
+                            .raised_on(MODE_ON)
                             .text_color(c(0xffffff))
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .active(|s| s.opacity(0.75))
+                            .hover(|s| s.bg(style::hover_bg(MODE_ON)))
+                            .active(|s| s.opacity(0.8))
+                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child("Capture page")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let url = this.web_input.read(cx).value().to_string();
@@ -608,15 +607,17 @@ impl Render for CaptureBar {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(BAR_HOVER)))
+                    .hover(|s| s.raised())
                     .active(|s| s.opacity(0.7))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(icon("x", 19.0, 0xd4d4d8))
-                    .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+                    .on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))),
             );
 
         let status = self.busy.clone().or_else(|| self.devices_error.clone());
         div()
             .id("bar-root")
+            .font_family(SANS)
             .relative()
             .track_focus(&self.focus)
             .size_full()
@@ -631,7 +632,7 @@ impl Render for CaptureBar {
                         this.menu = None;
                         cx.notify();
                     } else {
-                        window.remove_window();
+                        this.close(false, window, cx);
                     }
                 }
             }))
@@ -642,9 +643,7 @@ impl Render for CaptureBar {
                     .px_3()
                     .py_2()
                     .rounded(px(10.))
-                    .bg(c(BAR_STACK))
-                    .border_1()
-                    .border_color(c(BAR_HOVER))
+                    .floating(0x121214)
                     .text_size(px(12.))
                     .text_color(c(TEXT))
                     .child(s)
@@ -664,7 +663,7 @@ impl CaptureBar {
         } else {
             format!("https://{url}")
         };
-        window.remove_window();
+        self.close(false, window, cx);
         run_web(url, cx);
     }
 }
@@ -689,7 +688,8 @@ pub fn start_after_countdown(secs: u32, cx: &mut App, then: impl FnOnce(&mut App
         return;
     };
     let b = d.bounds();
-    let side = 168.0;
+    // Room around the card for its shadow.
+    let side = 220.0;
     let origin = point(
         b.origin.x + b.size.width / 2.0 - px(side / 2.0),
         b.origin.y + b.size.height / 2.0 - px(side / 2.0),
@@ -708,6 +708,7 @@ pub fn start_after_countdown(secs: u32, cx: &mut App, then: impl FnOnce(&mut App
     };
     let mut then = Some(then);
     let opened = cx.open_window(opts, move |window, cx| {
+        native::frameless(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.new(|_| Countdown {
@@ -769,6 +770,7 @@ impl Render for Countdown {
         let n = self.left;
         div()
             .id("countdown")
+            .font_family(SANS)
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -783,14 +785,12 @@ impl Render for Countdown {
             .child(
                 v_flex()
                     .id("countdown-card")
-                    .size(px(150.))
-                    .rounded(px(36.))
-                    .bg(ca(0x18181be6))
-                    .border_1()
-                    .border_color(c(BAR_BORDER))
+                    .size(px(156.))
+                    .rounded(px(40.))
+                    .floating(0x18181b)
                     .items_center()
                     .justify_center()
-                    .gap_1()
+                    .gap(px(2.))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cancelled = true;
@@ -798,9 +798,10 @@ impl Render for Countdown {
                     }))
                     .child(
                         div()
-                            .text_size(px(64.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(0xffffff))
+                            .text_size(px(68.))
+                            .line_height(px(76.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
                             .child(format!("{n}"))
                             .with_animation(
                                 ("tick", n as usize),
@@ -812,8 +813,8 @@ impl Render for Countdown {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(c(MUTED))
-                            .child("Click or Esc to cancel"),
+                            .text_color(c(FAINT))
+                            .child("Esc to cancel"),
                     ),
             )
     }
@@ -839,6 +840,17 @@ fn run_screenshot(target: Target, cx: &mut App) {
                 Ok(_) => {
                     let _ = cx.update(|cx| {
                         crate::sound::play(crate::settings::SoundEvent::Screenshot, cx);
+                        let auto_copy = cx
+                            .try_global::<AppSettings>()
+                            .is_some_and(|s| s.settings.auto_copy_screenshot);
+                        if auto_copy {
+                            match crate::export::copy_png_to_clipboard(&store::screenshot_file(
+                                &dir,
+                            )) {
+                                Ok(()) => super::toast::success("Copied to clipboard", cx),
+                                Err(e) => super::toast::error(e.to_string(), cx),
+                            }
+                        }
                         super::preview_card::show(dir, cx)
                     });
                 }
@@ -887,6 +899,7 @@ pub fn notify_error(msg: &str, cx: &AsyncApp) {
         let opts = WindowOptions {
             titlebar: None,
             kind: WindowKind::PopUp,
+            window_background: WindowBackgroundAppearance::Transparent,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(480.), px(180.)),
@@ -894,7 +907,10 @@ pub fn notify_error(msg: &str, cx: &AsyncApp) {
             ))),
             ..Default::default()
         };
-        let _ = cx.open_window(opts, move |_, cx| cx.new(|_| ErrorBox { msg: msg.clone() }));
+        let _ = cx.open_window(opts, move |window, cx| {
+            native::frameless(window);
+            cx.new(|_| ErrorBox { msg: msg.clone() })
+        });
     });
 }
 
@@ -906,9 +922,13 @@ impl Render for ErrorBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
+            .font_family(SANS)
             .p_5()
             .gap_3()
-            .bg(c(0x1d1d20))
+            .rounded(px(16.))
+            .bg(c(0x1c1c1f))
+            .border_1()
+            .border_color(ca(0xffffff1f))
             .text_color(c(TEXT))
             .child(
                 div()
@@ -932,33 +952,18 @@ impl Render for ErrorBox {
                         .rounded(px(9.))
                         .flex()
                         .items_center()
-                        .bg(c(ACCENT))
-                        .text_color(c(0x04141e))
+                        .raised_on(ACCENT)
+                        .text_color(c(ON_ACCENT))
                         .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
+                        .hover(|s| s.bg(style::hover_bg(ACCENT)))
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child("OK")
                         .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                 ),
             )
     }
-}
-
-fn show_camera_preview(camera_id: String, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let out = std::env::temp_dir().join("rec-camera-preview.png");
-        let o2 = out.clone();
-        let res = cx
-            .background_spawn(async move {
-                std::process::Command::new(media::helper_path()).args(["camera-preview", "--camera", &camera_id, "--out"]).arg(&o2).output()
-            })
-            .await;
-        if res.is_ok() && out.exists() {
-            let _ = std::process::Command::new("open").arg(&out).spawn();
-        } else {
-            notify_error("The camera preview could not start. Check Camera access in System Settings > Privacy & Security.", &cx);
-        }
-    })
-    .detach();
 }
 
 // ------------------------------------------------------------------ recording HUD
@@ -967,24 +972,27 @@ fn run_recording(target: Target, opts: RecordOptions, cx: &mut App) {
     let dir = match store::new_capture_dir(SourceKind::Recording) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("capture folder: {e}");
+            super::camera_bubble::release_feed(cx);
+            super::toast::error(format!("Could not create the recording folder: {e}"), cx);
             return;
         }
     };
-    let (system, mic) = (opts.system_audio, opts.mic.is_some());
     cx.spawn(async move |cx| {
-        let d2 = dir.clone();
+        let (d2, t2, o2) = (dir.clone(), target.clone(), opts.clone());
         let res = cx
-            .background_spawn(async move { Recording::start(&target, &d2, &opts) })
+            .background_spawn(async move { Recording::start(&t2, &d2, &o2) })
             .await;
         match res {
             Ok(rec) => {
                 let _ = cx.update(|cx| {
                     crate::sound::play(crate::settings::SoundEvent::RecordingStarted, cx);
-                    open_hud(rec, dir, system, mic, cx)
+                    open_hud(rec, dir, target, opts, cx)
                 });
             }
-            Err(e) => notify_error(&e.to_string(), &cx),
+            Err(e) => {
+                let _ = cx.update(super::camera_bubble::release_feed);
+                notify_error(&e.to_string(), &cx)
+            }
         }
     })
     .detach();
@@ -994,26 +1002,100 @@ fn run_recording(target: Target, opts: RecordOptions, cx: &mut App) {
 pub struct ActiveHud(pub Option<WeakEntity<Hud>>);
 impl Global for ActiveHud {}
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HudPhase {
+    Recording,
+    Paused {
+        since: Instant,
+    },
+    /// Stopping, restarting or deleting; controls are inert.
+    Busy,
+}
+
 pub struct Hud {
     rec: Option<Recording>,
     dir: std::path::PathBuf,
+    target: Target,
+    opts: RecordOptions,
     started: Instant,
-    system: bool,
-    mic: bool,
-    stopping: bool,
+    paused_total: Duration,
+    phase: HudPhase,
+    /// Trash was pressed once; the next press deletes.
+    confirm_delete: bool,
+    camera: Option<(
+        std::rc::Rc<crate::camera::CameraFeed>,
+        super::camera_bubble::CameraPicture,
+    )>,
+    edge: crate::settings::HudEdge,
 }
 
-fn open_hud(rec: Recording, dir: std::path::PathBuf, system: bool, mic: bool, cx: &mut App) {
+const HUD_PAD: f32 = 14.0;
+const STRIP_W: f32 = 56.0;
+const STRIP_H: f32 = 212.0;
+const CAM_GAP: f32 = 6.0;
+
+fn open_hud(
+    rec: Recording,
+    dir: std::path::PathBuf,
+    target: Target,
+    opts: RecordOptions,
+    cx: &mut App,
+) {
+    use super::camera_bubble as cb;
+    use crate::settings::HudEdge;
+    let wants_camera = cx
+        .try_global::<AppSettings>()
+        .is_some_and(|s| s.settings.camera_preview);
+    let camera = match (&opts.camera, wants_camera) {
+        (Some(id), true) => cb::feed_for(id, cx)
+            .ok()
+            .map(|f| (f, cb::CameraPicture::default())),
+        _ => None,
+    };
+    let edge = cx
+        .try_global::<AppSettings>()
+        .map(|s| s.settings.hud_edge)
+        .unwrap_or_default();
     let bounds = cx
         .primary_display()
         .map(|d| d.bounds())
         .unwrap_or(Bounds::centered(None, size(px(1440.), px(900.)), cx));
-    let (w, h) = (190.0, 52.0);
+    let inner_w = if camera.is_some() {
+        cb::SIDE + CAM_GAP + STRIP_W + 12.0
+    } else {
+        STRIP_W
+    };
+    let inner_h = if camera.is_some() {
+        cb::SIDE + 12.0
+    } else {
+        STRIP_H
+    };
+    let (w, h) = (inner_w + HUD_PAD * 2.0, inner_h + HUD_PAD * 2.0);
+    let spot = cx.default_global::<cb::LiveCamera>().spot;
+    let origin = match (camera.is_some(), spot, edge) {
+        // Keep the camera where the user left the preview bubble.
+        (true, Some(s), HudEdge::Right) => point(s.x - px(3.0), s.y - px(3.0)),
+        (true, Some(s), HudEdge::Left) => point(s.x - px(STRIP_W + CAM_GAP + 3.0), s.y - px(3.0)),
+        (_, _, HudEdge::Right) => point(
+            bounds.origin.x + bounds.size.width - px(w + 8.0),
+            bounds.origin.y + bounds.size.height / 2.0 - px(h / 2.0),
+        ),
+        (_, _, HudEdge::Left) => point(
+            bounds.origin.x + px(8.0),
+            bounds.origin.y + bounds.size.height / 2.0 - px(h / 2.0),
+        ),
+    };
+    // Never open off screen.
     let origin = point(
-        bounds.origin.x + bounds.size.width / 2.0 - px(w / 2.0),
-        bounds.origin.y + bounds.size.height - px(h + 28.0),
+        origin
+            .x
+            .clamp(bounds.origin.x, bounds.origin.x + bounds.size.width - px(w)),
+        origin.y.clamp(
+            bounds.origin.y,
+            bounds.origin.y + bounds.size.height - px(h),
+        ),
     );
-    let opts = WindowOptions {
+    let opts_w = WindowOptions {
         titlebar: None,
         kind: WindowKind::PopUp,
         window_background: WindowBackgroundAppearance::Transparent,
@@ -1022,25 +1104,40 @@ fn open_hud(rec: Recording, dir: std::path::PathBuf, system: bool, mic: bool, cx
             size: size(px(w), px(h)),
         })),
         is_movable: true,
+        focus: false,
         ..Default::default()
     };
     let mut rec = Some(rec);
-    let _ = cx.open_window(opts, move |window, cx| {
+    let mut camera = Some(camera);
+    let opened = cx.open_window(opts_w, move |window, cx| {
+        native::frameless(window);
         let hud = cx.new(|_| Hud {
             rec: rec.take(),
             dir: dir.clone(),
+            target: target.clone(),
+            opts: opts.clone(),
             started: Instant::now(),
-            system,
-            mic,
-            stopping: false,
+            paused_total: Duration::ZERO,
+            phase: HudPhase::Recording,
+            confirm_delete: false,
+            camera: camera.take().flatten(),
+            edge,
         });
         cx.set_global(ActiveHud(Some(hud.downgrade())));
-        let h2 = hud.clone();
-        window.on_window_should_close(cx, move |_, cx| {
-            h2.update(cx, |_, _| {});
-            true
+        hud
+    });
+    let Ok(handle) = opened else { return };
+    let Ok(hud) = handle.entity(cx) else { return };
+    let has_camera = hud.read(cx).camera.is_some();
+    if has_camera {
+        cb::drive(hud.downgrade(), handle.into(), cx, |h, window, cx| {
+            if let Some((feed, pic)) = h.camera.as_mut() {
+                pic.pump(feed, window);
+            }
+            cx.notify();
         });
-        // Redraw every 250 ms for the clock.
+    } else {
+        // Redraw for the clock.
         let weak = hud.downgrade();
         cx.spawn(async move |cx| {
             loop {
@@ -1053,22 +1150,41 @@ fn open_hud(rec: Recording, dir: std::path::PathBuf, system: bool, mic: bool, cx
             }
         })
         .detach();
-        hud
-    });
+    }
 }
 
 impl Hud {
+    fn elapsed(&self) -> Duration {
+        let paused_now = match self.phase {
+            HudPhase::Paused { since } => since.elapsed(),
+            _ => Duration::ZERO,
+        };
+        self.started
+            .elapsed()
+            .saturating_sub(self.paused_total + paused_now)
+    }
+
+    /// Close the HUD window and stop the camera feed.
+    fn close(handle: AnyWindowHandle, cx: &mut AsyncApp) {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let _ = cx.update(super::camera_bubble::release_feed);
+    }
+
     fn stop(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.stopping {
+        if self.phase == HudPhase::Busy {
             return;
         }
-        self.stopping = true;
         let Some(rec) = self.rec.take() else { return };
+        self.phase = HudPhase::Busy;
         crate::sound::play(crate::settings::SoundEvent::RecordingStopped, cx);
-        let (dir, system, mic) = (self.dir.clone(), self.system, self.mic);
+        let (dir, system, mic) = (
+            self.dir.clone(),
+            self.opts.system_audio,
+            self.opts.mic.is_some(),
+        );
         cx.spawn(async move |_, cx| {
             let res = cx.background_spawn(async move { rec.stop() }).await;
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            Self::close(handle, cx);
             match res {
                 Ok(_) => {
                     let d2 = dir.clone();
@@ -1084,63 +1200,267 @@ impl Hud {
                                 "The recording was saved to {} but could not be opened: {e}",
                                 dir.display()
                             ),
-                            &cx,
+                            cx,
                         ),
                     }
                 }
-                Err(e) => notify_error(&e.to_string(), &cx),
+                Err(e) => notify_error(&e.to_string(), cx),
             }
         })
         .detach();
         cx.notify();
     }
+
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(rec) = self.rec.as_mut() else { return };
+        let res = match self.phase {
+            HudPhase::Recording => rec.pause().map(|_| HudPhase::Paused {
+                since: Instant::now(),
+            }),
+            HudPhase::Paused { since } => rec.resume().map(|_| {
+                self.paused_total += since.elapsed();
+                HudPhase::Recording
+            }),
+            HudPhase::Busy => return,
+        };
+        match res {
+            Ok(p) => self.phase = p,
+            Err(e) => super::toast::error(e.to_string(), cx),
+        }
+        cx.notify();
+    }
+
+    /// Throw away what was recorded so far and start again with the same target and devices.
+    fn restart(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.phase == HudPhase::Busy {
+            return;
+        }
+        let Some(rec) = self.rec.take() else { return };
+        self.phase = HudPhase::Busy;
+        self.confirm_delete = false;
+        let (old, target, opts) = (self.dir.clone(), self.target.clone(), self.opts.clone());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let _ = rec.stop();
+                    let _ = store::delete(&old);
+                    let dir = store::new_capture_dir(SourceKind::Recording)
+                        .map_err(|e| format!("Could not create the recording folder: {e}"))?;
+                    Recording::start(&target, &dir, &opts)
+                        .map(|r| (r, dir))
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            match res {
+                Ok((rec, dir)) => {
+                    let _ = this.update(cx, |h, cx| {
+                        h.rec = Some(rec);
+                        h.dir = dir;
+                        h.started = Instant::now();
+                        h.paused_total = Duration::ZERO;
+                        h.phase = HudPhase::Recording;
+                        crate::sound::play(crate::settings::SoundEvent::RecordingStarted, cx);
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    Self::close(handle, cx);
+                    notify_error(
+                        &format!("Restart failed: {e}. The earlier take was discarded."),
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.phase == HudPhase::Busy {
+            return;
+        }
+        if !self.confirm_delete {
+            self.confirm_delete = true;
+            cx.notify();
+            return;
+        }
+        let Some(rec) = self.rec.take() else { return };
+        self.phase = HudPhase::Busy;
+        let dir = self.dir.clone();
+        cx.spawn(async move |_, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let _ = rec.stop();
+                    store::delete(&dir).map_err(|e| (dir, e))
+                })
+                .await;
+            Self::close(handle, cx);
+            let _ = cx.update(|cx| match res {
+                Ok(()) => super::toast::success("Recording deleted", cx),
+                Err((dir, e)) => {
+                    super::toast::error(format!("Could not delete {}: {e}", dir.display()), cx)
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn ctl(
+        id: &'static str,
+        name: &'static str,
+        color: u32,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, AnyWindowHandle, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .w(px(40.))
+            .h(px(34.))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.raised())
+            .active(|s| s.opacity(0.8))
+            .child(icon(name, 18.0, color))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                haptic::tap();
+                cx.stop_propagation()
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let handle = window.window_handle();
+                f(this, handle, cx)
+            }))
+    }
+
+    fn strip(&self, cx: &mut Context<Self>) -> Div {
+        let secs = self.elapsed().as_secs();
+        let paused = matches!(self.phase, HudPhase::Paused { .. });
+        let busy = self.phase == HudPhase::Busy;
+        let stop = div()
+            .id("hud-stop")
+            .size(px(44.))
+            .rounded(px(12.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .raised_on(0xe5484d)
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover_bg(0xe5484d)))
+            .active(|s| s.opacity(0.85))
+            .child(
+                div()
+                    .size(px(22.))
+                    .rounded_full()
+                    .bg(c(0xffffff))
+                    .shadow(style::lift())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(8.)).rounded(px(2.)).bg(c(0xe5484d))),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                haptic::play(haptic::Haptic::Edge);
+                cx.stop_propagation()
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                let handle = window.window_handle();
+                this.stop(handle, cx);
+            }));
+        let clock_color = if paused { 0xa1a1aa } else { 0xe5484d };
+        v_flex()
+            .w(px(STRIP_W))
+            .h(px(STRIP_H - 12.0))
+            .items_center()
+            .justify_between()
+            .when(busy, |d| d.opacity(0.5))
+            .child(stop)
+            .child(Self::ctl(
+                "hud-pause",
+                if paused { "play" } else { "pause" },
+                0x8e8e93,
+                cx,
+                |this, _, cx| this.toggle_pause(cx),
+            ))
+            .child(
+                div()
+                    .h(px(20.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(MONO)
+                    .text_color(c(clock_color))
+                    .child(format!("{}:{:02}", secs / 60, secs % 60)),
+            )
+            .child(Self::ctl(
+                "hud-restart",
+                "rotate-ccw",
+                0x8e8e93,
+                cx,
+                |this, handle, cx| this.restart(handle, cx),
+            ))
+            .child(
+                Self::ctl(
+                    "hud-delete",
+                    "trash",
+                    if self.confirm_delete {
+                        0xffffff
+                    } else {
+                        0x8e8e93
+                    },
+                    cx,
+                    |this, handle, cx| this.delete(handle, cx),
+                )
+                .when(self.confirm_delete, |d| {
+                    d.raised_on(0xe5484d)
+                        .hover(|s| s.bg(style::hover_bg(0xe5484d)))
+                }),
+            )
+    }
 }
 
 impl Render for Hud {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let secs = self.started.elapsed().as_secs();
-        let blink = (self.started.elapsed().as_millis() / 500) % 2 == 0;
-        h_flex()
-            .size_full()
-            .px(px(10.))
-            .gap_3()
+        let strip = self.strip(cx);
+        let camera = self.camera.as_ref().map(|(_, pic)| {
+            div()
+                .size(px(super::camera_bubble::SIDE))
+                .flex_none()
+                .child(pic.element(16.0))
+        });
+        let left_edge = self.edge == crate::settings::HudEdge::Left;
+        let body = h_flex()
+            .id("hud")
+            .p(px(6.))
+            .gap(px(CAM_GAP))
             .items_center()
-            .rounded(px(26.))
-            .bg(c(0x1b1b1e))
-            .border_1()
-            .border_color(c(0x303034))
-            .text_color(c(TEXT))
-            .child(div().size(px(10.)).rounded_full().bg(c(if blink {
-                0xef4444
-            } else {
-                0x7f1d1d
-            })))
-            .child(
-                div()
-                    .w(px(50.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{}:{:02}", secs / 60, secs % 60)),
+            .rounded(px(if camera.is_some() { 22. } else { 18. }))
+            .floating(0x1c1c1f)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| window.start_window_move()),
             )
-            .child(
-                div()
-                    .id("hud-stop")
-                    .h(px(34.))
-                    .px_4()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .bg(c(0xef4444))
-                    .text_color(c(0xffffff))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .child(if self.stopping { "Saving…" } else { "Stop" })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let handle = window.window_handle();
-                        this.stop(handle, cx);
-                    })),
-            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.confirm_delete {
+                    this.confirm_delete = false;
+                    cx.notify();
+                }
+            }));
+        let body = match (camera, left_edge) {
+            (Some(cam), false) => body.child(cam).child(strip),
+            (Some(cam), true) => body.child(strip).child(cam),
+            (None, _) => body.px_0().child(strip),
+        };
+        div()
+            .size_full()
+            .font_family(SANS)
+            .p(px(HUD_PAD))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(body)
     }
 }
 
@@ -1174,6 +1494,7 @@ fn open_area_selector(
         ..Default::default()
     };
     let _ = cx.open_window(opts_w, move |window, cx| {
+        native::frameless(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.new(|_| AreaSelector {
@@ -1209,6 +1530,7 @@ impl Render for AreaSelector {
         let rect = self.rect();
         div()
             .id("area")
+            .font_family(SANS)
             .size_full()
             .track_focus(&self.focus)
             .cursor_crosshair()
@@ -1315,6 +1637,7 @@ pub fn open_capture_bar_with(mode: CaptureMode, cx: &mut App) {
         ..Default::default()
     };
     let _ = cx.open_window(opts, |window, cx| {
+        native::frameless(window);
         let bar = cx.new(|cx| CaptureBar::new(mode, window, cx));
         window.focus(&bar.read(cx).focus.clone(), cx);
         bar
@@ -1343,7 +1666,7 @@ fn primary_display_blocking() -> Result<u32, String> {
 /// The live recording HUD, if a recording is running.
 fn live_hud(cx: &App) -> Option<Entity<Hud>> {
     let hud = cx.try_global::<ActiveHud>()?.0.as_ref()?.upgrade()?;
-    (!hud.read(cx).stopping).then_some(hud)
+    (hud.read(cx).phase != HudPhase::Busy).then_some(hud)
 }
 
 pub fn is_recording(cx: &App) -> bool {
@@ -1384,6 +1707,7 @@ pub fn confirm_stop_recording(cx: &mut App) {
         ..Default::default()
     };
     let _ = cx.open_window(opts, |window, cx| {
+        native::frameless(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.new(|_| StopConfirm { focus })
@@ -1406,25 +1730,26 @@ impl Render for StopConfirm {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(c(bg))
-                .text_color(c(0xffffff))
+                .raised_on(bg)
+                // White on the red fill; theme text on the neutral one.
+                .text_color(c(if bg == DANGER { 0xffffff } else { TEXT }))
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .active(|s| s.opacity(0.75))
+                .hover(move |s| s.bg(style::hover_bg(bg)))
+                .active(|s| s.opacity(0.8))
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(label)
         };
         v_flex()
             .id("stop-confirm")
+            .font_family(SANS)
             .track_focus(&self.focus)
             .size_full()
             .p(px(14.))
             .gap(px(8.))
             .rounded(px(16.))
-            .bg(ca(0x1b1b1ef2))
-            .border_1()
-            .border_color(c(BAR_BORDER))
+            .floating(0x1b1b1e)
             .text_color(c(TEXT))
             .on_key_down(cx.listener(|_, e: &KeyDownEvent, window, _| {
                 if e.keystroke.key == "escape" {
