@@ -1,4 +1,7 @@
-//! Fire-and-forget UI sounds via `afplay` (ships with macOS), honouring user settings.
+//! Fire-and-forget UI sounds, honouring user settings.
+//!
+//! Played in-process with NSSound rather than via `afplay`: recordings leave Rec's own audio
+//! out, but a separate `afplay` process would be captured as system audio.
 
 use crate::resources::Resources;
 use crate::settings::{AppSettings, SoundEvent};
@@ -19,25 +22,35 @@ pub fn play(event: SoundEvent, cx: &gpui_kit::App) {
 
 /// Play a file from `assets/sounds` at `volume` (0..=1). Used for previews in Settings too.
 pub fn play_file(file: &str, volume: f32) {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSString;
+
     let path = Resources::dir().join("sounds").join(file);
     if !path.exists() {
         eprintln!("Sound {} is missing; nothing played.", path.display());
         return;
     }
-    let spawned = std::process::Command::new("/usr/bin/afplay")
-        .arg("-v")
-        .arg(format!("{:.2}", volume.clamp(0.0, 1.0)))
-        .arg(&path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    match spawned {
-        // Reap in the background so finished players don't linger as zombies.
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => eprintln!("Could not play {}: {e}", path.display()),
+    let ns_path = NSString::from_str(&path.to_string_lossy());
+    let Some(sound) = NSSound::initWithContentsOfFile_byReference(NSSound::alloc(), &ns_path, true)
+    else {
+        eprintln!("Could not load sound {}; nothing played.", path.display());
+        return;
+    };
+    sound.setVolume(volume.clamp(0.0, 1.0));
+    if !sound.play() {
+        eprintln!("Could not play {}.", path.display());
+        return;
     }
+    // NSSound stops when released; keep each one alive until it has finished.
+    PLAYING.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|s| s.isPlaying());
+        p.push(sound);
+    });
+}
+
+thread_local! {
+    static PLAYING: std::cell::RefCell<Vec<objc2::rc::Retained<objc2_app_kit::NSSound>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }

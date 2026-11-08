@@ -91,6 +91,9 @@ struct Target {
     /// Origin of the captured region in global points (top-left), for cursor mapping.
     var origin: CGPoint
     var sizePoints: CGSize
+    /// Audio (system + mic) comes from a separate stream with this filter when set, so the
+    /// video filter can be narrower than the set of apps whose sound is recorded.
+    var audioFilter: SCContentFilter? = nil
 }
 
 /// The app that launched us (Rec). Recordings exclude its windows: HUD, camera bubble, countdown.
@@ -157,17 +160,22 @@ func makeTarget(
         else { throw HelperError(message: "Unknown window in target '\(spec)'. It may have been closed.") }
         let display = content.displays.first(where: { $0.frame.intersects(w.frame) }) ?? content.displays[0]
         if excludeParent {
-            // Recording: capture the display cropped to the window. A window (or app) filter
-            // makes macOS draw its purple "sharing" pill into the window's title bar, which
-            // then shows up in the video, and limits system audio to the window's own app.
+            // Recording: the window's display, cropped to the window and showing only that
+            // window, so other windows, Mission Control or Rec's HUD passing over it stay out.
+            // A desktopIndependentWindow filter would make macOS draw its purple "sharing"
+            // pill into the title bar. Audio comes from all apps but Rec on its own stream;
+            // the video filter alone would limit it to the window's app.
             let df = display.frame
             let r = w.frame.intersection(df)
             guard !r.isNull, r.width >= 2, r.height >= 2 else {
                 throw HelperError(message: "Window in target '\(spec)' is off screen. Move it onto a display and try again.")
             }
-            return areaTarget(
+            var t = areaTarget(
                 display, x: r.minX - df.minX, y: r.minY - df.minY, w: r.width, h: r.height,
                 scale: scaleFor(display.displayID), ours: ours)
+            t.audioFilter = t.filter
+            t.filter = SCContentFilter(display: display, including: [w])
+            return t
         }
         let s = scaleFor(display.displayID)
         return Target(
@@ -332,6 +340,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     let target: Target
     let fps: Int
     var stream: SCStream?
+    /// Audio-only stream, when the target records audio through its own filter.
+    var audioStream: SCStream?
     var writer: AVAssetWriter!
     var vIn: AVAssetWriterInput!
     var sysIn: AVAssetWriterInput?
@@ -405,27 +415,45 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         writer.startWriting()
 
         let cfg = streamConfig(target, fps: fps)
+        // Audio rides on the video stream unless the target gives it its own filter. The
+        // audio stream still has to produce (tiny, slow) video frames; they go unhandled.
+        let split = target.audioFilter != nil && (wantSystem || wantMic)
+        let acfg: SCStreamConfiguration
+        if split {
+            acfg = SCStreamConfiguration()
+            acfg.width = 2
+            acfg.height = 2
+            acfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        } else {
+            acfg = cfg
+        }
         if wantSystem {
-            cfg.capturesAudio = true
-            cfg.sampleRate = 48000
-            cfg.channelCount = 2
+            acfg.capturesAudio = true
+            acfg.sampleRate = 48000
+            acfg.channelCount = 2
         }
         if wantMic, #available(macOS 15.0, *) {
-            cfg.captureMicrophone = true
+            acfg.captureMicrophone = true
             // Without this ScreenCaptureKit records the system default input, not the mic the
             // user picked in the capture bar.
-            if let id = micId { cfg.microphoneCaptureDeviceID = id }
+            if let id = micId { acfg.microphoneCaptureDeviceID = id }
         }
         let s = SCStream(filter: target.filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
-        if wantSystem { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: q) }
+        var a = s
+        if split, let af = target.audioFilter {
+            a = SCStream(filter: af, configuration: acfg, delegate: self)
+            audioStream = a
+        }
+        if wantSystem { try a.addStreamOutput(self, type: .audio, sampleHandlerQueue: q) }
         if wantMic, #available(macOS 15.0, *) {
-            try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: q)
+            try a.addStreamOutput(self, type: .microphone, sampleHandlerQueue: q)
         }
         stream = s
         if let cid = cameraId { try startCamera(cid) }
         startCursorMonitors()
         try await s.startCapture()
+        try await audioStream?.startCapture()
         emit([
             "event": "started", "width": target.width, "height": target.height,
             "excluded_apps": target.excludedApps,
@@ -590,6 +618,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         cursorTimer?.cancel()
         cursorTimer = nil
         try? await stream?.stopCapture()
+        try? await audioStream?.stopCapture()
         camSession?.stopRunning()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             q.async {

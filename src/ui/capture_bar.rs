@@ -80,17 +80,17 @@ impl CaptureBar {
                 this.begin_web(url, window, cx);
             }
         });
-        let timer = cx
+        let (timer, system_audio) = cx
             .try_global::<AppSettings>()
-            .map(|s| s.settings.countdown)
-            .unwrap_or(0);
+            .map(|s| (s.settings.countdown, s.settings.system_audio))
+            .unwrap_or((0, false));
         let mut bar = CaptureBar {
             mode,
             devices: Devices::default(),
             devices_error: None,
             camera: None,
             mic: None,
-            system_audio: false,
+            system_audio,
             timer,
             menu: None,
             busy: None,
@@ -716,6 +716,8 @@ impl Render for CaptureBar {
                         cx,
                         |this, _, cx| {
                             this.system_audio = !this.system_audio;
+                            let on = this.system_audio;
+                            super::settings::update_settings(cx, |s| s.system_audio = on);
                             this.menu = None;
                             cx.notify();
                         },
@@ -1806,10 +1808,14 @@ impl Render for StopConfirm {
 
 pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
     use crate::hotkeys::Action as A;
+    let system_audio = cx
+        .try_global::<AppSettings>()
+        .is_some_and(|s| s.settings.system_audio);
     let job = |mode| PickJob {
         mode,
         opts: RecordOptions {
             fps: 60,
+            system_audio,
             ..Default::default()
         },
         countdown: 0,
