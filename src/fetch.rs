@@ -2,6 +2,7 @@
 //! Sequential requests stream; jumps reopen the decoder at the new position.
 
 use crate::media::{self, MediaError, Transport, VideoReader};
+use crate::render::dissolve;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tiny_skia::Pixmap;
@@ -52,6 +53,29 @@ impl Fetcher {
                     hardware,
                 })
         })
+    }
+
+    /// Frame at `t`, cross-dissolved with the held edge frame (read through `held`) while a
+    /// join blends. A held frame that cannot be read leaves the live frame as is.
+    pub fn get_joined(
+        &mut self,
+        held: &mut Fetcher,
+        t: f64,
+        join: Option<(f64, f32)>,
+    ) -> Result<Option<Arc<Pixmap>>, MediaError> {
+        let live = self.get(t)?;
+        let (Some(live), Some((held_t, opacity))) = (live.clone(), join) else {
+            return Ok(live);
+        };
+        Ok(Some(match held.get(held_t).ok().flatten() {
+            Some(h) => Arc::new(dissolve(&live, &h, opacity)),
+            None => live,
+        }))
+    }
+
+    /// Another reader of the same file, for frames away from this one's position.
+    pub fn sibling(&self) -> Fetcher {
+        Fetcher::new(self.path.clone(), self.w, self.h, self.fps, self.duration)
     }
 
     /// Frame whose timestamp is the latest one at or before `t`.

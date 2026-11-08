@@ -649,6 +649,31 @@ impl Segment {
     }
 }
 
+/// One instant inside the blend window around a join. The live side plays on; the other side
+/// holds its edge frame, so nothing from the deleted span is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Join {
+    /// Source time of the outgoing side (live before the cut, then held at its last frame).
+    pub a: f64,
+    /// Source time of the incoming side (held at its first frame, then live after the cut).
+    pub b: f64,
+    /// Eased 0..1 weight of the incoming side.
+    pub mix: f32,
+    /// Past the cut point, so the incoming side is the one playing.
+    pub incoming: bool,
+}
+
+impl Join {
+    /// The held side's source time and the opacity it is laid over the live frame with.
+    pub fn held(&self) -> (f64, f32) {
+        if self.incoming {
+            (self.a, 1.0 - self.mix)
+        } else {
+            (self.b, self.mix)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneShadow {
     pub pattern: u8,
@@ -922,6 +947,58 @@ impl Project {
         None
     }
 
+    /// Half the output-time window over which a join blends its two sides.
+    pub const JOIN_HALF: f64 = 0.2;
+
+    /// Whether the cut between segment `i` and the next skips source (something was deleted
+    /// between them), as opposed to a plain split that plays straight through.
+    pub fn is_join(&self, i: usize) -> bool {
+        match (self.segments.get(i), self.segments.get(i + 1)) {
+            (Some(a), Some(b)) => (a.end - b.start).abs() > 1e-3,
+            _ => false,
+        }
+    }
+
+    /// The join being blended at output time `out_t`, if any. Each side's window shrinks so it
+    /// never covers more than half of either neighbouring segment.
+    pub fn join_at(&self, out_t: f64) -> Option<Join> {
+        let mut acc = 0.0;
+        for (i, a) in self.segments.iter().enumerate() {
+            acc += a.out_len();
+            if out_t < acc - Self::JOIN_HALF {
+                return None;
+            }
+            if !self.is_join(i) {
+                continue;
+            }
+            let b = self.segments[i + 1];
+            let half = Self::JOIN_HALF
+                .min(a.out_len() / 2.0)
+                .min(b.out_len() / 2.0);
+            let d = out_t - acc;
+            if half <= 1e-6 || d.abs() >= half {
+                continue;
+            }
+            let x = ((d + half) / (2.0 * half)) as f32;
+            let incoming = d >= 0.0;
+            return Some(Join {
+                a: if incoming {
+                    a.end
+                } else {
+                    a.end + d * a.speed as f64
+                },
+                b: if incoming {
+                    b.start + d * b.speed as f64
+                } else {
+                    b.start
+                },
+                mix: x * x * (3.0 - 2.0 * x),
+                incoming,
+            });
+        }
+        None
+    }
+
     /// Map source time to output time (first segment containing it).
     pub fn out_time(&self, src_t: f64) -> Option<f64> {
         let mut acc = 0.0;
@@ -1051,13 +1128,20 @@ mod tests {
             Easing::EaseInOut,
         ] {
             let v: Vec<f32> = samples(e).collect();
-            assert!(v.windows(2).all(|w| w[1] >= w[0] - 1e-6), "{e:?} not monotonic");
+            assert!(
+                v.windows(2).all(|w| w[1] >= w[0] - 1e-6),
+                "{e:?} not monotonic"
+            );
         }
         // Ease in starts slow, ease out starts fast.
         assert!(Easing::EaseIn.apply(0.25) < Easing::Linear.apply(0.25));
         assert!(Easing::EaseOut.apply(0.25) > Easing::Linear.apply(0.25));
         let peak = |e: Easing| samples(e).fold(0.0f32, f32::max);
-        assert!(peak(Easing::Spring) > 1.05, "spring {}", peak(Easing::Spring));
+        assert!(
+            peak(Easing::Spring) > 1.05,
+            "spring {}",
+            peak(Easing::Spring)
+        );
         assert!(peak(Easing::Bouncy) > peak(Easing::Spring));
     }
 
@@ -1094,7 +1178,12 @@ mod tests {
         p.set_still_length(3.0);
         assert!((p.source.duration - 3.0).abs() < 1e-9);
         assert!((p.segments[0].end - 3.0).abs() < 1e-9);
-        assert!(p.zoom.blocks.iter().all(|b| b.end <= 3.0 + 1e-9 && b.end > b.start));
+        assert!(
+            p.zoom
+                .blocks
+                .iter()
+                .all(|b| b.end <= 3.0 + 1e-9 && b.end > b.start)
+        );
     }
 
     #[test]
@@ -1189,6 +1278,58 @@ mod tests {
     fn cannot_remove_last_segment() {
         let mut p = demo();
         assert!(!p.remove_segment(0));
+    }
+
+    /// 0..3 and 6..10 kept: the cut lands at output second 3.
+    fn cut_out_middle() -> Project {
+        let mut p = demo();
+        p.split_at(3.0);
+        p.split_at(6.0);
+        assert!(p.remove_segment(1));
+        p
+    }
+
+    #[test]
+    fn plain_split_is_not_a_join() {
+        let mut p = demo();
+        p.split_at(5.0);
+        assert!(!p.is_join(0));
+        assert_eq!(p.join_at(5.0), None);
+    }
+
+    #[test]
+    fn deleting_the_middle_blends_across_the_cut() {
+        let p = cut_out_middle();
+        assert!(p.is_join(0));
+        assert_eq!(p.join_at(2.5), None);
+        assert_eq!(p.join_at(3.5), None);
+
+        let before = p.join_at(2.9).expect("join before cut");
+        assert!(!before.incoming);
+        assert!((before.a - 2.9).abs() < 1e-9, "outgoing plays live");
+        assert_eq!(before.b, 6.0, "incoming holds its first frame");
+        assert!(before.mix > 0.0 && before.mix < 0.5);
+
+        let after = p.join_at(3.1).expect("join after cut");
+        assert!(after.incoming);
+        assert_eq!(after.a, 3.0, "outgoing holds its last frame");
+        assert!((after.b - 6.1).abs() < 1e-9, "incoming plays live");
+        assert!(after.mix > 0.5 && after.mix < 1.0);
+        // Symmetric around the cut, and the held side always fades toward invisible at the edges.
+        assert!((before.mix + after.mix - 1.0).abs() < 1e-5);
+        assert!((before.held().1 - after.held().1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn join_window_shrinks_for_short_segments() {
+        let mut p = demo();
+        p.split_at(0.2);
+        p.split_at(6.0);
+        assert!(p.remove_segment(1));
+        // First segment is 0.2s long, so the window is ±0.1s around output 0.2.
+        assert!(p.join_at(0.05).is_none());
+        assert!(p.join_at(0.15).is_some());
+        assert!(p.join_at(0.35).is_none());
     }
 
     #[test]

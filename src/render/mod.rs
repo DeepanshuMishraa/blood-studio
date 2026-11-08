@@ -1410,6 +1410,29 @@ fn chrome_height_frac(c: BrowserChrome) -> f32 {
     }
 }
 
+/// `base` with `over` laid on top at `opacity`: a cross-dissolve between two source frames.
+/// `over` is stretched to `base`'s size if the two differ.
+pub fn dissolve(base: &Pixmap, over: &Pixmap, opacity: f32) -> Pixmap {
+    let mut out = base.clone();
+    let paint = PixmapPaint {
+        opacity: opacity.clamp(0.0, 1.0),
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        over.as_ref(),
+        &paint,
+        Transform::from_scale(
+            base.width() as f32 / over.width() as f32,
+            base.height() as f32 / over.height() as f32,
+        ),
+        None,
+    );
+    out
+}
+
 fn cover_draw(pm: &mut Pixmap, img: &Pixmap) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     // Outset so bilinear filtering can't leave a clear pixel of whatever was underneath.

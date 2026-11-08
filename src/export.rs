@@ -351,6 +351,31 @@ fn atempo_chain(speed: f32) -> String {
     parts.join(",")
 }
 
+/// Seconds of fade on each side of a join: long enough to remove the click of a waveform
+/// jump, short enough not to dip a word.
+const JOIN_FADE: f64 = 0.04;
+
+/// Fade filters for segment `i`'s audio where it meets a join, so cut-out spans splice
+/// without a pop. Empty when neither edge is a join.
+fn join_fades(p: &Project, i: usize) -> String {
+    let Some(seg) = p.segments.get(i) else {
+        return String::new();
+    };
+    let len = seg.out_len();
+    let d = JOIN_FADE.min(len / 2.0);
+    let mut f = String::new();
+    if i > 0 && p.is_join(i - 1) {
+        f.push_str(&format!(",afade=t=in:d={d:.4}:curve=qsin"));
+    }
+    if p.is_join(i) {
+        f.push_str(&format!(
+            ",afade=t=out:st={:.4}:d={d:.4}:curve=qsin",
+            len - d
+        ));
+    }
+    f
+}
+
 fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
     audio_graph_from(p, 1, has_clicks, 0.0)
 }
@@ -379,10 +404,11 @@ fn audio_graph_from(p: &Project, input: usize, has_clicks: bool, from: f64) -> O
             // The mic often starts a second or two after the video. Pad the gap with silence
             // first; trimming on its own would shift the voice early and out of sync.
             g.push_str(&format!(
-                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}[s{n}_{i}];",
+                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}{}[s{n}_{i}];",
                 seg.start,
                 seg.end,
-                atempo_chain(seg.speed)
+                atempo_chain(seg.speed),
+                join_fades(p, i)
             ));
             seg_labels.push_str(&format!("[s{n}_{i}]"));
         }
@@ -574,6 +600,9 @@ pub fn export_video(
     } else {
         None
     };
+    // Held edge frames for join cross-dissolves; separate readers keep the main ones streaming.
+    let mut screen_held = screen.as_ref().map(Fetcher::sibling);
+    let mut camera_held = camera.as_ref().map(Fetcher::sibling);
 
     // MP4 frames go down the pipe as BT.709 4:2:0, converted on the compose workers: under
     // half the bytes of RGBA, and ffmpeg hands them to the hardware encoder untouched. GIF
@@ -712,9 +741,10 @@ pub fn export_video(
                 }
                 let t = i as f64 / fps as f64;
                 let (scene, src_t) = timeline::scene_at(p, tracks, t);
-                let frame = match (&still, screen.as_mut()) {
-                    (Some(still), _) => still.clone(),
-                    (None, Some(screen)) => match screen.get(src_t) {
+                let held = p.join_at(t).map(|j| j.held());
+                let frame = match (&still, screen.as_mut(), screen_held.as_mut()) {
+                    (Some(still), _, _) => still.clone(),
+                    (None, Some(screen), Some(sh)) => match screen.get_joined(sh, src_t, held) {
                         Ok(Some(f)) => f,
                         Ok(None) => {
                             let _ = decode_tx
@@ -726,14 +756,15 @@ pub fn export_video(
                             return;
                         }
                     },
-                    (None, None) => {
+                    (None, _, _) => {
                         let _ = decode_tx.send(Err(ExportError::Compose("no screen source")));
                         return;
                     }
                 };
                 let cam_t = (src_t - p.source.camera_offset).max(0.0);
-                let camera = match (&mut camera, scene.camera_visible) {
-                    (Some(c), true) => c.get(cam_t).ok().flatten(),
+                let cam_held = held.map(|(t, o)| ((t - p.source.camera_offset).max(0.0), o));
+                let camera = match (&mut camera, &mut camera_held, scene.camera_visible) {
+                    (Some(c), Some(ch), true) => c.get_joined(ch, cam_t, cam_held).ok().flatten(),
                     _ => None,
                 };
                 let mask = match (mask_track, camera.is_some()) {
@@ -1046,6 +1077,15 @@ mod tests {
         assert_eq!(g.matches("aresample=async=1:first_pts=0,atrim").count(), 4);
         assert!(g.contains("[0:a:0]") && g.contains("[0:a:1]") && !g.contains("[1:a"));
         assert!(g.ends_with("atrim=start=1.5000,asetpts=PTS-STARTPTS[aout]"));
+        // A plain split plays straight through, so nothing fades.
+        assert!(!g.contains("afade"));
+
+        // Deleting the middle makes a join: the outgoing side fades out, the incoming one in.
+        assert!(p.split_at(3.0));
+        assert!(p.remove_segment(1));
+        let g = audio_graph_from(&p, 0, false, 0.0).unwrap();
+        assert_eq!(g.matches("afade=t=out:st=1.9600:d=0.0400").count(), 2);
+        assert_eq!(g.matches("afade=t=in:d=0.0400").count(), 2);
     }
 }
 

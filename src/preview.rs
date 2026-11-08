@@ -64,6 +64,10 @@ struct Session {
     still: Option<Arc<Pixmap>>,
     screen: Option<Fetcher>,
     camera: Option<Fetcher>,
+    /// Readers for the held edge frame while a join cross-dissolves, so the live readers keep
+    /// streaming instead of seeking back and forth.
+    screen_held: Option<Fetcher>,
+    camera_held: Option<Fetcher>,
     dec_w: u32,
     tracks: Tracks,
     motion: Option<CursorMotion>,
@@ -111,6 +115,8 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
             still: None,
             screen: None,
             camera: None,
+            screen_held: None,
+            camera_held: None,
             dec_w: 0,
             tracks: Tracks::default(),
             motion: None,
@@ -187,13 +193,15 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
             if s.screen.is_none() || s.dec_w != dec_w {
                 let dec_h =
                     (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
-                s.screen = Some(Fetcher::new(
+                let screen = Fetcher::new(
                     store::screen_video(&req.dir),
                     dec_w,
                     dec_h,
                     p.source.fps.clamp(24.0, 60.0),
                     p.source.duration,
-                ));
+                );
+                s.screen_held = Some(screen.sibling());
+                s.screen = Some(screen);
                 s.dec_w = dec_w;
             }
             if p.source.has_camera && s.camera.is_none() {
@@ -208,20 +216,24 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                         cp.duration,
                     )
                 });
+                s.camera_held = s.camera.as_ref().map(Fetcher::sibling);
             }
             let (sc, src_t) = timeline::scene_at(p, &s.tracks, req.t);
-            let Some(fetch) = s.screen.as_mut() else {
+            let held = p.join_at(req.t).map(|j| j.held());
+            let (Some(fetch), Some(fetch_held)) = (s.screen.as_mut(), s.screen_held.as_mut())
+            else {
                 return blank(req, "no decoder".into());
             };
-            match fetch.get(src_t) {
+            match fetch.get_joined(fetch_held, src_t, held) {
                 Ok(Some(f)) => screen_px = f,
                 Ok(None) => return blank(req, "No frame available at this time.".into()),
                 Err(e) => return blank(req, e.to_string()),
             }
             scene = sc;
             let cam_t = (src_t - p.source.camera_offset).max(0.0);
-            let cam = match (&mut s.camera, scene.camera_visible) {
-                (Some(c), true) => c.get(cam_t).ok().flatten(),
+            let cam_held = held.map(|(t, o)| ((t - p.source.camera_offset).max(0.0), o));
+            let cam = match (&mut s.camera, &mut s.camera_held, scene.camera_visible) {
+                (Some(c), Some(ch), true) => c.get_joined(ch, cam_t, cam_held).ok().flatten(),
                 _ => None,
             };
             let mask_ref = match (&s.mask, cam.is_some()) {

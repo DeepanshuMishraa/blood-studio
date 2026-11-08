@@ -36,6 +36,39 @@ impl BlockEffect {
         offset: (0.0, 0.0),
         rotation: Rotation3d::ZERO,
     };
+
+    /// `a` blended toward `b` by `k`. A focus only one side has is kept, so the zoom eases
+    /// in or out around it instead of jumping to the centre.
+    fn lerp(a: BlockEffect, b: BlockEffect, k: f32) -> BlockEffect {
+        let l = |x: f32, y: f32| x + (y - x) * k;
+        BlockEffect {
+            zoom: l(a.zoom, b.zoom),
+            focus: match (a.focus, b.focus) {
+                (Some(fa), Some(fb)) => Some((l(fa.0, fb.0), l(fa.1, fb.1))),
+                (f, None) | (None, f) => f,
+            },
+            amount: l(a.amount, b.amount),
+            offset: (l(a.offset.0, b.offset.0), l(a.offset.1, b.offset.1)),
+            rotation: Rotation3d {
+                x: l(a.rotation.x, b.rotation.x),
+                y: l(a.rotation.y, b.rotation.y),
+                z: l(a.rotation.z, b.rotation.z),
+            },
+        }
+    }
+}
+
+/// Block effect at output time `out_t`, blended across a join so the framing glides over the
+/// cut instead of snapping.
+fn effect_at(p: &Project, tracks: &Tracks, out_t: f64, src_t: f64) -> BlockEffect {
+    match p.join_at(out_t) {
+        Some(j) => BlockEffect::lerp(
+            block_effect(p, tracks, j.a),
+            block_effect(p, tracks, j.b),
+            j.mix,
+        ),
+        None => block_effect(p, tracks, src_t),
+    }
 }
 
 /// Weight of a block at `t` on its easing curve: 0 outside it, 1 on its plateau (springs pass
@@ -155,7 +188,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
         .map(|s| s.hide_cursor)
         .unwrap_or(false);
 
-    let fx = block_effect(p, tracks, src_t);
+    let fx = effect_at(p, tracks, out_t, src_t);
     let zoom = p.zoom.scale * fx.zoom;
     let focus = fx.focus;
     let amount = fx.amount;
@@ -175,13 +208,9 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
         }
     });
 
-    // Shutter in source time: a sped-up segment moves the cursor further per output second.
-    let speed = p
-        .segments
-        .get(seg_idx)
-        .map(|s| s.speed as f64)
-        .unwrap_or(1.0);
-    let shutter = p.cursor.shutter_secs() * speed;
+    // The shutter is sampled in output time, so a sped-up segment streaks further and a join's
+    // glide streaks along the glide.
+    let shutter = p.cursor.shutter_secs();
     let cursor = tracks
         .cursor
         .as_ref()
@@ -194,7 +223,20 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
                     angle: (vx * 6.0).clamp(-25.0, 25.0),
                 })
             };
-            let now = pose(src_t)?;
+            // Across a join the cursor glides from where it left off to where it picks up.
+            let pose_out = |t: f64| match p.join_at(t) {
+                Some(j) => {
+                    let (a, b) = (pose(j.a)?, pose(j.b)?);
+                    let l = |x: f32, y: f32| x + (y - x) * j.mix;
+                    Some(CursorPose {
+                        x: l(a.x, b.x),
+                        y: l(a.y, b.y),
+                        angle: l(a.angle, b.angle),
+                    })
+                }
+                None => pose(p.source_time(t).map_or(t, |(s, _)| s)),
+            };
+            let now = pose_out(out_t)?;
             Some(CursorDraw {
                 x: now.x,
                 y: now.y,
@@ -205,7 +247,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
                     .into_iter()
                     .map(|(x, y, age)| Ripple { x, y, age })
                     .collect(),
-                blur: blur_poses(shutter, src_t, pose),
+                blur: blur_poses(shutter, out_t, pose_out),
             })
         });
 
@@ -410,6 +452,56 @@ mod tests {
                 .expect("cursor")
                 .blur
                 .is_empty()
+        );
+    }
+
+    /// Keep `0..from` and `to..`: the cut lands at output second `from`.
+    fn cut(p: &mut Project, from: f64, to: f64) {
+        p.split_at(from);
+        p.split_at(to);
+        assert!(p.remove_segment(1));
+    }
+
+    /// Largest change of `f` between consecutive 60fps frames over `range` (output seconds).
+    fn max_step(range: (f64, f64), f: impl Fn(f64) -> f32) -> f32 {
+        let n = ((range.1 - range.0) * 60.0) as usize;
+        (0..n)
+            .map(|i| {
+                let t = range.0 + i as f64 / 60.0;
+                (f(t + 1.0 / 60.0) - f(t)).abs()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn zoom_glides_across_a_deleted_span() {
+        let mut p = rec();
+        // The block is fully zoomed at source 6, the first frame after the cut.
+        p.zoom.blocks[0].start = 4.0;
+        p.zoom.blocks[0].end = 8.0;
+        cut(&mut p, 3.0, 6.0);
+        let t = Tracks::default();
+        assert_eq!(scene_at(&p, &t, 2.5).0.zoom, 1.0);
+        assert!((scene_at(&p, &t, 3.5).0.zoom - 2.0).abs() < 1e-4);
+        let at_cut = scene_at(&p, &t, 3.0).0.zoom;
+        assert!(at_cut > 1.3 && at_cut < 1.7, "zoom at cut {at_cut}");
+        let step = max_step((2.5, 3.5), |o| scene_at(&p, &t, o).0.zoom);
+        assert!(step < 0.15, "zoom jumped {step} in one frame");
+    }
+
+    #[test]
+    fn cursor_glides_across_a_deleted_span() {
+        let mut p = rec();
+        p.zoom.mode = ZoomMode::None;
+        cut(&mut p, 0.6, 1.6);
+        let t = moving_cursor(&p);
+        let x = |o: f64| scene_at(&p, &t, o).0.cursor.expect("cursor").x;
+        let c = t.cursor.as_ref().expect("track");
+        let raw_jump = (c.at(1.6).expect("pose").0 - c.at(0.6).expect("pose").0).abs();
+        let step = max_step((0.3, 0.9), x);
+        assert!(
+            step < raw_jump / 4.0,
+            "cursor stepped {step} in one frame; the raw cut jumps {raw_jump}"
         );
     }
 
