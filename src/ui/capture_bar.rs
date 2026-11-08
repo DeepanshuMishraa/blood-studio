@@ -1,9 +1,10 @@
-//! Floating capture bar, window picker, countdown, area selector and recording HUD.
+//! Floating capture bar, countdown and recording HUD. Target pickers live in `picker`.
 
+use super::picker::{self, PickJob, PickKind};
 use super::*;
 use crate::app::AppState;
 use crate::media::{self, Devices, RecordOptions, Recording, Target};
-use crate::project::SourceKind;
+use crate::project::{Framing, SourceKind};
 use crate::settings::{AppSettings, SoundEvent};
 use crate::sound;
 use crate::store;
@@ -35,7 +36,6 @@ enum BarMenu {
     Camera,
     Mic,
     Timer,
-    Windows,
     WebSize,
     WebConfig,
 }
@@ -123,15 +123,6 @@ impl CaptureBar {
         .detach();
     }
 
-    fn primary_display(&self) -> Option<u32> {
-        self.devices
-            .displays
-            .iter()
-            .find(|d| d.x == 0.0 && d.y == 0.0)
-            .or_else(|| self.devices.displays.first())
-            .map(|d| d.id)
-    }
-
     fn opts(&self) -> RecordOptions {
         RecordOptions {
             camera: self.camera.clone(),
@@ -141,16 +132,17 @@ impl CaptureBar {
         }
     }
 
-    fn begin(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let (mode, opts, timer) = (self.mode, self.opts(), self.timer);
-        // Close the bar first so it isn't in the capture.
-        let keep_camera = mode == CaptureMode::Video && opts.camera.is_some();
+    /// Close the bar and let the user pick a window, display or area on screen.
+    fn pick(&mut self, kind: PickKind, window: &mut Window, cx: &mut Context<Self>) {
+        let job = PickJob {
+            mode: self.mode,
+            opts: self.opts(),
+            countdown: self.timer,
+        };
+        // The camera keeps running for a recording that is about to use it.
+        let keep_camera = job.mode == CaptureMode::Video && job.opts.camera.is_some();
         self.close(keep_camera, window, cx);
-        start_after_countdown(timer, cx, move |cx| match mode {
-            CaptureMode::Screenshot => run_screenshot(target, cx),
-            CaptureMode::Video => run_recording(target, opts, cx),
-            CaptureMode::Web => {}
-        });
+        picker::open(kind, job, cx);
     }
 
     /// Show or hide the live camera bubble to match the camera choice and the preview setting.
@@ -520,37 +512,6 @@ impl CaptureBar {
                     )
                     .into_any_element()
             }
-            BarMenu::Windows => {
-                let mut v = v_flex()
-                    .id("win-list")
-                    .w(px(300.))
-                    .max_h(px(280.))
-                    .overflow_y_scroll();
-                if self.devices.windows.is_empty() {
-                    v = v.child(
-                        div()
-                            .p_3()
-                            .text_size(px(T_BODY))
-                            .text_color(c(MUTED))
-                            .child("No capturable windows found. Grant Screen Recording access in System Settings, then reopen the bar."),
-                    );
-                }
-                for (i, w) in self.devices.windows.iter().enumerate() {
-                    let id = w.id;
-                    let label = if w.title.is_empty() {
-                        w.app.clone()
-                    } else {
-                        format!("{} \u{2014} {}", w.app, w.title)
-                    };
-                    v = v.child(
-                        self.menu_item(("win", i), label, false)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.begin(Target::Window(id), window, cx)
-                            })),
-                    );
-                }
-                v.into_any_element()
-            }
         }
     }
 
@@ -619,34 +580,14 @@ impl Render for CaptureBar {
             .gap(px(2.))
             .items_center()
             .when(self.mode != CaptureMode::Web, |d| {
-                let window_btn = self.target_btn(
-                    "t-window",
-                    "app-window",
-                    "Window",
-                    false,
-                    menu == Some(BarMenu::Windows),
-                    cx,
-                    |this, _, cx| {
-                        this.toggle_menu(BarMenu::Windows, cx);
-                        this.refresh_devices(cx);
-                    },
-                );
                 d.child(self.target_btn("t-display", "monitor", "Display", false, false, cx, |this, window, cx| {
-                    if let Some(id) = this.primary_display() {
-                        this.begin(Target::Display(id), window, cx);
-                    } else {
-                        this.devices_error = Some("No display found. Grant Screen Recording access in System Settings, then reopen the bar.".into());
-                        cx.notify();
-                    }
+                    this.pick(PickKind::Display, window, cx)
                 }))
-                .child(self.anchored(window_btn, BarMenu::Windows, false, cx))
+                .child(self.target_btn("t-window", "app-window", "Window", false, false, cx, |this, window, cx| {
+                    this.pick(PickKind::Window, window, cx)
+                }))
                 .child(self.target_btn("t-area", "scan", "Area", false, false, cx, |this, window, cx| {
-                    let (mode, opts, display, timer) = (this.mode, this.opts(), this.primary_display(), this.timer);
-                    if let Some(display) = display {
-                        let keep_camera = mode == CaptureMode::Video && opts.camera.is_some();
-                        this.close(keep_camera, window, cx);
-                        open_area_selector(display, mode, opts, timer, cx);
-                    }
+                    this.pick(PickKind::Area, window, cx)
                 }))
             })
             .when(self.mode == CaptureMode::Web, |d| {
@@ -876,14 +817,15 @@ impl CaptureBar {
 
 // ------------------------------------------------------------------ countdown
 
-/// Run `then` after a visible countdown of `secs` seconds (ticking each second). 0 runs it right away
-/// (after a short pause so closing windows aren't captured). Cancelling skips `then`.
+/// Time for windows that were just closed (bar, picker) to leave the screen before capture.
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// Run `then` after a visible countdown of `secs` seconds (ticking each second). 0 runs it after
+/// `SETTLE`, so the bar or picker that just closed isn't captured. Cancelling skips `then`.
 pub fn start_after_countdown(secs: u32, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     if secs == 0 {
         cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
+            cx.background_executor().timer(SETTLE).await;
             let _ = cx.update(then);
         })
         .detach();
@@ -1028,6 +970,20 @@ impl Render for Countdown {
 
 // ------------------------------------------------------------------ orchestration
 
+/// Capture a picked target: countdown (if any), then a screenshot or a recording.
+pub(super) fn capture(target: Target, job: PickJob, cx: &mut App) {
+    let PickJob {
+        mode,
+        opts,
+        countdown,
+    } = job;
+    start_after_countdown(countdown, cx, move |cx| match mode {
+        CaptureMode::Screenshot => run_screenshot(target, cx),
+        CaptureMode::Video => run_recording(target, opts, cx),
+        CaptureMode::Web => {}
+    });
+}
+
 fn run_screenshot(target: Target, cx: &mut App) {
     cx.spawn(async move |cx| {
         let dir = match store::new_capture_dir(SourceKind::Screenshot) {
@@ -1037,12 +993,13 @@ fn run_screenshot(target: Target, cx: &mut App) {
             }
         };
         let out = store::screenshot_file(&dir);
+        let framing = target.framing();
         let t2 = target.clone();
         let res = cx
             .background_spawn(async move { media::screenshot(&t2, &out) })
             .await;
         match res {
-            Ok((w, h)) => match store::import_screenshot(&dir, w, h) {
+            Ok((w, h)) => match store::import_screenshot(&dir, w, h, framing) {
                 Ok(_) => {
                     let _ = cx.update(|cx| {
                         crate::sound::play(crate::settings::SoundEvent::Screenshot, cx);
@@ -1086,7 +1043,7 @@ fn run_web(url: String, opt: media::WebOptions, cx: &mut App) {
             .background_spawn(async move { media::webshot(&url, &out, &opt) })
             .await;
         match res {
-            Ok((w, h)) => match store::import_screenshot(&dir, w, h) {
+            Ok((w, h)) => match store::import_screenshot(&dir, w, h, Framing::Framed) {
                 Ok(_) => {
                     let _ = cx.update(|cx| super::preview_card::show(dir, cx));
                 }
@@ -1387,10 +1344,11 @@ impl Hud {
         let Some(rec) = self.rec.take() else { return };
         self.phase = HudPhase::Busy;
         crate::sound::play(crate::settings::SoundEvent::RecordingStopped, cx);
-        let (dir, system, mic) = (
+        let (dir, system, mic, framing) = (
             self.dir.clone(),
             self.opts.system_audio,
             self.opts.mic.is_some(),
+            self.target.framing(),
         );
         cx.spawn(async move |_, cx| {
             let res = cx.background_spawn(async move { rec.stop() }).await;
@@ -1399,7 +1357,7 @@ impl Hud {
                 Ok(_) => {
                     let d2 = dir.clone();
                     let imp = cx
-                        .background_spawn(async move { store::import_recording(&d2, system, mic) })
+                        .background_spawn(async move { store::import_recording(&d2, system, mic, framing) })
                         .await;
                     match imp {
                         Ok(_) => {
@@ -1677,153 +1635,6 @@ impl Render for Hud {
     }
 }
 
-// ------------------------------------------------------------------ area selector
-
-struct AreaSelector {
-    display: u32,
-    mode: CaptureMode,
-    opts: RecordOptions,
-    countdown: u32,
-    start: Option<Point<Pixels>>,
-    cur: Option<Point<Pixels>>,
-    focus: FocusHandle,
-}
-
-fn open_area_selector(
-    display: u32,
-    mode: CaptureMode,
-    opts: RecordOptions,
-    countdown: u32,
-    cx: &mut App,
-) {
-    let Some(d) = cx.primary_display() else {
-        return;
-    };
-    let opts_w = WindowOptions {
-        titlebar: None,
-        kind: WindowKind::PopUp,
-        window_background: WindowBackgroundAppearance::Transparent,
-        window_bounds: Some(WindowBounds::Windowed(d.bounds())),
-        ..Default::default()
-    };
-    let _ = cx.open_window(opts_w, move |window, cx| {
-        native::frameless(window);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        cx.new(|_| AreaSelector {
-            display,
-            mode,
-            opts: opts.clone(),
-            countdown,
-            start: None,
-            cur: None,
-            focus,
-        })
-    });
-}
-
-impl AreaSelector {
-    fn rect(&self) -> Option<(f32, f32, f32, f32)> {
-        let (a, b) = (self.start?, self.cur?);
-        let (x0, y0) = (
-            f32::from(a.x).min(f32::from(b.x)),
-            f32::from(a.y).min(f32::from(b.y)),
-        );
-        Some((
-            x0,
-            y0,
-            (f32::from(a.x) - f32::from(b.x)).abs(),
-            (f32::from(a.y) - f32::from(b.y)).abs(),
-        ))
-    }
-}
-
-impl Render for AreaSelector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rect = self.rect();
-        div()
-            .id("area")
-            .font_family(SANS)
-            .size_full()
-            .track_focus(&self.focus)
-            .cursor_crosshair()
-            .bg(ca(if rect.is_none() {
-                0x00000040
-            } else {
-                0x00000000
-            }))
-            .on_key_down(cx.listener(|_, e: &KeyDownEvent, window, _| {
-                if e.keystroke.key == "escape" {
-                    window.remove_window();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    this.start = Some(e.position);
-                    this.cur = Some(e.position);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                if this.start.is_some() {
-                    this.cur = Some(e.position);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    let Some((x, y, w, h)) = this.rect() else {
-                        return;
-                    };
-                    if w < 24.0 || h < 24.0 {
-                        this.start = None;
-                        this.cur = None;
-                        cx.notify();
-                        return;
-                    }
-                    let target = Target::Area {
-                        display: this.display,
-                        x,
-                        y,
-                        w,
-                        h,
-                    };
-                    let (mode, opts, secs) = (this.mode, this.opts.clone(), this.countdown);
-                    window.remove_window();
-                    start_after_countdown(secs, cx, move |cx| match mode {
-                        CaptureMode::Screenshot => run_screenshot(target, cx),
-                        _ => run_recording(target, opts, cx),
-                    });
-                }),
-            )
-            .children(rect.map(|(x, y, w, h)| {
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(w))
-                    .h(px(h))
-                    .border_2()
-                    .border_color(c(ACCENT))
-                    .bg(ca(0x19a1f214))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(4.))
-                            .top(px(-22.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .bg(c(0x0c0c0e))
-                            .text_size(px(T_SMALL))
-                            .text_color(c(TEXT))
-                            .child(format!("{} x {}", w as i32, h as i32)),
-                    )
-            }))
-    }
-}
-
 pub fn open_capture_bar(cx: &mut App) {
     open_capture_bar_with(CaptureMode::Video, cx);
 }
@@ -1868,18 +1679,6 @@ fn _state(cx: &App) -> AppState {
 }
 
 // ------------------------------------------------------------------ global shortcuts
-
-fn primary_display_blocking() -> Result<u32, String> {
-    let d = media::list_devices().map_err(|e| e.to_string())?;
-    d.displays
-        .iter()
-        .find(|d| d.x == 0.0 && d.y == 0.0)
-        .or_else(|| d.displays.first())
-        .map(|d| d.id)
-        .ok_or_else(|| {
-            "No display found. Grant Screen Recording access in System Settings.".to_string()
-        })
-}
 
 /// The live recording HUD, if a recording is running.
 fn live_hud(cx: &App) -> Option<Entity<Hud>> {
@@ -2007,66 +1806,34 @@ impl Render for StopConfirm {
 
 pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
     use crate::hotkeys::Action as A;
-    let opts = RecordOptions {
-        fps: 60,
-        ..Default::default()
+    let job = |mode| PickJob {
+        mode,
+        opts: RecordOptions {
+            fps: 60,
+            ..Default::default()
+        },
+        countdown: 0,
     };
     match action {
         A::ShowBar => open_capture_bar(cx),
         A::StopRecording => stop_recording(cx),
+        // No picker: the display under the pointer, right away.
         A::ScreenshotDisplay | A::RecordDisplay => {
-            let video = action == A::RecordDisplay;
-            cx.spawn(async move |cx| {
-                match cx
-                    .background_spawn(async { primary_display_blocking() })
-                    .await
-                {
-                    Ok(id) => {
-                        let _ = cx.update(|cx| {
-                            if video {
-                                run_recording(Target::Display(id), opts, cx)
-                            } else {
-                                run_screenshot(Target::Display(id), cx)
-                            }
-                        });
-                    }
-                    Err(e) => notify_error(&e, &cx),
-                }
-            })
-            .detach();
-        }
-        A::ScreenshotWindow => {
-            cx.spawn(async move |cx| {
-                match cx
-                    .background_spawn(async { media::frontmost_window() })
-                    .await
-                {
-                    Ok(id) => {
-                        let _ = cx.update(|cx| run_screenshot(Target::Window(id), cx));
-                    }
-                    Err(e) => notify_error(&e.to_string(), &cx),
-                }
-            })
-            .detach();
-        }
-        A::ScreenshotArea | A::RecordArea => {
-            let mode = if action == A::RecordArea {
-                CaptureMode::Video
-            } else {
-                CaptureMode::Screenshot
+            let Some(screen) = crate::screens::Screen::under_pointer() else {
+                return super::toast::error(
+                    "No display found to capture. Check that a display is connected, then try again.",
+                    cx,
+                );
             };
-            cx.spawn(async move |cx| {
-                match cx
-                    .background_spawn(async { primary_display_blocking() })
-                    .await
-                {
-                    Ok(id) => {
-                        let _ = cx.update(|cx| open_area_selector(id, mode, opts, 0, cx));
-                    }
-                    Err(e) => notify_error(&e, &cx),
-                }
-            })
-            .detach();
+            let target = Target::Display(screen.id);
+            if action == A::RecordDisplay {
+                run_recording(target, job(CaptureMode::Video).opts, cx)
+            } else {
+                run_screenshot(target, cx)
+            }
         }
+        A::ScreenshotWindow => picker::open(PickKind::Window, job(CaptureMode::Screenshot), cx),
+        A::ScreenshotArea => picker::open(PickKind::Area, job(CaptureMode::Screenshot), cx),
+        A::RecordArea => picker::open(PickKind::Area, job(CaptureMode::Video), cx),
     }
 }

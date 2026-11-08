@@ -32,7 +32,7 @@ impl GlobalAction {
             GlobalAction::ShowBar => "Open capture bar",
             GlobalAction::ScreenshotArea => "Screenshot area",
             GlobalAction::ScreenshotDisplay => "Screenshot display",
-            GlobalAction::ScreenshotWindow => "Screenshot front window",
+            GlobalAction::ScreenshotWindow => "Screenshot window",
             GlobalAction::RecordDisplay => "Record display",
             GlobalAction::RecordArea => "Record area",
             GlobalAction::StopRecording => "Stop recording",

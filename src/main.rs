@@ -11,6 +11,7 @@ mod preview;
 mod project;
 mod render;
 mod resources;
+mod screens;
 mod settings;
 mod sound;
 mod store;
@@ -141,6 +142,27 @@ fn main() {
                 problem,
             });
             ui::theme::sync(cx);
+            // Shortcuts act the moment they fire, not on the next poll tick.
+            let mut presses = hotkeys::Hotkeys::listen();
+            cx.spawn(async move |cx| {
+                use futures_core::Stream;
+                while let Some(ev) =
+                    std::future::poll_fn(|w| std::pin::Pin::new(&mut presses).poll_next(w)).await
+                {
+                    cx.update(|cx| {
+                        let action = cx
+                            .try_global::<hotkeys::Hotkeys>()
+                            .and_then(|h| h.action_for(&ev));
+                        if let Some(a) = action {
+                            ui::capture_bar::handle_hotkey(a, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            // Warm the screenshot service so the first shortcut doesn't pay for its launch.
+            cx.background_spawn(async { media::warm_screenshots() })
+                .detach();
             cx.spawn(async move |cx| {
                 loop {
                     cx.background_executor()
@@ -148,10 +170,6 @@ fn main() {
                         .await;
                     cx.update(|cx| {
                         ui::theme::sync(cx);
-                        let hotkey = cx.try_global::<hotkeys::Hotkeys>().and_then(|h| h.poll());
-                        if let Some(a) = hotkey {
-                            ui::capture_bar::handle_hotkey(a, cx);
-                        }
                         let recording = ui::capture_bar::is_recording(cx);
                         let picked = match cx.try_global::<settings::AppSettings>() {
                             Some(s) => menubar::poll(&s.settings, recording),

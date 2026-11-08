@@ -707,6 +707,36 @@ impl Default for Appearance {
     }
 }
 
+/// How a new capture first sits on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// A whole display: edge to edge, no background, no padding, square corners.
+    Bare,
+    /// A window or an area: on the default wallpaper with padding.
+    Framed,
+}
+
+impl Appearance {
+    pub fn for_framing(framing: Framing) -> Appearance {
+        let framed = Appearance::default();
+        match framing {
+            Framing::Framed => framed,
+            Framing::Bare => Appearance {
+                background: Background {
+                    fill: Fill::None,
+                    padding: 0.0,
+                    ..framed.background
+                },
+                border: Border {
+                    radius: 0.0,
+                    ..framed.border
+                },
+                ..framed
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     Static,
@@ -1065,6 +1095,27 @@ mod tests {
         assert!((p.source.duration - 3.0).abs() < 1e-9);
         assert!((p.segments[0].end - 3.0).abs() < 1e-9);
         assert!(p.zoom.blocks.iter().all(|b| b.end <= 3.0 + 1e-9 && b.end > b.start));
+    }
+
+    #[test]
+    fn bare_framing_shows_the_capture_edge_to_edge() {
+        let mut p = demo();
+        p.source.width = 2940;
+        p.source.height = 1912;
+        p.appearance = Appearance::for_framing(Framing::Bare);
+        let bg = &p.appearance.background;
+        assert_eq!((bg.fill.clone(), bg.padding), (Fill::None, 0.0));
+        assert_eq!(p.appearance.border.radius, 0.0);
+        let a = p.canvas_aspect();
+        assert!((a.w as f32 / a.h as f32 - 2940.0 / 1912.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn framed_framing_sits_on_the_wallpaper_with_padding() {
+        let a = Appearance::for_framing(Framing::Framed);
+        assert!(matches!(a.background.fill, Fill::Wallpaper(_)));
+        assert!(a.background.padding > 0.0);
+        assert_eq!(a, Appearance::default());
     }
 
     #[test]

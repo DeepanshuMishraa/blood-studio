@@ -1074,7 +1074,7 @@ mod e2e {
         let sdir = store::new_capture_dir(SourceKind::Screenshot).unwrap();
         let (w, h) = media::screenshot(&Target::Display(display), &store::screenshot_file(&sdir))
             .expect("screenshot");
-        let sp = store::import_screenshot(&sdir, w, h).unwrap();
+        let sp = store::import_screenshot(&sdir, w, h, crate::project::Framing::Bare).unwrap();
         let renderer = Renderer::new(Arc::new(Resources::new()));
         let png = lib.join("still.png");
         export_image(&renderer, &sdir, &sp, 0.5, ImageFormat::Png, &png).expect("still export");
@@ -1093,7 +1093,8 @@ mod e2e {
         .expect("start");
         std::thread::sleep(std::time::Duration::from_millis(2500));
         rec.stop().expect("stop");
-        let mut rp = store::import_recording(&rdir, false, false).expect("import");
+        let mut rp = store::import_recording(&rdir, false, false, crate::project::Framing::Bare)
+            .expect("import");
         assert!(rp.source.duration > 1.0, "duration {}", rp.source.duration);
         rp.segments[0].speed = 2.0;
         let out = lib.join("out.mp4");
@@ -1215,7 +1216,13 @@ mod samples {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(&src, store::screenshot_file(&dir)).unwrap();
         let img = image::open(&src).unwrap();
-        let mut p = store::import_screenshot(&dir, img.width(), img.height()).unwrap();
+        let mut p = store::import_screenshot(
+            &dir,
+            img.width(),
+            img.height(),
+            crate::project::Framing::Framed,
+        )
+        .unwrap();
         let r = Renderer::new(Arc::new(Resources::new()));
         export_image(
             &r,

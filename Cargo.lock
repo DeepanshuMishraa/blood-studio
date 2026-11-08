@@ -5232,6 +5232,7 @@ dependencies = [
  "dirs 7.0.0",
  "fontdue",
  "futures-channel",
+ "futures-core",
  "global-hotkey",
  "gpui-kit",
  "gpui-motion-kit",

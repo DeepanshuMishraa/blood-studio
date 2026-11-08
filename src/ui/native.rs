@@ -49,6 +49,33 @@ pub fn frameless(window: &Window) {
     }
 }
 
+/// Stretch the window over its whole screen, menu bar included. AppKit pushes a newly created
+/// titled window below the menu bar, which shifts a full-screen overlay down by the menu bar's
+/// height; once `frameless` has made it borderless, setting the frame again sticks.
+pub fn cover_screen(window: &Window) {
+    use objc2_foundation::NSRect;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: as in `frameless`; geometry messages on the main thread.
+    unsafe {
+        let win: *mut AnyObject = msg_send![view, window];
+        if win.is_null() {
+            return;
+        }
+        let screen: *mut AnyObject = msg_send![win, screen];
+        if screen.is_null() {
+            return;
+        }
+        let frame: NSRect = msg_send![screen, frame];
+        let _: () = msg_send![win, setFrame: frame, display: true];
+    }
+}
+
 /// Whether the pointer is over the window right now, asked of AppKit directly. Non-key panels
 /// don't always get the mouse-exit event GPUI's hover tracking relies on.
 pub fn pointer_inside(window: &Window) -> bool {

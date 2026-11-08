@@ -137,6 +137,7 @@ pub mod motion;
 pub mod movement;
 pub mod native;
 pub mod overlays;
+pub mod picker;
 pub mod preview_card;
 pub mod settings;
 pub mod style;

@@ -125,7 +125,7 @@ pub fn cursor_file(dir: &Path) -> PathBuf {
 }
 
 /// Turn a freshly captured screenshot into a saved project.
-pub fn import_screenshot(dir: &Path, w: u32, h: u32) -> std::io::Result<Project> {
+pub fn import_screenshot(dir: &Path, w: u32, h: u32, framing: Framing) -> std::io::Result<Project> {
     let source = Source {
         kind: SourceKind::Screenshot,
         width: w,
@@ -139,7 +139,8 @@ pub fn import_screenshot(dir: &Path, w: u32, h: u32) -> std::io::Result<Project>
         points_w: w as f32,
         points_h: h as f32,
     };
-    let p = Project::new(default_name(SourceKind::Screenshot, Local::now()), source);
+    let mut p = Project::new(default_name(SourceKind::Screenshot, Local::now()), source);
+    p.appearance = Appearance::for_framing(framing);
     save(dir, &p)?;
     Ok(p)
 }
@@ -149,6 +150,7 @@ pub fn import_recording(
     dir: &Path,
     has_system: bool,
     has_mic: bool,
+    framing: Framing,
 ) -> Result<Project, MediaError> {
     let probe = media::probe(&screen_video(dir))?;
     #[derive(serde::Deserialize)]
@@ -194,6 +196,7 @@ pub fn import_recording(
         points_h: ph,
     };
     let mut p = Project::new(default_name(SourceKind::Recording, Local::now()), source);
+    p.appearance = Appearance::for_framing(framing);
     if let Some(track) = CursorTrack::load(&cursor_file(dir), &p.source) {
         p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
     }
@@ -227,7 +230,7 @@ mod tests {
     fn project_round_trips_through_disk() {
         let dir = std::env::temp_dir().join(format!("rec-store-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = import_screenshot(&dir, 800, 600).unwrap();
+        let p = import_screenshot(&dir, 800, 600, Framing::Bare).unwrap();
         let back = load(&dir).unwrap();
         assert_eq!(p, back);
         std::fs::remove_dir_all(dir).unwrap();

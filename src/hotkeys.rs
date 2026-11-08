@@ -58,16 +58,25 @@ impl Hotkeys {
         }
     }
 
-    /// Next pressed action, if any.
-    pub fn poll(&self) -> Option<Action> {
-        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if ev.state == HotKeyState::Pressed {
-                if let Some((_, a)) = self.registered.iter().find(|(hk, _)| hk.id() == ev.id) {
-                    return Some(*a);
-                }
-            }
+    /// Deliver presses as they happen instead of through a polled channel. The returned
+    /// stream yields each raw event; map it with `action_for`. Call once, on the main thread.
+    pub fn listen() -> futures_channel::mpsc::UnboundedReceiver<GlobalHotKeyEvent> {
+        let (tx, rx) = futures_channel::mpsc::unbounded();
+        GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+            let _ = tx.unbounded_send(ev);
+        }));
+        rx
+    }
+
+    /// The action a key press triggers, if it is one of ours.
+    pub fn action_for(&self, ev: &GlobalHotKeyEvent) -> Option<Action> {
+        if ev.state != HotKeyState::Pressed {
+            return None;
         }
-        None
+        self.registered
+            .iter()
+            .find(|(hk, _)| hk.id() == ev.id)
+            .map(|(_, a)| *a)
     }
 
     pub fn failure_for(&self, a: Action) -> Option<&str> {

@@ -1,6 +1,7 @@
 // rec-helper: native macOS capture + vision services for the rec app.
 // Commands (JSON on stdout, one object per line):
 //   list
+//   serve   (warm screenshot service; see runServe)
 //   screenshot --target display:ID|window:ID|area:ID:x:y:w:h --out FILE.png
 //   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--fps N]
 //          (stop by writing "stop\n" to stdin or sending SIGINT)
@@ -68,20 +69,9 @@ func runList() async {
                 "x": d.frame.origin.x, "y": d.frame.origin.y, "scale": scale,
             ]
         }
-        let windows = content.windows.filter {
-            $0.isOnScreen && $0.frame.width > 80 && $0.frame.height > 60 && $0.windowLayer == 0
-                && ($0.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier)
-        }.map { w -> [String: Any] in
-            [
-                "id": Int(w.windowID), "title": w.title ?? "",
-                "app": w.owningApplication?.applicationName ?? "",
-                "x": w.frame.origin.x, "y": w.frame.origin.y, "width": w.frame.width,
-                "height": w.frame.height,
-            ]
-        }
         let cams = cameraDevices().map { ["id": $0.uniqueID, "name": $0.localizedName] }
         let mics = micDevices().map { ["id": $0.uniqueID, "name": $0.localizedName] }
-        emit(["event": "list", "displays": displays, "windows": windows, "cameras": cams, "mics": mics])
+        emit(["event": "list", "displays": displays, "cameras": cams, "mics": mics])
     } catch {
         fail("Could not list capture targets: \(error.localizedDescription). Grant Screen Recording permission in System Settings > Privacy & Security.")
     }
@@ -118,15 +108,30 @@ func parentApp() async -> [SCRunningApplication] {
     }
 }
 
+struct HelperError: Error { let message: String }
+
 func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target {
+    // Both lookups enumerate the window server; run them side by side.
+    async let ours = excludeParent ? parentApp() : []
     let content: SCShareableContent
     do {
         content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     } catch {
         fail("Screen Recording permission missing: \(error.localizedDescription)")
     }
+    do {
+        return try makeTarget(spec, content: content, ours: await ours, excludeParent: excludeParent)
+    } catch let e as HelperError {
+        fail(e.message)
+    } catch {
+        fail(error.localizedDescription)
+    }
+}
+
+func makeTarget(
+    _ spec: String, content: SCShareableContent, ours: [SCRunningApplication], excludeParent: Bool
+) throws -> Target {
     let parts = spec.split(separator: ":").map(String.init)
-    let ours = excludeParent ? await parentApp() : []
     func scaleFor(_ id: CGDirectDisplayID) -> CGFloat {
         NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id
@@ -136,7 +141,7 @@ func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target 
     case "display":
         guard parts.count == 2, let id = UInt32(parts[1]),
             let d = content.displays.first(where: { $0.displayID == id })
-        else { fail("Unknown display in target '\(spec)'.") }
+        else { throw HelperError(message: "Unknown display in target '\(spec)'.") }
         let s = scaleFor(d.displayID)
         return Target(
             filter: excludeParent
@@ -149,7 +154,7 @@ func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target 
     case "window":
         guard parts.count == 2, let id = UInt32(parts[1]),
             let w = content.windows.first(where: { $0.windowID == id })
-        else { fail("Unknown window in target '\(spec)'. It may have been closed.") }
+        else { throw HelperError(message: "Unknown window in target '\(spec)'. It may have been closed.") }
         let display = content.displays.first(where: { $0.frame.intersects(w.frame) }) ?? content.displays[0]
         let s = scaleFor(display.displayID)
         return Target(
@@ -160,7 +165,7 @@ func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target 
         guard parts.count == 6, let id = UInt32(parts[1]),
             let x = Double(parts[2]), let y = Double(parts[3]), let w = Double(parts[4]),
             let h = Double(parts[5]), let d = content.displays.first(where: { $0.displayID == id })
-        else { fail("Bad area target '\(spec)'. Expected area:DISPLAY:x:y:w:h.") }
+        else { throw HelperError(message: "Bad area target '\(spec)'. Expected area:DISPLAY:x:y:w:h.") }
         let s = scaleFor(d.displayID)
         // Snap to whole points, and to an even pixel size. A fractional or odd-sized source
         // rect makes ScreenCaptureKit letterbox the content, leaving transparent (or, in
@@ -180,7 +185,7 @@ func resolveTarget(_ spec: String, excludeParent: Bool = false) async -> Target 
             origin: CGPoint(x: d.frame.origin.x + rx, y: d.frame.origin.y + ry),
             sizePoints: CGSize(width: rw, height: rh))
     default:
-        fail("Unknown target '\(spec)'.")
+        throw HelperError(message: "Unknown target '\(spec)'.")
     }
 }
 
@@ -202,15 +207,98 @@ func runScreenshot() async {
     guard let spec = arg("--target"), let out = arg("--out") else { fail("screenshot needs --target and --out") }
     let t = await resolveTarget(spec)
     do {
-        let img = try await SCScreenshotManager.captureImage(
-            contentFilter: t.filter, configuration: streamConfig(t, fps: 1))
-        let rep = NSBitmapImageRep(cgImage: img)
-        guard let data = rep.representation(using: .png, properties: [:]) else { fail("PNG encode failed") }
-        try data.write(to: URL(fileURLWithPath: out))
-        emit(["event": "screenshot", "path": out, "width": img.width, "height": img.height])
+        let (w, h) = try await shoot(t, to: out)
+        emit(["event": "screenshot", "path": out, "width": w, "height": h])
     } catch {
         fail("Screenshot failed: \(error.localizedDescription)")
     }
+}
+
+func shoot(_ t: Target, to out: String) async throws -> (Int, Int) {
+    let img = try await SCScreenshotManager.captureImage(
+        contentFilter: t.filter, configuration: streamConfig(t, fps: 1))
+    let url = URL(fileURLWithPath: out) as CFURL
+    guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
+        throw HelperError(message: "Could not create \(out).")
+    }
+    CGImageDestinationAddImage(dest, img, nil)
+    guard CGImageDestinationFinalize(dest) else { throw HelperError(message: "Could not write \(out).") }
+    return (img.width, img.height)
+}
+
+// MARK: - serve
+
+/// Shareable content kept warm between requests, so a screenshot skips the window-server
+/// enumeration. Concurrent callers share one in-flight refresh.
+actor ContentCache {
+    var content: SCShareableContent?
+    var at: Double = 0
+    var pending: Task<SCShareableContent?, Never>?
+
+    func refresh() async -> SCShareableContent? {
+        if let p = pending { return await p.value }
+        let p = Task { try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
+        pending = p
+        let c = await p.value
+        pending = nil
+        if let c { content = c; at = now() }
+        return c
+    }
+
+    func get(maxAge: Double) async -> SCShareableContent? {
+        if let p = pending { return await p.value }
+        if let c = content, now() - at < maxAge { return c }
+        return await refresh()
+    }
+}
+
+/// Long-lived screenshot service. stdin: one JSON request per line,
+///   {"cmd":"warm"}                                   refresh the cached content (no reply)
+///   {"id":N,"cmd":"screenshot","target":SPEC,"out":FILE}
+/// stdout: {"id":N,"event":"screenshot","width":W,"height":H} or {"id":N,"event":"error","message":M}.
+/// Exits when stdin closes (Rec quit).
+func runServe() async {
+    let cache = ContentCache()
+    Task { _ = await cache.refresh() }
+    do {
+        for try await line in FileHandle.standardInput.bytes.lines {
+            guard let data = line.data(using: .utf8),
+                let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            let id = req["id"] as? Int ?? 0
+            switch req["cmd"] as? String {
+            case "warm":
+                Task { _ = await cache.refresh() }
+            case "screenshot":
+                guard let spec = req["target"] as? String, let out = req["out"] as? String else {
+                    emit(["id": id, "event": "error", "message": "screenshot needs target and out"])
+                    continue
+                }
+                do {
+                    let t: Target
+                    if let c = await cache.get(maxAge: 30),
+                        let hit = try? makeTarget(spec, content: c, ours: [], excludeParent: false)
+                    {
+                        t = hit
+                    } else {
+                        // A window opened since the last refresh, or the cache is cold.
+                        guard let c = await cache.refresh() else {
+                            throw HelperError(message: "Screen Recording permission missing. Grant it to Rec in System Settings > Privacy & Security.")
+                        }
+                        t = try makeTarget(spec, content: c, ours: [], excludeParent: false)
+                    }
+                    let (w, h) = try await shoot(t, to: out)
+                    emit(["id": id, "event": "screenshot", "path": out, "width": w, "height": h])
+                } catch let e as HelperError {
+                    emit(["id": id, "event": "error", "message": e.message])
+                } catch {
+                    emit(["id": id, "event": "error", "message": "Screenshot failed: \(error.localizedDescription)"])
+                }
+            default:
+                emit(["id": id, "event": "error", "message": "Unknown request."])
+            }
+        }
+    } catch {}
 }
 
 // MARK: - record
@@ -1090,27 +1178,6 @@ func runWebshot() async {
     fail("Timed out after \(limit)s waiting for \(u). Try again, or turn off Scroll for very long pages.")
 }
 
-// MARK: - frontmost window
-
-func runFrontmost() async {
-    let me = ProcessInfo.processInfo.processIdentifier
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-        fail("Could not read the window list.")
-    }
-    // Front-to-back order. First normal-layer window of another app wins.
-    for w in list {
-        guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != me,
-            let id = w[kCGWindowNumber as String] as? Int,
-            let b = w[kCGWindowBounds as String] as? [String: Any],
-            let width = b["Width"] as? Double, let height = b["Height"] as? Double, width > 80, height > 60
-        else { continue }
-        emit(["event": "frontmost", "id": id, "app": w[kCGWindowOwnerName as String] as? String ?? ""])
-        return
-    }
-    fail("No window is available to capture.")
-}
-
 // MARK: - main
 
 @main
@@ -1126,7 +1193,7 @@ struct Main {
         case "camera-preview": await runCameraStill()
         case "camera-stream": await runCameraStream()
         case "webshot": await runWebshot()
-        case "frontmost": await runFrontmost()
+        case "serve": await runServe()
         default: fail("Usage: rec-helper list|screenshot|record|segment|camera-preview")
         }
     }

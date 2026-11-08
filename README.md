@@ -14,7 +14,7 @@ Screenshot and screen-recording app with an editor. GPUI Kit UI, ScreenCaptureKi
 | ⌃⇧Space | Show capture bar |
 | ⌃⇧A | Screenshot area |
 | ⌃⇧F | Screenshot full screen |
-| ⌃⇧W | Screenshot front window |
+| ⌃⇧W | Screenshot window (pick on screen) |
 | ⌃⇧D / ⌃⇧R | Record full screen / area |
 | ⌃⇧S | Stop recording |
 

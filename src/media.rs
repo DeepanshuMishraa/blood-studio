@@ -79,6 +79,8 @@ pub fn helper_path() -> PathBuf {
 
 // ------------------------------------------------------------------ helper
 
+/// Only the end-to-end test reads displays; the app finds them in-process (`screens`).
+#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct DisplayInfo {
     pub id: u32,
@@ -90,17 +92,6 @@ pub struct DisplayInfo {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct WindowInfo {
-    pub id: u32,
-    pub title: String,
-    pub app: String,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
     pub name: String,
@@ -108,8 +99,8 @@ pub struct DeviceInfo {
 
 #[derive(Clone, Debug, Deserialize, Default)]
 pub struct Devices {
+    #[allow(dead_code)]
     pub displays: Vec<DisplayInfo>,
-    pub windows: Vec<WindowInfo>,
     pub cameras: Vec<DeviceInfo>,
     pub mics: Vec<DeviceInfo>,
 }
@@ -128,6 +119,14 @@ pub enum Target {
 }
 
 impl Target {
+    /// A whole display opens edge to edge; a window or area opens on a background.
+    pub fn framing(&self) -> crate::project::Framing {
+        match self {
+            Target::Display(_) => crate::project::Framing::Bare,
+            Target::Window(_) | Target::Area { .. } => crate::project::Framing::Framed,
+        }
+    }
+
     pub fn spec(&self) -> String {
         match self {
             Target::Display(id) => format!("display:{id}"),
@@ -183,7 +182,125 @@ pub fn list_devices() -> Result<Devices, MediaError> {
         .map_err(|e| MediaError::Helper(format!("Unexpected helper output: {e}")))
 }
 
+/// The warm `rec-helper serve` process: screenshots skip a process launch and the window-server
+/// enumeration. Started lazily, restarted after it dies.
+struct ShotService {
+    _child: Child,
+    stdin: ChildStdin,
+    out: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+static SHOT_SERVICE: std::sync::Mutex<Option<ShotService>> = std::sync::Mutex::new(None);
+
+impl ShotService {
+    fn spawn() -> Result<ShotService, MediaError> {
+        let mut child = helper_cmd()?
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| MediaError::Spawn {
+                tool: "rec-helper",
+                source,
+            })?;
+        let (Some(stdin), Some(out)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            return Err(MediaError::Helper(
+                "The screenshot service started without its pipes.".into(),
+            ));
+        };
+        Ok(ShotService {
+            _child: child,
+            stdin,
+            out: BufReader::new(out),
+            next_id: 1,
+        })
+    }
+
+    fn send(&mut self, req: &serde_json::Value) -> std::io::Result<()> {
+        writeln!(self.stdin, "{req}")?;
+        self.stdin.flush()
+    }
+
+    /// `Err(Io)` means the service is gone; the caller drops it.
+    fn screenshot(&mut self, target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&serde_json::json!({
+            "id": id,
+            "cmd": "screenshot",
+            "target": target.spec(),
+            "out": out.to_string_lossy(),
+        }))?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.out.read_line(&mut line)? == 0 {
+                return Err(MediaError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "screenshot service exited",
+                )));
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if v["id"].as_u64() != Some(id) {
+                continue;
+            }
+            if v["event"] == "error" {
+                return Err(MediaError::Helper(
+                    v["message"]
+                        .as_str()
+                        .unwrap_or("unknown helper error")
+                        .to_string(),
+                ));
+            }
+            return Ok((
+                v["width"].as_u64().unwrap_or(0) as u32,
+                v["height"].as_u64().unwrap_or(0) as u32,
+            ));
+        }
+    }
+}
+
+/// Start the screenshot service if needed and have it refresh its window list. Never blocks on
+/// a capture in progress (that one already has fresh content). Call off the main thread when
+/// the service may not be running yet: starting it launches a process.
+pub fn warm_screenshots() {
+    let Ok(mut slot) = SHOT_SERVICE.try_lock() else {
+        return;
+    };
+    if slot.is_none() {
+        *slot = ShotService::spawn().ok();
+    }
+    let alive = slot
+        .as_mut()
+        .is_some_and(|s| s.send(&serde_json::json!({ "cmd": "warm" })).is_ok());
+    if !alive {
+        *slot = None;
+    }
+}
+
 pub fn screenshot(target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
+    // A poisoned lock only means an earlier capture panicked; the slot is still usable.
+    let mut slot = SHOT_SERVICE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = ShotService::spawn().ok();
+    }
+    if let Some(service) = slot.as_mut() {
+        match service.screenshot(target, out) {
+            Err(MediaError::Io(_)) => *slot = None,
+            done => return done,
+        }
+    }
+    drop(slot);
+    screenshot_once(target, out)
+}
+
+/// One-shot fallback: a fresh helper process for a single capture.
+fn screenshot_once(target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
     let o = helper_cmd()?
         .args(["screenshot", "--target", &target.spec(), "--out"])
         .arg(out)
@@ -323,22 +440,6 @@ impl Recording {
         }
         Ok(self.dir)
     }
-}
-
-/// Id of the frontmost normal window that is not ours.
-pub fn frontmost_window() -> Result<u32, MediaError> {
-    let o = helper_cmd()?
-        .arg("frontmost")
-        .output()
-        .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
-            source,
-        })?;
-    let v = last_event(&String::from_utf8_lossy(&o.stdout))?;
-    v["id"]
-        .as_u64()
-        .map(|i| i as u32)
-        .ok_or_else(|| MediaError::Helper("The helper did not return a window id.".into()))
 }
 
 /// Options for a web-page capture. `full_page` scrolls the document; otherwise the viewport is `width`×`height`.
