@@ -372,12 +372,10 @@ pub fn webshot(url: &str, out: &Path, opt: &WebOptions) -> Result<(u32, u32), Me
     if opt.hide_cookies {
         cmd.arg("--hide-cookies");
     }
-    let o = cmd
-        .output()
-        .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
-            source,
-        })?;
+    let o = cmd.output().map_err(|source| MediaError::Spawn {
+        tool: "rec-helper",
+        source,
+    })?;
     let v = last_event(&String::from_utf8_lossy(&o.stdout))?;
     Ok((
         v["width"].as_u64().unwrap_or(0) as u32,
@@ -451,6 +449,8 @@ pub struct Probe {
     pub height: u32,
     pub fps: f32,
     pub duration: f64,
+    /// How ffmpeg would turn the stream into RGB; `None` when we can't mirror it exactly.
+    pub colorimetry: Option<Colorimetry>,
 }
 
 pub fn probe(path: &Path) -> Result<Probe, MediaError> {
@@ -462,7 +462,7 @@ pub fn probe(path: &Path) -> Result<Probe, MediaError> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,r_frame_rate,duration:format=duration",
+            "stream=width,height,r_frame_rate,duration,pix_fmt,color_space,color_range:format=duration",
             "-of",
             "json",
         ])
@@ -497,6 +497,11 @@ pub fn probe(path: &Path) -> Result<Probe, MediaError> {
         height,
         fps,
         duration,
+        colorimetry: Colorimetry::from_stream(
+            s["pix_fmt"].as_str().unwrap_or(""),
+            s["color_space"].as_str().unwrap_or(""),
+            s["color_range"].as_str().unwrap_or(""),
+        ),
     })
 }
 
@@ -543,16 +548,57 @@ pub fn silence_spans(path: &Path, audio_stream: usize) -> Vec<(f64, f64)> {
 
 // ------------------------------------------------------------------ frame reader
 
+/// YUV→RGB matrix for a limited-range 8-bit 4:2:0 stream, chosen the way ffmpeg's scaler
+/// chooses it: BT.709 when the stream says so, BT.601 when it is untagged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Colorimetry {
+    Bt601,
+    Bt709,
+}
+
+impl Colorimetry {
+    /// `None` for anything we can't convert exactly like ffmpeg (full range, 10-bit, BT.2020…).
+    pub fn from_stream(pix_fmt: &str, space: &str, range: &str) -> Option<Colorimetry> {
+        if !matches!(pix_fmt, "yuv420p" | "nv12") || !matches!(range, "tv" | "unknown" | "") {
+            return None;
+        }
+        match space {
+            "bt709" => Some(Colorimetry::Bt709),
+            "" | "unknown" | "smpte170m" | "bt470bg" => Some(Colorimetry::Bt601),
+            _ => None,
+        }
+    }
+
+    /// 16.16 fixed-point (luma, r←v, g←u, g←v, b←u) for limited range.
+    fn coefficients(self) -> (i32, i32, i32, i32, i32) {
+        match self {
+            Colorimetry::Bt601 => (76309, 104597, 25675, 53279, 132201),
+            Colorimetry::Bt709 => (76309, 117489, 13975, 34925, 138438),
+        }
+    }
+}
+
+/// Pixel format ffmpeg sends down the pipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// ffmpeg converts to RGBA: 4 bytes a pixel, conversion on ffmpeg's threads.
+    Rgba,
+    /// Planar 4:2:0, converted here in parallel: 1.5 bytes a pixel, so less than half the pipe
+    /// traffic and none of ffmpeg's single-threaded RGB conversion. `hardware` decodes on the
+    /// media engine (VideoToolbox): ~5x less CPU, but ~100 ms more per seek, so it suits
+    /// streaming exports, not scrubbing. ffmpeg falls back to software if it is unavailable.
+    Yuv420 { colors: Colorimetry, hardware: bool },
+}
+
 /// Streams decoded RGBA frames from ffmpeg, scaled to (w,h).
 pub struct VideoReader {
     child: Child,
-    out: BufReader<std::process::ChildStdout>,
-    pub w: u32,
-    pub h: u32,
+    /// Raw frames read ahead by a pump thread, so ffmpeg keeps decoding while we convert
+    /// and compose. The pipe alone holds 64 KB, which stalled the decoder on every frame.
+    frames: std::sync::mpsc::Receiver<Pixmap>,
     pub fps: f32,
     /// Source time of the next frame `read` will return.
     pub next_t: f64,
-    buf: Vec<u8>,
 }
 
 impl VideoReader {
@@ -562,18 +608,21 @@ impl VideoReader {
         w: u32,
         h: u32,
         fps: f32,
+        transport: Transport,
     ) -> Result<VideoReader, MediaError> {
         let ff = ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
         let (w, h) = (w.max(2) & !1, h.max(2) & !1);
-        let mut child = Command::new(ff)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                &format!("{start:.4}"),
-                "-i",
-            ])
+        let (pix_fmt, hardware) = match transport {
+            Transport::Rgba => ("rgba", false),
+            Transport::Yuv420 { hardware, .. } => ("yuv420p", hardware),
+        };
+        let mut cmd = Command::new(ff);
+        cmd.args(["-hide_banner", "-loglevel", "error"]);
+        if hardware {
+            cmd.args(["-hwaccel", "videotoolbox"]);
+        }
+        let mut child = cmd
+            .args(["-ss", &format!("{start:.4}"), "-i"])
             .arg(path)
             .args([
                 "-an",
@@ -584,7 +633,7 @@ impl VideoReader {
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
-                "rgba",
+                pix_fmt,
                 "-",
             ])
             .stdout(Stdio::piped())
@@ -595,31 +644,114 @@ impl VideoReader {
                 tool: "ffmpeg",
                 source,
             })?;
-        let out = BufReader::with_capacity(
-            1 << 20,
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| MediaError::Helper("no ffmpeg stdout".into()))?,
-        );
+        let mut out = child
+            .stdout
+            .take()
+            .ok_or_else(|| MediaError::Helper("no ffmpeg stdout".into()))?;
+        let frame_len = match transport {
+            Transport::Rgba => (w * h * 4) as usize,
+            Transport::Yuv420 { .. } => (w * h + w * h / 2) as usize,
+        };
+        // Reads and converts frames ahead of the caller. Ends when ffmpeg stops (end of file,
+        // or killed on drop) or the reader is dropped.
+        let (tx, frames) = std::sync::mpsc::sync_channel(2);
+        std::thread::spawn(move || {
+            let size = tiny_skia::IntSize::from_wh(w, h);
+            loop {
+                let mut raw = vec![0u8; frame_len];
+                if out.read_exact(&mut raw).is_err() {
+                    return;
+                }
+                let pm = match transport {
+                    // The buffer becomes the frame, with no copy.
+                    Transport::Rgba => size.and_then(|s| Pixmap::from_vec(raw, s)),
+                    Transport::Yuv420 { colors, .. } => Pixmap::new(w, h).map(|mut pm| {
+                        yuv420_to_rgba(&raw, w as usize, h as usize, colors, pm.data_mut());
+                        pm
+                    }),
+                };
+                let Some(pm) = pm else { return };
+                if tx.send(pm).is_err() {
+                    return;
+                }
+            }
+        });
         Ok(VideoReader {
             child,
-            out,
-            w,
-            h,
+            frames,
             fps,
             next_t: start,
-            buf: vec![0; (w * h * 4) as usize],
         })
     }
 
     pub fn read(&mut self) -> Option<Pixmap> {
-        self.out.read_exact(&mut self.buf).ok()?;
+        let pm = self.frames.recv().ok()?;
         self.next_t += 1.0 / self.fps as f64;
-        let mut pm = Pixmap::new(self.w, self.h)?;
-        pm.data_mut().copy_from_slice(&self.buf);
         Some(pm)
     }
+}
+
+/// RGBA (even `w`×`h`) to planar BT.709 limited-range 4:2:0, chroma averaged per 2×2 block.
+/// Single-threaded on purpose: the exporter already runs one per core, one frame each.
+pub fn rgba_to_yuv420(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (cw, ch) = (w / 2, h / 2);
+    let mut out = vec![0u8; w * h + 2 * cw * ch];
+    let (y_plane, rest) = out.split_at_mut(w * h);
+    let (u_plane, v_plane) = rest.split_at_mut(cw * ch);
+    let luma = |r: i32, g: i32, b: i32| {
+        ((11966 * r + 40254 * g + 4064 * b + (16 << 16) + 32768) >> 16) as u8
+    };
+    for cy in 0..ch {
+        let (r0, r1) = (
+            &src[cy * 2 * w * 4..][..w * 4],
+            &src[(cy * 2 + 1) * w * 4..][..w * 4],
+        );
+        for cx in 0..cw {
+            let (mut rs, mut gs, mut bs) = (0, 0, 0);
+            for (row, dy) in [(r0, 0), (r1, 1)] {
+                for dx in 0..2 {
+                    let p = &row[(cx * 2 + dx) * 4..][..3];
+                    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+                    y_plane[(cy * 2 + dy) * w + cx * 2 + dx] = luma(r, g, b);
+                    (rs, gs, bs) = (rs + r, gs + g, bs + b);
+                }
+            }
+            // Sums of four pixels: divide by 4 inside the fixed-point shift.
+            let u = (-6596 * rs - 22189 * gs + 28784 * bs + (128 << 18) + (1 << 17)) >> 18;
+            let v = (28784 * rs - 26145 * gs - 2639 * bs + (128 << 18) + (1 << 17)) >> 18;
+            u_plane[cy * cw + cx] = u.clamp(0, 255) as u8;
+            v_plane[cy * cw + cx] = v.clamp(0, 255) as u8;
+        }
+    }
+    out
+}
+
+/// Planar limited-range 4:2:0 to opaque RGBA, two rows per task. Chroma is shared by each 2×2
+/// block, as in ffmpeg's unscaled converter.
+fn yuv420_to_rgba(src: &[u8], w: usize, h: usize, c: Colorimetry, dst: &mut [u8]) {
+    use rayon::prelude::*;
+    let (cw, ch) = (w / 2, h / 2);
+    let (y_plane, rest) = src.split_at(w * h);
+    let (u_plane, v_plane) = rest.split_at(cw * ch);
+    let (ky, rv, gu, gv, bu) = c.coefficients();
+    let clamp = |v: i32| ((v + 32768) >> 16).clamp(0, 255) as u8;
+    dst.par_chunks_mut(w * 8)
+        .enumerate()
+        .for_each(|(cy, rows)| {
+            let (u_row, v_row) = (&u_plane[cy * cw..][..cw], &v_plane[cy * cw..][..cw]);
+            for (dy, out) in rows.chunks_exact_mut(w * 4).enumerate() {
+                let y_row = &y_plane[(cy * 2 + dy) * w..][..w];
+                for (x, px) in out.chunks_exact_mut(4).enumerate() {
+                    let yv = (y_row[x] as i32 - 16) * ky;
+                    let u = u_row[x / 2] as i32 - 128;
+                    let v = v_row[x / 2] as i32 - 128;
+                    px[0] = clamp(yv + rv * v);
+                    px[1] = clamp(yv - gu * u - gv * v);
+                    px[2] = clamp(yv + bu * u);
+                    px[3] = 255;
+                }
+            }
+        });
 }
 
 impl Drop for VideoReader {
@@ -631,7 +763,9 @@ impl Drop for VideoReader {
 
 /// Single frame at `t` (used for thumbnails and stills).
 pub fn frame_at(path: &Path, t: f64, w: u32, h: u32) -> Option<Pixmap> {
-    VideoReader::open(path, t, w, h, 30.0).ok()?.read()
+    VideoReader::open(path, t, w, h, 30.0, Transport::Rgba)
+        .ok()?
+        .read()
 }
 
 #[cfg(test)]
@@ -660,6 +794,112 @@ mod tests {
         let e = last_event("{\"event\":\"started\"}\n{\"event\":\"error\",\"message\":\"boom\"}\n")
             .unwrap_err();
         assert!(e.to_string().contains("boom"));
+    }
+
+    #[test]
+    fn colorimetry_mirrors_ffmpeg_defaults() {
+        assert_eq!(
+            Colorimetry::from_stream("yuv420p", "bt709", "tv"),
+            Some(Colorimetry::Bt709)
+        );
+        assert_eq!(
+            Colorimetry::from_stream("yuv420p", "unknown", "tv"),
+            Some(Colorimetry::Bt601)
+        );
+        assert_eq!(Colorimetry::from_stream("yuv420p", "bt709", "pc"), None);
+        assert_eq!(Colorimetry::from_stream("yuv420p10le", "bt709", "tv"), None);
+        assert_eq!(Colorimetry::from_stream("yuv420p", "bt2020nc", "tv"), None);
+    }
+
+    /// Frames read as YUV and converted here must match ffmpeg's own RGBA conversion.
+    #[test]
+    fn yuv_transport_matches_ffmpeg_rgba() {
+        let Some(ff) = ffmpeg_path() else { return };
+        let dir = std::env::temp_dir().join(format!("rec-yuv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, tags) in [
+            (
+                "tagged",
+                &["-colorspace", "bt709", "-color_range", "tv"][..],
+            ),
+            ("plain", &[][..]),
+        ] {
+            let clip = dir.join(format!("{name}.mkv"));
+            let ok = Command::new(&ff)
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=320x240:r=30:d=1",
+                ])
+                .args(["-pix_fmt", "yuv420p", "-c:v", "ffv1"])
+                .args(tags)
+                .arg(&clip)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "could not make the {name} test clip");
+            let c = probe(&clip).unwrap().colorimetry.expect("convertible");
+            let read = |t| {
+                VideoReader::open(&clip, 0.3, 320, 240, 30.0, t)
+                    .unwrap()
+                    .read()
+                    .unwrap()
+            };
+            let ours = read(Transport::Yuv420 {
+                colors: c,
+                hardware: false,
+            });
+            let theirs = read(Transport::Rgba);
+            let diffs: Vec<u8> = ours
+                .data()
+                .iter()
+                .zip(theirs.data())
+                .map(|(a, b)| a.abs_diff(*b))
+                .collect();
+            let mean = diffs.iter().map(|&d| d as f64).sum::<f64>() / diffs.len() as f64;
+            assert!(
+                mean < 1.0,
+                "{name} ({c:?}): mean channel difference {mean:.2}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rgba_to_yuv420_round_trips_through_bt709() {
+        // 2×2 blocks of one colour each, so chroma subsampling loses nothing.
+        let (w, h) = (8usize, 4usize);
+        let colours = [
+            [255u8, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [30, 140, 220],
+            [255, 255, 255],
+            [0, 0, 0],
+            [128, 64, 200],
+            [250, 200, 20],
+        ];
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let c = colours[(y / 2) * (w / 2) + x / 2];
+                rgba[(y * w + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        let yuv = rgba_to_yuv420(&rgba, w, h);
+        let mut back = vec![0u8; w * h * 4];
+        yuv420_to_rgba(&yuv, w, h, Colorimetry::Bt709, &mut back);
+        let worst = rgba
+            .iter()
+            .zip(&back)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 3, "max channel difference {worst}");
     }
 
     #[test]

@@ -470,8 +470,32 @@ impl Renderer {
             10.0 * s * k
         };
 
+        // A recording's frames are opaque, so the device hides the shadow beneath it: only the
+        // ring outside `hidden` is ever seen. Rounded corners cut at most 0.3r into the rect.
+        let hidden = (p.source.kind == SourceKind::Recording).then(|| {
+            let i = 0.3 * radius + 1.0;
+            let (x0, y0) = ((dev.x + i).max(0.0).ceil(), (dev.y + i).max(0.0).ceil());
+            let (x1, y1) = (
+                (dev.x + dev.w - i).min(wf).floor(),
+                (dev.y + dev.h - i).min(hf).floor(),
+            );
+            R::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+        });
+        let ring: Vec<R> = match hidden.filter(|r| r.w > 0.0 && r.h > 0.0) {
+            Some(i) => [
+                R::new(0.0, 0.0, wf, i.y),
+                R::new(0.0, i.y + i.h, wf, hf - i.y - i.h),
+                R::new(0.0, i.y, i.x, i.h),
+                R::new(i.x + i.w, i.y, wf - i.x - i.w, i.h),
+            ]
+            .into_iter()
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .collect(),
+            None => vec![R::new(0.0, 0.0, wf, hf)],
+        };
+
         // Shadow: rendered and blurred at quarter resolution, then upscaled (16x less work).
-        if app.shadow.opacity > 0.0 {
+        if app.shadow.opacity > 0.0 && !ring.is_empty() {
             const Q: u32 = 4;
             let (qw, qh) = ((w / Q).max(1), (h / Q).max(1));
             if let Some(mut sh_pm) = Pixmap::new(qw, qh) {
@@ -498,18 +522,16 @@ impl Renderer {
                     (app.shadow.blur / 100.0 * wf.min(hf) * 0.05 / qf).max(0.0),
                     2,
                 );
-                let paint = PixmapPaint {
-                    quality: FilterQuality::Bilinear,
-                    ..PixmapPaint::default()
-                };
-                layer.draw_pixmap(
-                    0,
-                    0,
-                    sh_pm.as_ref(),
-                    &paint,
-                    Transform::from_scale(w as f32 / qw as f32, h as f32 / qh as f32),
-                    None,
-                );
+                for part in ring {
+                    blit_scaled(
+                        layer,
+                        &sh_pm,
+                        part,
+                        (w as f32 / qw as f32, h as f32 / qh as f32),
+                        (0.0, 0.0),
+                        None,
+                    );
+                }
             }
         }
 
@@ -519,29 +541,12 @@ impl Renderer {
         // Screen content.
         let sx = screen_rect.w / cw;
         let sy = screen_rect.h / ch;
-        let shader = Pattern::new(
-            screen.as_ref(),
-            SpreadMode::Pad,
-            FilterQuality::Bilinear,
-            1.0,
-            Transform::from_row(
-                sx,
-                0.0,
-                0.0,
-                sy,
-                screen_rect.x - cx0 * sx,
-                screen_rect.y - cy0 * sy,
-            ),
-        );
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        layer.fill_rect(
-            screen_rect.skia()?,
-            &paint,
-            Transform::identity(),
+        blit_scaled(
+            layer,
+            screen,
+            screen_rect,
+            (sx, sy),
+            (screen_rect.x - cx0 * sx, screen_rect.y - cy0 * sy),
             Some(&mask),
         );
 
@@ -787,23 +792,53 @@ impl Renderer {
             y1 = y1.max(y + reach);
         }
         let (bx, by) = (x0.floor() as i32, y0.floor() as i32);
-        let (bw, bh) = ((x1 - bx as f32).ceil() as u32, (y1 - by as f32).ceil() as u32);
-        let (Some(mut scratch), Some(mut out)) = (Pixmap::new(bw, bh), Pixmap::new(bw, bh)) else {
+        let (bw, bh) = (
+            (x1 - bx as f32).ceil() as u32,
+            (y1 - by as f32).ceil() as u32,
+        );
+        let Some(mut out) = Pixmap::new(bw, bh) else {
             return;
         };
-        let mut acc = vec![0f32; (bw * bh * 4) as usize];
+        // Each pose is sampled only over its own footprint and summed as integers: clearing and
+        // summing the whole streak box per pose cost more than the rest of the frame at 4K.
+        let mut acc = vec![0u32; (bw * bh * 4) as usize];
         let shift = Transform::from_translate(-(bx as f32), -(by as f32));
+        let (iw, ih) = (img.pm.width() as f32, img.pm.height() as f32);
         for &(x, y, lean) in &poses {
-            scratch.fill(tiny_skia::Color::TRANSPARENT);
             let t = shift.pre_concat(sprite(x, y, lean));
-            scratch.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, None);
-            for (a, &v) in acc.iter_mut().zip(scratch.data()) {
-                *a += v as f32;
+            let Some(inv) = t.invert() else { continue };
+            let (mut fx0, mut fy0, mut fx1, mut fy1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for (cx, cy) in [(0.0, 0.0), (iw, 0.0), (0.0, ih), (iw, ih)] {
+                let (qx, qy) = (t.sx * cx + t.kx * cy + t.tx, t.ky * cx + t.sy * cy + t.ty);
+                (fx0, fy0, fx1, fy1) = (fx0.min(qx), fy0.min(qy), fx1.max(qx), fy1.max(qy));
+            }
+            let clip = |lo: f32, hi: f32, n: u32| {
+                (
+                    (lo.floor().max(0.0) as u32).min(n),
+                    ((hi.ceil().max(0.0) as u32) + 1).min(n),
+                )
+            };
+            let ((xa, xb), (ya, yb)) = (clip(fx0, fx1, bw), clip(fy0, fy1, bh));
+            for yy in ya..yb {
+                let dy = yy as f32 + 0.5;
+                for xx in xa..xb {
+                    let dx = xx as f32 + 0.5;
+                    let u = inv.sx * dx + inv.kx * dy + inv.tx;
+                    let v = inv.ky * dx + inv.sy * dy + inv.ty;
+                    if u <= -1.0 || v <= -1.0 || u >= iw + 1.0 || v >= ih + 1.0 {
+                        continue;
+                    }
+                    let s = sample(&img.pm, u, v);
+                    let i = ((yy * bw + xx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[i + c] += s[c].round().clamp(0.0, 255.0) as u32;
+                    }
+                }
             }
         }
-        let inv = 1.0 / poses.len() as f32;
+        let n = poses.len() as u32;
         for (o, a) in out.data_mut().iter_mut().zip(&acc) {
-            *o = (a * inv).round().clamp(0.0, 255.0) as u8;
+            *o = ((a + n / 2) / n).min(255) as u8;
         }
         layer.draw_pixmap(
             bx,
@@ -1349,7 +1384,11 @@ fn blur_samples(
                 0.0
             };
             let (a, b) = (pts[j], pts[j + 1]);
-            (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f)
+            (
+                a.0 + (b.0 - a.0) * f,
+                a.1 + (b.1 - a.1) * f,
+                a.2 + (b.2 - a.2) * f,
+            )
         })
         .collect()
 }
@@ -1662,7 +1701,11 @@ mod tests {
     fn zero_padding_real_screenshot_sizes_leave_no_background_strip() {
         // Default look (rounded corners, shadow) with padding 0, at the canvas size the
         // editor asks for: only the rounded corners may show anything but the screen.
-        for (sw, sh, out_w) in [(1948u32, 954u32, 1794u32), (976, 324, 1400), (310, 192, 900)] {
+        for (sw, sh, out_w) in [
+            (1948u32, 954u32, 1794u32),
+            (976, 324, 1400),
+            (310, 192, 900),
+        ] {
             let mut p = demo_project();
             p.source.width = sw;
             p.source.height = sh;
@@ -1685,16 +1728,29 @@ mod tests {
             let inset = 40; // clear of the corner radius
             for y in inset..out_h - inset {
                 for x in [0, out_w - 1] {
-                    assert_eq!(out.pixel(x, y).unwrap().green(), 200, "{sw}x{sh} at {x},{y}");
+                    assert_eq!(
+                        out.pixel(x, y).unwrap().green(),
+                        200,
+                        "{sw}x{sh} at {x},{y}"
+                    );
                 }
             }
             for x in inset..out_w - inset {
                 for y in [0, out_h - 1] {
-                    assert_eq!(out.pixel(x, y).unwrap().green(), 200, "{sw}x{sh} at {x},{y}");
+                    assert_eq!(
+                        out.pixel(x, y).unwrap().green(),
+                        200,
+                        "{sw}x{sh} at {x},{y}"
+                    );
                 }
             }
             // Corners too: padding 0 must not keep a wedge of the background.
-            for (x, y) in [(0, 0), (out_w - 1, 0), (0, out_h - 1), (out_w - 1, out_h - 1)] {
+            for (x, y) in [
+                (0, 0),
+                (out_w - 1, 0),
+                (0, out_h - 1),
+                (out_w - 1, out_h - 1),
+            ] {
                 assert_eq!(
                     out.pixel(x, y).unwrap().green(),
                     200,

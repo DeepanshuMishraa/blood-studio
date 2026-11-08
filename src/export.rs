@@ -4,15 +4,16 @@ use crate::cursor::CursorTrack;
 use crate::fetch::Fetcher;
 use crate::media::{self, MaskTrack, MediaError};
 use crate::project::*;
-use crate::render::{Inputs, Renderer};
+use crate::render::{Inputs, Mask8, Renderer, Scene};
 use crate::resources::Resources;
 use crate::store;
 use crate::timeline::{self, Tracks};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tiny_skia::Pixmap;
 
@@ -474,6 +475,41 @@ pub fn prepare(dir: &Path, p: &Project) -> Result<Prepared, MediaError> {
     })
 }
 
+/// Screen decode width: just enough that the strongest zoom in the project still samples the
+/// source at least 1:1 (capped at 2.2x the output, as before). Decoding is the export's
+/// serial stage, so an unzoomed project shouldn't pay for pixels it never shows.
+fn decode_width(p: &Project, (w, h): (u32, u32)) -> u32 {
+    let (cw, ch) = p
+        .appearance
+        .crop
+        .map_or((1.0, 1.0), |c| (c.w.clamp(0.01, 1.0), c.h.clamp(0.01, 1.0)));
+    let aspect = p.source.width as f32 * cw / (p.source.height as f32 * ch).max(1.0);
+    // Widest the device gets on the canvas: covering the frame can overflow its width.
+    let device_w = (w as f32).max(h as f32 * aspect);
+    let blocks = match p.zoom.mode {
+        ZoomMode::None => 1.0,
+        _ => p
+            .zoom
+            .blocks
+            .iter()
+            .filter(|b| !b.disabled)
+            .map(|b| b.scale)
+            .fold(1.0f32, f32::max),
+    };
+    let zoom = p.zoom.scale.max(1.0) * blocks;
+    let need = (device_w * zoom / cw * 1.05).ceil() as u32;
+    need.min((w as f32 * 2.2) as u32).min(p.source.width).max(2)
+}
+
+/// One frame's inputs, handed from the decoder to a compose worker.
+struct Job {
+    i: u64,
+    scene: Scene,
+    screen: Arc<Pixmap>,
+    camera: Option<Arc<Pixmap>>,
+    mask: Option<Arc<Mask8>>,
+}
+
 pub fn export_video(
     renderer: &Renderer,
     dir: &Path,
@@ -497,23 +533,27 @@ pub fn export_video(
                 .assets
                 .load_abs(&store::screenshot_file(dir))
                 .ok_or_else(|| {
-                    ExportError::Compose("The screenshot file is missing, so the motion export has nothing to play.")
+                    ExportError::Compose(
+                        "The screenshot file is missing, so the motion export has nothing to play.",
+                    )
                 })?,
         )
     } else {
         None
     };
-    // Decode no larger than needed: zoomed views want up to ~2.2x the output width.
-    let dec_w = p.source.width.min((w as f32 * 2.2) as u32).max(2);
+    let dec_w = decode_width(p, (w, h));
     let dec_h = (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
     let mut screen = if still.is_none() {
-        Some(Fetcher::new(
-            store::screen_video(dir),
-            dec_w,
-            dec_h,
-            p.source.fps.max(24.0).min(fps as f32),
-            p.source.duration,
-        ))
+        Some(
+            Fetcher::new(
+                store::screen_video(dir),
+                dec_w,
+                dec_h,
+                p.source.fps.max(24.0).min(fps as f32),
+                p.source.duration,
+            )
+            .hardware_decode(),
+        )
     } else {
         None
     };
@@ -529,11 +569,16 @@ pub fn export_video(
                 cp.fps.max(24.0).min(fps as f32),
                 cp.duration,
             )
+            .hardware_decode()
         })
     } else {
         None
     };
 
+    // MP4 frames go down the pipe as BT.709 4:2:0, converted on the compose workers: under
+    // half the bytes of RGBA, and ffmpeg hands them to the hardware encoder untouched. GIF
+    // palette generation wants RGB.
+    let yuv_pipe = s.format == VideoFormat::Mp4;
     let tmp_out = out.with_extension("part");
     let mut cmd = Command::new(&ff);
     cmd.args([
@@ -544,7 +589,7 @@ pub fn export_video(
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgba",
+        if yuv_pipe { "yuv420p" } else { "rgba" },
         "-s",
         &format!("{w}x{h}"),
         "-r",
@@ -605,6 +650,14 @@ pub fn export_video(
                 &bitrate.to_string(),
                 "-pix_fmt",
                 "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
                 "-movflags",
                 "+faststart",
                 "-f",
@@ -635,76 +688,167 @@ pub fn export_video(
         .take()
         .ok_or_else(|| ExportError::Encoder("no encoder stdin".into()))?;
 
+    // Three stages run at once: one thread decodes in order, a pool composes frames in
+    // parallel (compose is the costly part), and this thread writes them to ffmpeg in order.
     let started = Instant::now();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(2, 16);
+    let (job_tx, job_rx) = mpsc::sync_channel::<Job>(workers);
+    let job_rx = Arc::new(Mutex::new(job_rx));
+    let (px_tx, px_rx) = mpsc::sync_channel::<Result<(u64, Vec<u8>), ExportError>>(workers);
+    let tracks = &prepared.tracks;
+    let mask_track = prepared.mask.as_ref();
+
     let mut result: Result<(), ExportError> = Ok(());
-    let mut mask_cache: Option<(i64, crate::render::Mask8)> = None;
-    for i in 0..total {
-        if cancel.load(Ordering::Relaxed) {
-            result = Err(ExportError::Cancelled);
-            break;
-        }
-        let t = i as f64 / fps as f64;
-        let (scene, src_t) = timeline::scene_at(p, &prepared.tracks, t);
-        let frame = if let Some(still) = &still {
-            still.clone()
-        } else {
-            match screen.as_mut().unwrap().get(src_t) {
-                Ok(Some(f)) => f,
-                Ok(None) => {
-                    result = Err(ExportError::Compose("no video frame available"));
-                    break;
+    std::thread::scope(|sc| {
+        let decode_tx = px_tx.clone();
+        sc.spawn(move || {
+            let mut mask_cache: Option<(i64, Arc<Mask8>)> = None;
+            for i in 0..total {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = decode_tx.send(Err(ExportError::Cancelled));
+                    return;
                 }
-                Err(e) => {
-                    result = Err(e.into());
-                    break;
+                let t = i as f64 / fps as f64;
+                let (scene, src_t) = timeline::scene_at(p, tracks, t);
+                let frame = match (&still, screen.as_mut()) {
+                    (Some(still), _) => still.clone(),
+                    (None, Some(screen)) => match screen.get(src_t) {
+                        Ok(Some(f)) => f,
+                        Ok(None) => {
+                            let _ = decode_tx
+                                .send(Err(ExportError::Compose("no video frame available")));
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = decode_tx.send(Err(e.into()));
+                            return;
+                        }
+                    },
+                    (None, None) => {
+                        let _ = decode_tx.send(Err(ExportError::Compose("no screen source")));
+                        return;
+                    }
+                };
+                let cam_t = (src_t - p.source.camera_offset).max(0.0);
+                let camera = match (&mut camera, scene.camera_visible) {
+                    (Some(c), true) => c.get(cam_t).ok().flatten(),
+                    _ => None,
+                };
+                let mask = match (mask_track, camera.is_some()) {
+                    (Some(m), true) => {
+                        let key = (cam_t * m.fps as f64) as i64;
+                        if mask_cache.as_ref().map(|(k, _)| *k) != Some(key) {
+                            mask_cache = m.at(cam_t).map(|mm| (key, Arc::new(mm)));
+                        }
+                        mask_cache.as_ref().map(|(_, mm)| mm.clone())
+                    }
+                    _ => None,
+                };
+                let job = Job {
+                    i,
+                    scene,
+                    screen: frame,
+                    camera,
+                    mask,
+                };
+                // Fails only when every compose worker has stopped.
+                if job_tx.send(job).is_err() {
+                    return;
                 }
             }
-        };
-        let cam_t = (src_t - p.source.camera_offset).max(0.0);
-        let cam_frame = match (&mut camera, scene.camera_visible) {
-            (Some(c), true) => c.get(cam_t).ok().flatten(),
-            _ => None,
-        };
-        let mask_ref = match (&prepared.mask, cam_frame.is_some()) {
-            (Some(m), true) => {
-                let key = (cam_t * m.fps as f64) as i64;
-                if mask_cache.as_ref().map(|(k, _)| *k) != Some(key) {
-                    mask_cache = m.at(cam_t).map(|mm| (key, mm));
+        });
+
+        for _ in 0..workers {
+            let job_rx = job_rx.clone();
+            let px_tx = px_tx.clone();
+            sc.spawn(move || {
+                // Compose's inner rayon loops run inline on a private one-thread pool: frames
+                // already fill every core, so fanning each one out again only oversubscribes
+                // them. The shared pool stays free for the decoder's colour conversion.
+                let solo = rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
+                loop {
+                    let job = match job_rx.lock() {
+                        Ok(rx) => rx.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = job else { return };
+                    let compose = || {
+                        renderer.compose(
+                            p,
+                            (w, h),
+                            &Inputs {
+                                screen: Some(&job.screen),
+                                camera: job.camera.as_deref(),
+                                mask: job.mask.as_deref(),
+                            },
+                            &job.scene,
+                        )
+                    };
+                    let px = match &solo {
+                        Some(pool) => pool.install(compose),
+                        None => compose(),
+                    }
+                    .map(|px| {
+                        let bytes = if yuv_pipe {
+                            media::rgba_to_yuv420(px.data(), w as usize, h as usize)
+                        } else {
+                            px.take()
+                        };
+                        (job.i, bytes)
+                    })
+                    .ok_or(ExportError::Compose("canvas allocation failed"));
+                    if px_tx.send(px).is_err() {
+                        return;
+                    }
                 }
-                mask_cache.as_ref().map(|(_, mm)| mm)
-            }
-            _ => None,
-        };
-        let Some(px) = renderer.compose(
-            p,
-            (w, h),
-            &Inputs {
-                screen: Some(&frame),
-                camera: cam_frame.as_deref(),
-                mask: mask_ref,
-            },
-            &scene,
-        ) else {
-            result = Err(ExportError::Compose("canvas allocation failed"));
-            break;
-        };
-        if stdin.write_all(px.data()).is_err() {
-            result = Err(ExportError::Encoder(
-                "encoder closed its input early".into(),
-            ));
-            break;
-        }
-        if i % 4 == 0 || i + 1 == total {
-            let el = started.elapsed().as_secs_f64();
-            let rate = (i + 1) as f64 / el.max(1e-3);
-            on_progress(Progress {
-                done: i + 1,
-                total,
-                bytes: std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0),
-                remaining_secs: (total - i - 1) as f64 / rate,
             });
         }
-    }
+        // Workers hold the only receivers now, so the decoder stops once they all exit.
+        drop(job_rx);
+        drop(px_tx);
+
+        let mut pending = BTreeMap::new();
+        let mut next = 0u64;
+        for msg in px_rx {
+            let (i, px) = match msg {
+                Ok(v) => v,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            };
+            pending.insert(i, px);
+            while let Some(px) = pending.remove(&next) {
+                if stdin.write_all(&px).is_err() {
+                    result = Err(ExportError::Encoder(
+                        "encoder closed its input early".into(),
+                    ));
+                    break;
+                }
+                next += 1;
+                if next.is_multiple_of(4) || next == total {
+                    let el = started.elapsed().as_secs_f64();
+                    let rate = next as f64 / el.max(1e-3);
+                    on_progress(Progress {
+                        done: next,
+                        total,
+                        bytes: std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0),
+                        remaining_secs: (total - next) as f64 / rate,
+                    });
+                }
+            }
+            if result.is_err() || next == total {
+                break;
+            }
+        }
+        // Leaving the loop drops the receiver: workers' sends fail, they exit, and the
+        // decoder's next send fails in turn, so the scope always joins.
+        if result.is_ok() && next < total {
+            result = Err(ExportError::Compose("a frame went missing in the pipeline"));
+        }
+    });
     drop(stdin);
     let status = child.wait()?;
     let _ = std::fs::remove_file(&clicks_path);
@@ -788,6 +932,48 @@ mod tests {
         assert_eq!(output_size(&p, Resolution::P720.scale(&p)), (1280, 720));
         p.appearance.aspect = AspectRatio { w: 1080, h: 1920 };
         assert_eq!(output_size(&p, Resolution::P2160.scale(&p)), (2160, 3840));
+    }
+
+    #[test]
+    fn decode_width_follows_the_strongest_zoom() {
+        let mut p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 2880,
+                height: 1620,
+                fps: 60.0,
+                duration: 10.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 1440.0,
+                points_h: 810.0,
+            },
+        );
+        p.zoom.mode = ZoomMode::None;
+        // No zoom: about the output width, not the full source.
+        assert_eq!(decode_width(&p, (1280, 720)), 1344);
+        p.zoom.mode = ZoomMode::Manual;
+        p.zoom.blocks = vec![ZoomBlock {
+            start: 1.0,
+            end: 2.0,
+            scale: 2.0,
+            focus: None,
+            disabled: false,
+            position: (0.0, 0.0),
+            rotation: Rotation3d::ZERO,
+            easing: Easing::Smooth,
+        }];
+        assert_eq!(decode_width(&p, (1280, 720)), 2688);
+        // Capped by the source and by 2.2x the output.
+        assert_eq!(decode_width(&p, (1920, 1080)), 2880);
+        p.zoom.blocks[0].scale = 4.0;
+        assert_eq!(decode_width(&p, (1280, 720)), 2816);
+        // A disabled block doesn't count.
+        p.zoom.blocks[0].disabled = true;
+        assert_eq!(decode_width(&p, (1280, 720)), 1344);
     }
 
     #[test]
@@ -944,6 +1130,69 @@ mod e2e {
         );
         if std::env::var("REC_KEEP").is_err() {
             let _ = std::fs::remove_dir_all(lib);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// Export timing on a real capture:
+    /// `REC_BENCH_DIR=~/Movies/Rec/rec-… cargo test --release bench -- --ignored --nocapture`.
+    /// Optional `REC_BENCH_RES=720|1080|2160`, `REC_BENCH_FPS`, and `REC_BENCH_KEEP=out.mp4`.
+    #[test]
+    #[ignore]
+    fn export_speed() {
+        let Ok(dir) = std::env::var("REC_BENCH_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let p = store::load(&dir).expect("load project");
+        let res = match std::env::var("REC_BENCH_RES").as_deref() {
+            Ok("720") => Resolution::P720,
+            Ok("2160") => Resolution::P2160,
+            _ => Resolution::P1080,
+        };
+        let fps = std::env::var("REC_BENCH_FPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        let renderer = Renderer::new(Arc::new(Resources::new()));
+        let out = std::env::temp_dir().join(format!("rec-bench-{}.mp4", std::process::id()));
+        let started = Instant::now();
+        let mut last = None;
+        export_video(
+            &renderer,
+            &dir,
+            &p,
+            &VideoSettings {
+                fps,
+                scale: res.scale(&p),
+                ..Default::default()
+            },
+            &out,
+            &AtomicBool::new(false),
+            &mut |pr| last = Some(pr),
+        )
+        .expect("export");
+        let el = started.elapsed().as_secs_f64();
+        let pr = last.expect("progress");
+        let probed = media::probe(&out).expect("probe");
+        println!(
+            "{}x{} @{fps}: {} frames in {el:.2}s = {:.1} fps ({:.2}x realtime), out {:.2}s",
+            probed.width,
+            probed.height,
+            pr.total,
+            pr.total as f64 / el,
+            p.out_duration() / el,
+            probed.duration
+        );
+        match std::env::var("REC_BENCH_KEEP") {
+            Ok(keep) => std::fs::rename(&out, &keep).expect("keep the export"),
+            Err(_) => {
+                let _ = std::fs::remove_file(out);
+            }
         }
     }
 }

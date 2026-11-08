@@ -114,6 +114,121 @@ pub fn fill_rounded(pm: &mut Pixmap, r: R, radius: f32, paint: &Paint, mask: Opt
     }
 }
 
+/// Draw `src` source-over into `dst`, mapped by `dst = src * scale + offset`, bilinear and
+/// edge-clamped, covering `rect` (fractional edges antialiased) and clipped by `mask`, which
+/// must be `dst`-sized when given. It matches a tiny-skia bilinear `Pattern` fill, but in fixed point
+/// and row-parallel: that fill was the single biggest cost of every composed frame.
+pub fn blit_scaled(
+    dst: &mut Pixmap,
+    src: &Pixmap,
+    rect: R,
+    scale: (f32, f32),
+    offset: (f32, f32),
+    mask: Option<&Mask>,
+) {
+    let (w, h) = (dst.width() as usize, dst.height() as usize);
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    if mask.is_some_and(|m| m.width() as usize != w || m.height() as usize != h) {
+        debug_assert!(false, "blit_scaled: mask size differs from the destination");
+        return;
+    }
+    if !(scale.0 > 0.0 && scale.1 > 0.0) {
+        return;
+    }
+    let span = |lo: f32, len: f32, n: usize| {
+        let a = (lo.floor().max(0.0) as usize).min(n);
+        let b = ((lo + len).ceil().max(0.0) as usize).min(n);
+        (a, b)
+    };
+    let (x_lo, x_hi) = span(rect.x, rect.w, w);
+    let (y_lo, y_hi) = span(rect.y, rect.h, h);
+    if x_lo >= x_hi || y_lo >= y_hi {
+        return;
+    }
+    // Pixel overlap with [lo, hi] as 0..=256.
+    let cover = |p: usize, lo: f32, hi: f32| {
+        let c = ((p as f32 + 1.0).min(hi) - (p as f32).max(lo)).clamp(0.0, 1.0);
+        (c * 256.0).round() as u32
+    };
+    // Source taps for destination pixel `d` (pixel centres at +0.5) and the far weight 0..=256.
+    let tap = |d: usize, s: f32, off: f32, n: usize| {
+        let u = ((d as f32 + 0.5 - off) / s - 0.5).clamp(0.0, (n - 1) as f32);
+        let i0 = u.floor() as usize;
+        (
+            i0,
+            (i0 + 1).min(n - 1),
+            ((u - i0 as f32) * 256.0).round() as u32,
+        )
+    };
+    // Source columns the span touches; taps are stored relative to the first.
+    let s_lo = tap(x_lo, scale.0, offset.0, sw).0;
+    let s_hi = tap(x_hi - 1, scale.0, offset.0, sw).1;
+    let cols: Vec<(usize, usize, u32, u32)> = (x_lo..x_hi)
+        .map(|x| {
+            let (a, b, f) = tap(x, scale.0, offset.0, sw);
+            (
+                (a - s_lo) * 4,
+                (b - s_lo) * 4,
+                f,
+                cover(x, rect.x, rect.x + rect.w),
+            )
+        })
+        .collect();
+    let (sdata, stride) = (src.data(), sw * 4);
+    let mdata = mask.map(|m| m.data());
+    dst.data_mut()
+        .par_chunks_mut(w * 4)
+        .enumerate()
+        .skip(y_lo)
+        .take(y_hi - y_lo)
+        .for_each_init(Vec::<u32>::new, |vrow, (y, row)| {
+            let cy = cover(y, rect.y, rect.y + rect.h);
+            if cy == 0 {
+                return;
+            }
+            // Vertical pass once per source column, so each output pixel only blends across.
+            let (y0, y1, fy) = tap(y, scale.1, offset.1, sh);
+            let r0 = &sdata[y0 * stride + s_lo * 4..y0 * stride + (s_hi + 1) * 4];
+            let r1 = &sdata[y1 * stride + s_lo * 4..y1 * stride + (s_hi + 1) * 4];
+            vrow.clear();
+            vrow.extend(
+                r0.iter()
+                    .zip(r1)
+                    .map(|(&a, &b)| a as u32 * (256 - fy) + b as u32 * fy),
+            );
+            let mrow = mdata.map(|m| &m[y * w..(y + 1) * w]);
+            for (x, &(x0, x1, fx, cx)) in (x_lo..x_hi).zip(&cols) {
+                // Coverage 0..=256.
+                let m = mrow.map_or(255, |r| r[x]) as u32;
+                let a = (((m * cx) >> 8) * cy) >> 8;
+                let a = a + (a >> 7);
+                if a == 0 {
+                    continue;
+                }
+                let mut px = [0u32; 4];
+                for (k, v) in px.iter_mut().enumerate() {
+                    *v = (vrow[x0 + k] * (256 - fx) + vrow[x1 + k] * fx + (1 << 15)) >> 16;
+                }
+                // Premultiplied: zero alpha means nothing to draw (most of a shadow layer).
+                if px[3] == 0 {
+                    continue;
+                }
+                let d = &mut row[x * 4..x * 4 + 4];
+                if a >= 256 && px[3] == 255 {
+                    for k in 0..4 {
+                        d[k] = px[k] as u8;
+                    }
+                    continue;
+                }
+                let inv = 255 - ((px[3] * a) >> 8);
+                for k in 0..4 {
+                    let s = (px[k] * a) >> 8;
+                    d[k] = (s + (d[k] as u32 * inv + 127) / 255).min(255) as u8;
+                }
+            }
+        });
+}
+
 /// Separable box blur (three passes approximate a gaussian) on premultiplied RGBA.
 /// Rows are blurred in parallel; the vertical pass runs on a transposed copy so every
 /// pass is a cache-friendly horizontal sweep.
@@ -587,6 +702,58 @@ pub fn scaled(pm: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blit_scaled_matches_tiny_skia_pattern_fill() {
+        // A noisy opaque source, downscaled and offset into a rounded clip on a background.
+        let mut src = Pixmap::new(97, 61).unwrap();
+        for (i, px) in src.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = (i * 2_654_435_761usize) >> 7;
+            px.copy_from_slice(&[
+                (v & 255) as u8,
+                ((v >> 8) & 255) as u8,
+                ((v >> 16) & 255) as u8,
+                255,
+            ]);
+        }
+        let mut bg = Pixmap::new(80, 50).unwrap();
+        bg.fill(Color::from_rgba8(20, 120, 220, 255));
+        let rect = R::new(6.3, 4.7, 61.5, 38.2);
+        let (sx, sy) = (rect.w / 97.0, rect.h / 61.0);
+        let off = (rect.x, rect.y);
+        let mask = rounded_mask(80, 50, rect, 7.0).unwrap();
+
+        let mut fast = bg.clone();
+        blit_scaled(&mut fast, &src, rect, (sx, sy), off, Some(&mask));
+
+        let mut slow = bg.clone();
+        let paint = Paint {
+            shader: Pattern::new(
+                src.as_ref(),
+                SpreadMode::Pad,
+                FilterQuality::Bilinear,
+                1.0,
+                Transform::from_row(sx, 0.0, 0.0, sy, off.0, off.1),
+            ),
+            anti_alias: true,
+            ..Paint::default()
+        };
+        slow.fill_rect(
+            rect.skia().unwrap(),
+            &paint,
+            Transform::identity(),
+            Some(&mask),
+        );
+
+        let worst = fast
+            .data()
+            .iter()
+            .zip(slow.data())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 3, "max channel difference {worst}");
+    }
 
     #[test]
     fn fit_keeps_aspect_and_centres() {
