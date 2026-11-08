@@ -156,6 +156,19 @@ func makeTarget(
             let w = content.windows.first(where: { $0.windowID == id })
         else { throw HelperError(message: "Unknown window in target '\(spec)'. It may have been closed.") }
         let display = content.displays.first(where: { $0.frame.intersects(w.frame) }) ?? content.displays[0]
+        if excludeParent {
+            // Recording: capture the display cropped to the window. A window (or app) filter
+            // makes macOS draw its purple "sharing" pill into the window's title bar, which
+            // then shows up in the video, and limits system audio to the window's own app.
+            let df = display.frame
+            let r = w.frame.intersection(df)
+            guard !r.isNull, r.width >= 2, r.height >= 2 else {
+                throw HelperError(message: "Window in target '\(spec)' is off screen. Move it onto a display and try again.")
+            }
+            return areaTarget(
+                display, x: r.minX - df.minX, y: r.minY - df.minY, w: r.width, h: r.height,
+                scale: scaleFor(display.displayID), ours: ours)
+        }
         let s = scaleFor(display.displayID)
         return Target(
             filter: SCContentFilter(desktopIndependentWindow: w),
@@ -166,27 +179,36 @@ func makeTarget(
             let x = Double(parts[2]), let y = Double(parts[3]), let w = Double(parts[4]),
             let h = Double(parts[5]), let d = content.displays.first(where: { $0.displayID == id })
         else { throw HelperError(message: "Bad area target '\(spec)'. Expected area:DISPLAY:x:y:w:h.") }
-        let s = scaleFor(d.displayID)
-        // Snap to whole points, and to an even pixel size. A fractional or odd-sized source
-        // rect makes ScreenCaptureKit letterbox the content, leaving transparent (or, in
-        // video, black) columns along the edge.
-        let rx = x.rounded(.down), ry = y.rounded(.down)
-        var rw = (x + w).rounded() - rx, rh = (y + h).rounded() - ry
-        if Int(rw * s) % 2 != 0 { rw -= 1 }
-        if Int(rh * s) % 2 != 0 { rh -= 1 }
-        rw = max(rw, 2); rh = max(rh, 2)
-        return Target(
-            filter: excludeParent
-                ? SCContentFilter(display: d, excludingApplications: ours, exceptingWindows: [])
-                : SCContentFilter(display: d, excludingWindows: []),
-            excludedApps: ours.count,
-            width: Int(rw * s), height: Int(rh * s),
-            sourceRect: CGRect(x: rx, y: ry, width: rw, height: rh), displayId: d.displayID, scale: s,
-            origin: CGPoint(x: d.frame.origin.x + rx, y: d.frame.origin.y + ry),
-            sizePoints: CGSize(width: rw, height: rh))
+        return areaTarget(
+            d, x: x, y: y, w: w, h: h, scale: scaleFor(d.displayID),
+            ours: excludeParent ? ours : nil)
     default:
         throw HelperError(message: "Unknown target '\(spec)'.")
     }
+}
+
+/// A region of display `d` in display-local points. `ours`, when set, are apps left out of
+/// the capture (Rec itself while recording).
+func areaTarget(
+    _ d: SCDisplay, x: Double, y: Double, w: Double, h: Double, scale s: CGFloat,
+    ours: [SCRunningApplication]?
+) -> Target {
+    // Snap to whole points, and to an even pixel size. A fractional or odd-sized source
+    // rect makes ScreenCaptureKit letterbox the content, leaving transparent (or, in
+    // video, black) columns along the edge.
+    let rx = x.rounded(.down), ry = y.rounded(.down)
+    var rw = (x + w).rounded() - rx, rh = (y + h).rounded() - ry
+    if Int(rw * s) % 2 != 0 { rw -= 1 }
+    if Int(rh * s) % 2 != 0 { rh -= 1 }
+    rw = max(rw, 2); rh = max(rh, 2)
+    return Target(
+        filter: ours.map { SCContentFilter(display: d, excludingApplications: $0, exceptingWindows: []) }
+            ?? SCContentFilter(display: d, excludingWindows: []),
+        excludedApps: ours?.count ?? 0,
+        width: Int(rw * s), height: Int(rh * s),
+        sourceRect: CGRect(x: rx, y: ry, width: rw, height: rh), displayId: d.displayID, scale: s,
+        origin: CGPoint(x: d.frame.origin.x + rx, y: d.frame.origin.y + ry),
+        sizePoints: CGSize(width: rw, height: rh))
 }
 
 func streamConfig(_ t: Target, fps: Int) -> SCStreamConfiguration {
