@@ -296,10 +296,8 @@ impl Editor {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(on, |d| d.raised_on(ACCENT))
-            .when(!on, |d| d.hover(|s| s.raised()))
-            .active(|s| s.opacity(0.8))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(8., Hover::Raise).selected(on, ACCENT))
             .child(icon(name, 15.0, if on { ON_ACCENT } else { MUTED }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
@@ -421,15 +419,19 @@ impl Editor {
                         .gap(px(4.))
                         .rounded(px(8.))
                         .cursor_pointer()
-                        .hover(|s| s.raised())
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(8., Hover::Raise))
                         .child(icon("clock", 13.0, MUTED))
                         .child(
                             div()
                                 .text_size(px(T_SMALL))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT))
-                                .child(format!("{secs}s")),
+                                .child(motion::roll_text(
+                                    &self.labels.still_length,
+                                    "still-length-label",
+                                    format!("{secs}s"),
+                                )),
                         )
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Motion length")
@@ -671,8 +673,8 @@ impl Editor {
                         )
                     })
                     .shadow(style::lift())
-                    .hover(|s| s.opacity(0.95))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(6., Hover::Wash(raw(0xffffff))))
                     .when(!still, |d| {
                         d.child(
                             h_flex()
@@ -1030,8 +1032,8 @@ impl Editor {
             .bg(clip_fill(base))
             .shadow(style::lift())
             .cursor_grab()
-            .hover(|s| s.opacity(0.94))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(6., Hover::Wash(raw(0xffffff))))
             .child(
                 h_flex()
                     .absolute()

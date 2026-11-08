@@ -1,0 +1,15 @@
+# Vendored from https://github.com/1bye/gpui-motion (integrations/gpui-kit @ fd9baf9, v0.5.0).
+# Only change: the published crate pins gpui-kit =0.7.3; rec uses 0.9.0, which it builds
+# and passes its native test suite against. Drop this copy once upstream supports Kit 0.9.
+[package]
+name = "gpui-motion-kit"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/1bye/gpui-motion"
+
+[dependencies]
+gpui-ce-motion = { version = "=0.4.0", default-features = false, features = ["text", "svg-path"] }
+gpui-kit = { version = "=0.9.0", default-features = false }

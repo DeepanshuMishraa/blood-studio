@@ -27,6 +27,7 @@ pub struct PreviewCard {
     pinned: bool,
     /// Delete was pressed once; the next press deletes. Reset when the pointer leaves.
     confirm_delete: bool,
+    delete_text: gpui_motion_kit::TextMotionState,
     /// Last moment the card was hovered or shown; it closes LINGER after this.
     last_active: Instant,
     /// Set when the exit animation started; the window closes EXIT later.
@@ -85,6 +86,7 @@ pub fn show(dir: PathBuf, cx: &mut App) {
             hovered: false,
             pinned: false,
             confirm_delete: false,
+            delete_text: Default::default(),
             last_active: Instant::now(),
             closing: None,
             error: None,
@@ -234,10 +236,9 @@ impl PreviewCard {
             .items_center()
             .justify_center()
             .raised_on(if active { 0xffffff } else { 0xe8e8e8 })
-            .hover(|s| s.bg(style::hover_bg(0xf4f4f4)))
-            .active(|s| s.opacity(0.8))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(9., Hover::Wash(c(0x18181b))))
             .child(icon(name, 14.0, 0x18181b))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -256,13 +257,12 @@ impl PreviewCard {
             .justify_center()
             .gap(px(7.))
             .raised_on(0xe4e4e7)
-            .hover(|s| s.bg(style::hover_bg(0xe4e4e7)))
-            .active(|s| s.opacity(0.8))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .text_size(px(T_LABEL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(0x18181b))
+            .child(veil(10., Hover::Wash(c(0x18181b))))
             .child(content)
     }
 }
@@ -343,20 +343,16 @@ impl Render for PreviewCard {
                         .child(
                             Self::pill(
                                 "pc-delete",
-                                if confirm {
-                                    div().child("Confirm").into_any_element()
-                                } else {
-                                    h_row()
-                                        .child(icon("trash", 15.0, 0x18181b))
-                                        .child("Delete")
-                                        .into_any_element()
-                                },
+                                h_row()
+                                    .when(!confirm, |d| d.child(icon("trash", 15.0, 0x18181b)))
+                                    .child(motion::morph_text(
+                                        &self.delete_text,
+                                        "pc-delete-label",
+                                        if confirm { "Confirm" } else { "Delete" },
+                                    ))
+                                    .into_any_element(),
                             )
-                            .when(confirm, |d| {
-                                d.raised_on(0x9b1c1c)
-                                    .text_color(c(0xfde2e2))
-                                    .hover(|s| s.bg(style::hover_bg(0x9b1c1c)))
-                            })
+                            .when(confirm, |d| d.raised_on(0x9b1c1c).text_color(c(0xfde2e2)))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     cx.stop_propagation();

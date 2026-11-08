@@ -25,6 +25,8 @@ pub struct Library {
     menu_for: Option<usize>,
     menu_pos: Point<Pixels>,
     confirm_delete: Option<usize>,
+    /// The sort pill's caption morphs between Recent and Oldest.
+    sort_text: gpui_motion_kit::TextMotionState,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -50,6 +52,7 @@ impl Library {
             menu_for: None,
             menu_pos: point(px(0.), px(0.)),
             confirm_delete: None,
+            sort_text: Default::default(),
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
@@ -135,7 +138,11 @@ impl Library {
             .text_size(px(T_LABEL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c(TEXT))
-            .child(label);
+            .child(motion::morph_text(
+                &self.sort_text,
+                SharedString::from(format!("{id}-label")),
+                label,
+            ));
         h_flex()
             .id(id)
             .h(px(40.))
@@ -144,10 +151,9 @@ impl Library {
             .items_center()
             .rounded(px(12.))
             .cursor_pointer()
-            .raised_on(if on { 0x3f3f46 } else { 0x27272a })
-            .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
-            .active(|s| s.opacity(0.85))
+            .raised_on(0x27272a)
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(11., Hover::Ink).selected(on, 0x3f3f46))
             .child(label_el)
             .when(recent, |d| d.child(icon(icon_name, 14.0, MUTED)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -185,8 +191,6 @@ impl Library {
                     .border_color(ca(0xffffff12))
                     .shadow(style::float())
                     .cursor_pointer()
-                    .hover(|s| s.border_color(ca(0xffffff33)))
-                    .active(|s| s.opacity(0.9))
                     .when(has_thumb, |d| {
                         // img doesn't inherit the parent's rounded clip, so round it too.
                         d.child(
@@ -210,6 +214,7 @@ impl Library {
                             .text_color(c(0x74d4ff))
                             .child(store::format_duration(d))
                     }))
+                    .child(veil(11., Hover::Ring(ca(0xffffff33), 1.)))
                     .on_click(
                         cx.listener(move |_, _, _, cx| crate::open_editor(dir_open.clone(), cx)),
                     ),
@@ -250,7 +255,7 @@ impl Library {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.raised())
+                                    .child(veil(8., Hover::Raise))
                                     .child(icon("pencil", 14.0, MUTED))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         crate::open_editor(dir.clone(), cx)
@@ -265,7 +270,7 @@ impl Library {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.raised())
+                                    .child(veil(8., Hover::Raise))
                                     .child(icon("ellipsis", 14.0, MUTED))
                                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                         this.menu_for = if this.menu_for == Some(idx) {
@@ -290,59 +295,62 @@ impl Library {
         let x = f32::from(self.menu_pos.x);
         let y = f32::from(self.menu_pos.y);
         Some(
-            v_flex()
-                .id(("card-menu", idx))
-                .occlude()
-                .absolute()
-                .left(px((x - 176.0).max(8.0)))
-                .top(px(y + 6.0))
-                .w(px(188.))
-                .p(px(5.))
-                .rounded(px(10.))
-                .floating(0x121214)
-                .child(
-                    div()
-                        .id(("reveal", idx))
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .text_size(px(T_BODY))
-                        .cursor_pointer()
-                        .hover(|s| s.raised())
-                        .child("Reveal in Finder")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = std::process::Command::new("open")
-                                .arg("-R")
-                                .arg(&dir_a)
-                                .spawn();
-                            this.menu_for = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id(("delete", idx))
-                        .h(px(30.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .text_size(px(T_BODY))
-                        .text_color(c(DANGER))
-                        .cursor_pointer()
-                        .hover(|s| s.raised())
-                        .child("Delete")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm_delete = Some(idx);
-                            this.menu_for = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
+            motion::pop_in(
+                ("card-menu-in", idx),
+                v_flex()
+                    .id(("card-menu", idx))
+                    .occlude()
+                    .absolute()
+                    .left(px((x - 176.0).max(8.0)))
+                    .top(px(y + 6.0))
+                    .w(px(188.))
+                    .p(px(5.))
+                    .rounded(px(10.))
+                    .floating(0x121214)
+                    .child(
+                        div()
+                            .id(("reveal", idx))
+                            .h(px(30.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .text_size(px(T_BODY))
+                            .cursor_pointer()
+                            .child(veil(6., Hover::Raise))
+                            .child("Reveal in Finder")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = std::process::Command::new("open")
+                                    .arg("-R")
+                                    .arg(&dir_a)
+                                    .spawn();
+                                this.menu_for = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("delete", idx))
+                            .h(px(30.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .text_size(px(T_BODY))
+                            .text_color(c(DANGER))
+                            .cursor_pointer()
+                            .child(veil(6., Hover::Raise))
+                            .child("Delete")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_delete = Some(idx);
+                                this.menu_for = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element(),
         )
     }
 
@@ -362,9 +370,8 @@ impl Library {
                 .justify_between()
                 .rounded(px(12.))
                 .cursor_pointer()
-                .when(on, |d| d.raised())
-                .when(!on, |d| d.hover(|s| s.raised()))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(12., Hover::Raise).selected(on, STACK))
                 .child(
                     h_flex()
                         .gap_3()
@@ -421,7 +428,7 @@ impl Library {
                     .items_center()
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.raised())
+                    .child(veil(10., Hover::Raise))
                     .child(icon("settings", 18.0, MUTED))
                     .child(
                         div()
@@ -443,17 +450,19 @@ impl Render for Library {
             .confirm_delete
             .and_then(|i| self.captures.get(i))
             .map(|c| c.name.clone());
-        let grid = v_flex().gap_5().children(rows.into_iter().map(|row| {
-            let n = row.len();
-            let mut r = h_flex()
-                .gap_5()
-                .items_start()
-                .children(row.into_iter().map(|(i, c)| self.card(i, c, cx)));
-            if n == 1 {
-                r = r.child(div().flex_1());
-            }
-            r
-        }));
+        let grid = v_flex()
+            .gap_5()
+            .children(rows.into_iter().enumerate().map(|(ri, row)| {
+                let n = row.len();
+                let mut r = h_flex()
+                    .gap_5()
+                    .items_start()
+                    .children(row.into_iter().map(|(i, c)| self.card(i, c, cx)));
+                if n == 1 {
+                    r = r.child(div().flex_1());
+                }
+                motion::stagger_in(("row-in", ri), ri, r)
+            }));
         let empty = self.captures.is_empty();
         div()
             .id("library-root")
@@ -505,9 +514,8 @@ impl Render for Library {
                                     .rounded(px(12.))
                                     .raised()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(style::hover_bg(STACK)))
-                                    .active(|s| s.opacity(0.85))
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(veil(12., Hover::Ink))
                                     .child(icon("scan", 18.0, TEXT))
                                     .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child("Capture"))
                                     .on_click(cx.listener(|_, _, _, cx| super::capture_bar::open_capture_bar(cx))),
@@ -540,7 +548,7 @@ impl Render for Library {
             )
             .children(self.card_menu(cx))
             .children(delete_name.map(|name| {
-                div().absolute().size_full().flex().items_center().justify_center().bg(ca(0x000000a0)).child(
+                motion::dialog_in("del-scrim", div().absolute().size_full().flex().items_center().justify_center().bg(ca(0x000000a0)).child(
                     v_flex()
                         .w(px(380.))
                         .p_5()
@@ -553,11 +561,11 @@ impl Render for Library {
                             h_flex()
                                 .justify_end()
                                 .gap_2()
-                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised().text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-cancel").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised().text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child(veil(9., Hover::Ink)).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_delete = None;
                                     cx.notify();
                                 })))
-                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised_on(DANGER).text_color(c(0xffffff)).text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().id("del-ok").h(px(32.)).px_5().rounded(px(9.)).flex().items_center().raised_on(DANGER).text_color(c(0xffffff)).text_size(px(T_BODY)).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap()).child(veil(9., Hover::Wash(raw(0xffffff)))).child("Delete capture").on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(i) = this.confirm_delete.take() {
                                         if let Some(c) = this.captures.get(i) {
                                             if let Err(e) = store::delete(&c.dir) {
@@ -569,7 +577,7 @@ impl Render for Library {
                                     cx.notify();
                                 }))),
                         ),
-                )
+                ))
             }))
     }
 }

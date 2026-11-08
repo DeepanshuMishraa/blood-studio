@@ -3,6 +3,7 @@
 
 pub mod params;
 
+pub use motion::{Hover, glide, list_pill, reveal, segment_pill, veil};
 pub use style::{Elevation, MONO, SANS, T_BODY, T_HEADING, T_LABEL, T_MICRO, T_SMALL, T_TITLE};
 
 use gpui_kit::*;
@@ -132,6 +133,7 @@ pub mod editor;
 pub mod haptic;
 pub mod inspector;
 pub mod library;
+pub mod motion;
 pub mod movement;
 pub mod native;
 pub mod overlays;

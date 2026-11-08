@@ -55,6 +55,9 @@ pub struct CaptureBar {
     web_input: Entity<gpui_kit::component::input::InputState>,
     web_size: (u32, u32),
     web_scroll: bool,
+    /// Morphing labels: the Timer caption and the web page size.
+    timer_text: gpui_motion_kit::TextMotionState,
+    size_text: gpui_motion_kit::TextMotionState,
     web_dark: bool,
     web_chat: bool,
     web_cookies: bool,
@@ -94,6 +97,8 @@ impl CaptureBar {
             web_input,
             web_size: (1920, 1080),
             web_scroll: false,
+            timer_text: Default::default(),
+            size_text: Default::default(),
             web_dark: false,
             web_chat: false,
             web_cookies: false,
@@ -191,10 +196,8 @@ impl CaptureBar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(on, |d| d.raised_on(MODE_ON))
-            .when(!on, |d| d.hover(|s| s.raised()))
-            .active(|s| s.opacity(0.85))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(10., Hover::Raise).selected(on, MODE_ON))
             .child(icon(name, 18.0, if on { 0xffffff } else { 0xd4d4d8 }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
@@ -216,7 +219,7 @@ impl CaptureBar {
         &self,
         id: &'static str,
         name: &'static str,
-        label: String,
+        label: impl IntoElement,
         on: bool,
         open: bool,
         cx: &mut Context<Self>,
@@ -232,11 +235,8 @@ impl CaptureBar {
             .gap(px(3.))
             .rounded(px(9.))
             .cursor_pointer()
-            .when(open, |d| d.raised_on(BAR_OPEN))
-            .when(on && !open, |d| d.raised_on(MOD_BASE))
-            .when(!on && !open, |d| d.hover(|s| s.raised()))
-            .active(|s| s.opacity(0.8))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(selection_veil(on, open))
             .child(icon(name, 17.0, fg))
             .child(
                 div()
@@ -267,21 +267,21 @@ impl CaptureBar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(open, |d| d.raised_on(BAR_OPEN))
-            .when(on && !open, |d| d.raised_on(MOD_BASE))
-            .when(!on && !open, |d| d.hover(|s| s.raised()))
-            .active(|s| s.opacity(0.8))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(icon(
-                name,
-                19.0,
-                if open {
-                    0xffffff
-                } else if on {
-                    MOD_ICON
-                } else {
-                    0x71717a
-                },
+            .child(selection_veil(on, open))
+            .child(motion::swap_in(
+                SharedString::from(format!("{id}-{name}")),
+                icon(
+                    name,
+                    19.0,
+                    if open {
+                        0xffffff
+                    } else if on {
+                        MOD_ICON
+                    } else {
+                        0x71717a
+                    },
+                ),
             ))
             .when(!open, |d| {
                 d.tooltip(move |window, cx| {
@@ -305,9 +305,8 @@ impl CaptureBar {
             .text_color(c(TEXT))
             .cursor_pointer()
             .rounded(px(6.))
-            .hover(|s| s.raised())
-            .active(|s| s.opacity(0.85))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(6., Hover::Raise))
             .child(
                 div()
                     .max_w(px(230.))
@@ -461,8 +460,8 @@ impl CaptureBar {
                         .justify_between()
                         .rounded(px(8.))
                         .cursor_pointer()
-                        .hover(|s| s.raised())
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(8., Hover::Raise))
                         .child(
                             div()
                                 .text_size(px(T_BODY))
@@ -477,16 +476,19 @@ impl CaptureBar {
                                 .h(px(22.))
                                 .rounded_full()
                                 .bg(c(if on { MODE_ON } else { 0x3f3f46 }))
-                                .child(
+                                .child(glide(
+                                    "thumb",
+                                    if on { 14. } else { 0. },
+                                    0.,
                                     div()
                                         .absolute()
                                         .top(px(2.))
-                                        .left(px(if on { 16. } else { 2. }))
+                                        .left(px(2.))
                                         .size(px(18.))
                                         .rounded_full()
                                         .bg(c(0xffffff))
                                         .shadow_sm(),
-                                ),
+                                )),
                         )
                 };
                 v_flex()
@@ -588,7 +590,7 @@ impl Render for CaptureBar {
         let timer_btn = self.target_btn(
             "t-timer",
             "timer",
-            timer_label,
+            motion::morph_text(&self.timer_text, "timer-label", timer_label),
             self.timer > 0,
             menu == Some(BarMenu::Timer),
             cx,
@@ -613,11 +615,14 @@ impl Render for CaptureBar {
                     .child(self.mode_btn("m-web", "globe", "Web page", CaptureMode::Web, cx)),
             )
             .child(vdiv())
+            .child(motion::morph_box("bar-middle", self.mode as u64, h_flex()
+            .gap(px(2.))
+            .items_center()
             .when(self.mode != CaptureMode::Web, |d| {
                 let window_btn = self.target_btn(
                     "t-window",
                     "app-window",
-                    "Window".into(),
+                    "Window",
                     false,
                     menu == Some(BarMenu::Windows),
                     cx,
@@ -626,7 +631,7 @@ impl Render for CaptureBar {
                         this.refresh_devices(cx);
                     },
                 );
-                d.child(self.target_btn("t-display", "monitor", "Display".into(), false, false, cx, |this, window, cx| {
+                d.child(self.target_btn("t-display", "monitor", "Display", false, false, cx, |this, window, cx| {
                     if let Some(id) = this.primary_display() {
                         this.begin(Target::Display(id), window, cx);
                     } else {
@@ -635,7 +640,7 @@ impl Render for CaptureBar {
                     }
                 }))
                 .child(self.anchored(window_btn, BarMenu::Windows, false, cx))
-                .child(self.target_btn("t-area", "scan", "Area".into(), false, false, cx, |this, window, cx| {
+                .child(self.target_btn("t-area", "scan", "Area", false, false, cx, |this, window, cx| {
                     let (mode, opts, display, timer) = (this.mode, this.opts(), this.primary_display(), this.timer);
                     if let Some(display) = display {
                         let keep_camera = mode == CaptureMode::Video && opts.camera.is_some();
@@ -658,10 +663,8 @@ impl Render for CaptureBar {
                     .items_center()
                     .rounded(px(9.))
                     .cursor_pointer()
-                    .when(size_open, |d| d.raised_on(BAR_OPEN))
-                    .when(!size_open, |d| d.hover(|s| s.raised()))
-                    .active(|s| s.opacity(0.8))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(selection_veil(false, size_open))
                     .child(icon("monitor", 16.0, ICON_IDLE))
                     .child(
                         div()
@@ -669,13 +672,13 @@ impl Render for CaptureBar {
                             .text_size(px(T_SMALL))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(ICON_IDLE))
-                            .child(format!("{ww} × {wh}")),
+                            .child(motion::roll_text(&self.size_text, "size-label", format!("{ww} × {wh}"))),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BarMenu::WebSize, cx)));
                 let config_btn = self.target_btn(
                     "web-config",
                     "settings-2",
-                    "Config".into(),
+                    "Config",
                     false,
                     menu == Some(BarMenu::WebConfig),
                     cx,
@@ -712,9 +715,8 @@ impl Render for CaptureBar {
                         .justify_center()
                         .bg(c(MODE_ON))
                         .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .active(|s| s.opacity(0.8))
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(10., Hover::Wash(raw(0xffffff))))
                         .child(icon("scan", 16.0, 0xffffff))
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Capture page").build(window, cx)
@@ -730,7 +732,7 @@ impl Render for CaptureBar {
                     self.target_btn(
                         "web-scroll",
                         "chevrons-up-down",
-                        "Scroll".into(),
+                        "Scroll",
                         self.web_scroll,
                         false,
                         cx,
@@ -781,7 +783,7 @@ impl Render for CaptureBar {
             .when(self.mode != CaptureMode::Web, |d| {
                 d.child(vdiv())
                     .child(self.anchored(timer_btn, BarMenu::Timer, true, cx))
-            })
+            })))
             .child(vdiv())
             .child(
                 div()
@@ -792,9 +794,8 @@ impl Render for CaptureBar {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.raised())
-                    .active(|s| s.opacity(0.7))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(9., Hover::Raise))
                     .child(icon("x", 19.0, 0xd4d4d8))
                     .on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))),
             );
@@ -839,6 +840,12 @@ impl Render for CaptureBar {
                 |d, t| d.opacity(t).mb(px(-14.0 * (1.0 - t))),
             ))
     }
+}
+
+/// Bar button background: the open popover's fill, else the toggled-on fill, else a hover lift.
+fn selection_veil(on: bool, open: bool) -> super::motion::Veil {
+    let base = if open { BAR_OPEN } else { MOD_BASE };
+    veil(9., Hover::Raise).selected(on || open, base)
 }
 
 impl CaptureBar {
@@ -1158,8 +1165,8 @@ impl Render for ErrorBox {
                         .text_size(px(T_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::hover_bg(ACCENT)))
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(9., Hover::Wash(c(ON_ACCENT))))
                         .child("OK")
                         .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                 ),
@@ -1223,6 +1230,7 @@ pub struct Hud {
     phase: HudPhase,
     /// Trash was pressed once; the next press deletes.
     confirm_delete: bool,
+    clock_text: gpui_motion_kit::TextMotionState,
     camera: Option<(
         std::rc::Rc<crate::camera::CameraFeed>,
         super::camera_bubble::CameraPicture,
@@ -1321,6 +1329,7 @@ fn open_hud(
             paused_total: Duration::ZERO,
             phase: HudPhase::Recording,
             confirm_delete: false,
+            clock_text: Default::default(),
             camera: camera.take().flatten(),
             edge,
         });
@@ -1512,6 +1521,7 @@ impl Hud {
         id: &'static str,
         name: &'static str,
         color: u32,
+        armed: bool,
         cx: &mut Context<Self>,
         f: impl Fn(&mut Self, AnyWindowHandle, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
@@ -1524,9 +1534,11 @@ impl Hud {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.raised())
-            .active(|s| s.opacity(0.8))
-            .child(icon(name, 18.0, color))
+            .child(veil(9., Hover::Raise).selected(armed, 0xe5484d))
+            .child(motion::swap_in(
+                SharedString::from(format!("{id}-{name}")),
+                icon(name, 18.0, color),
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 haptic::tap();
                 cx.stop_propagation()
@@ -1550,8 +1562,7 @@ impl Hud {
             .justify_center()
             .raised_on(0xe5484d)
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover_bg(0xe5484d)))
-            .active(|s| s.opacity(0.85))
+            .child(veil(12., Hover::Wash(raw(0xffffff))))
             .child(
                 div()
                     .size(px(22.))
@@ -1583,6 +1594,7 @@ impl Hud {
                 "hud-pause",
                 if paused { "play" } else { "pause" },
                 0x8e8e93,
+                false,
                 cx,
                 |this, _, cx| this.toggle_pause(cx),
             ))
@@ -1593,32 +1605,32 @@ impl Hud {
                     .font_weight(FontWeight::SEMIBOLD)
                     .font_family(MONO)
                     .text_color(c(clock_color))
-                    .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                    .child(motion::roll_text(
+                        &self.clock_text,
+                        "clock",
+                        format!("{}:{:02}", secs / 60, secs % 60),
+                    )),
             )
             .child(Self::ctl(
                 "hud-restart",
                 "rotate-ccw",
                 0x8e8e93,
+                false,
                 cx,
                 |this, handle, cx| this.restart(handle, cx),
             ))
-            .child(
-                Self::ctl(
-                    "hud-delete",
-                    "trash",
-                    if self.confirm_delete {
-                        0xffffff
-                    } else {
-                        0x8e8e93
-                    },
-                    cx,
-                    |this, handle, cx| this.delete(handle, cx),
-                )
-                .when(self.confirm_delete, |d| {
-                    d.raised_on(0xe5484d)
-                        .hover(|s| s.bg(style::hover_bg(0xe5484d)))
-                }),
-            )
+            .child(Self::ctl(
+                "hud-delete",
+                "trash",
+                if self.confirm_delete {
+                    0xffffff
+                } else {
+                    0x8e8e93
+                },
+                self.confirm_delete,
+                cx,
+                |this, handle, cx| this.delete(handle, cx),
+            ))
     }
 }
 
@@ -1942,9 +1954,15 @@ impl Render for StopConfirm {
                 .text_size(px(T_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
-                .hover(move |s| s.bg(style::hover_bg(bg)))
-                .active(|s| s.opacity(0.8))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(
+                    9.,
+                    if bg == DANGER {
+                        Hover::Wash(raw(0xffffff))
+                    } else {
+                        Hover::Ink
+                    },
+                ))
                 .child(label)
         };
         v_flex()

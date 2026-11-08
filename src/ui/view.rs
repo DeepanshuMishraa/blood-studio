@@ -77,7 +77,6 @@ impl Editor {
     ) -> AnyElement {
         let open = !self.collapsed.contains(id);
         v_flex()
-            .gap(px(10.))
             .pb(px(6.))
             .child(
                 h_flex()
@@ -119,7 +118,11 @@ impl Editor {
                         cx.notify();
                     })),
             )
-            .when(open, |s| s.child(body))
+            .child(reveal(
+                SharedString::from(format!("reveal-{id}")),
+                open,
+                div().pt(px(10.)).child(body),
+            ))
             .into_any_element()
     }
 
@@ -138,6 +141,12 @@ impl Editor {
             .w_full()
             .rounded(px(10.))
             .sunken()
+            .children(
+                items
+                    .iter()
+                    .position(|(_, sel)| *sel)
+                    .map(|i| segment_pill(i, N, 2., 2., 8.)),
+            )
             .children(items.into_iter().zip(disabled).enumerate().map(
                 |(i, ((label, sel), off))| {
                     let on = on.clone();
@@ -168,11 +177,10 @@ impl Editor {
                         .text_size(px(T_SMALL))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
-                        .when(sel, |d| d.raised().text_color(c(TEXT)))
+                        .when(sel, |d| d.text_color(c(TEXT)))
                         .when(!sel, |d| {
                             d.text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)))
                         })
-                        .active(|s| s.opacity(0.85))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !sel {
@@ -208,10 +216,16 @@ impl Editor {
             .border_2()
             .border_color(c(if selected { ACCENT } else { 0x3f3f46 }))
             .shadow(style::lift())
-            .hover(|s| s.border_color(c(if selected { ACCENT } else { 0x71717a })))
-            .active(|s| s.opacity(0.85))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(content)
+            .child(veil(
+                6.,
+                if selected {
+                    Hover::None
+                } else {
+                    Hover::Ring(c(0x71717a), 2.)
+                },
+            ))
     }
 
     pub fn pos_grid(
@@ -300,9 +314,8 @@ impl Editor {
                 .text_size(px(T_LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
-                .hover(|s| s.bg(ca(0xffffff0f)))
-                .active(|s| s.opacity(0.8))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(7., Hover::Ink))
         };
         h_flex()
             .h(px(52.))
@@ -338,8 +351,8 @@ impl Editor {
                             .justify_center()
                             .cursor_pointer()
                             .group("del")
-                            .hover(|s| s.bg(ca(0xffffff0f)))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(veil(7., Hover::Ink))
                             .child(
                                 icon("trash", 14.0, FAINT)
                                     .group_hover("del", |s| s.text_color(c(DANGER))),
@@ -360,6 +373,7 @@ impl Editor {
                         .gap(px(2.))
                         .rounded(px(9.))
                         .sunken()
+                        .child(segment_pill(if static_sel { 0 } else { 1 }, 2, 2., 2., 8.))
                         .child(self.mode_pill("static", "Static", static_sel, Mode::Static, cx))
                         .child(self.mode_pill("motion", "Motion", !static_sel, Mode::Motion, cx)),
                 )
@@ -395,9 +409,8 @@ impl Editor {
                                     .text_color(c(TEXT))
                                     .rounded_l(px(7.))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(style::hover_bg(STACK)))
-                                    .active(|s| s.opacity(0.8))
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(veil(7., Hover::Ink).corners(6., 0., 0., 6.))
                                     .child("Export")
                                     .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
                             )
@@ -412,9 +425,8 @@ impl Editor {
                                     .justify_center()
                                     .rounded_r(px(7.))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(style::hover_bg(STACK)))
-                                    .active(|s| s.opacity(0.8))
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(veil(7., Hover::Ink).corners(0., 6., 6., 0.))
                                     .child(icon("chevron-down", 13.0, MUTED))
                                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                                         this.menu = if this.menu == Some(Popup::Export) {
@@ -440,9 +452,8 @@ impl Editor {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ON_ACCENT))
                             .cursor_pointer()
-                            .hover(|s| s.opacity(0.88))
-                            .active(|s| s.opacity(0.75))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(veil(7., Hover::Wash(c(ON_ACCENT))))
                             .child("Done")
                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                     ),
@@ -460,14 +471,14 @@ impl Editor {
         div()
             .id(id)
             .h(px(24.))
-            .px_3()
+            .w(px(64.))
             .rounded(px(8.))
             .flex()
             .items_center()
+            .justify_center()
             .text_size(px(T_SMALL))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .when(sel, |d| d.raised())
             .text_color(c(if sel { TEXT } else { FAINT }))
             .hover(|s| s.text_color(c(TEXT)))
             .child(label)
@@ -683,11 +694,11 @@ impl Editor {
                     .justify_center()
                     .when(enabled && !sel, |d| {
                         d.cursor_pointer()
-                            .hover(|s| s.bg(ca(0xffffff0f)))
-                            .active(|s| s.opacity(0.8))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     })
-                    .when(sel, |d| d.raised())
+                    .when(enabled, |d| {
+                        d.child(veil(9., Hover::Ink).selected(sel, STACK).disabled(sel))
+                    })
                     .when(!enabled, |d| d.opacity(0.35))
                     .child(icon(name, 16.0, if sel { TEXT } else { FAINT }))
                     .tooltip(move |window, cx| {
@@ -753,7 +764,15 @@ impl Render for Editor {
                             .pt(px(12.))
                             .pb(px(12.))
                             .overflow_y_scroll()
-                            .child(self.inspector(cx)),
+                            .child(
+                                // A new panel settles in: a short fade with a slight rise.
+                                div().child(self.inspector(cx)).with_animation(
+                                    ("panel-in", self.panel as usize),
+                                    Animation::new(std::time::Duration::from_millis(220))
+                                        .with_easing(ease_out_quint()),
+                                    |d, t| d.opacity(t).mt(px(6. * (1. - t))),
+                                ),
+                            ),
                     ),
             );
         let bottom = if self.has_timeline() {

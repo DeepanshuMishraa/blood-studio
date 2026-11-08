@@ -47,6 +47,8 @@ impl Recording {
 
 pub struct SettingsView {
     tab: Tab,
+    /// The page heading morphs from one tab's name to the next.
+    title_text: gpui_motion_kit::TextMotionState,
     recording: Option<Recording>,
     notice: Option<(Target, String, Instant)>,
     open_sound: Option<SoundEvent>,
@@ -79,6 +81,7 @@ pub fn open_settings(cx: &mut App) {
     let _ = cx.open_window(opts, |window, cx| {
         let view = cx.new(|cx| SettingsView {
             tab: Tab::Shortcuts,
+            title_text: Default::default(),
             recording: None,
             notice: None,
             open_sound: None,
@@ -245,10 +248,8 @@ impl SettingsView {
             .items_center()
             .rounded(px(8.))
             .cursor_pointer()
-            .when(on, |d| d.raised())
-            .when(!on, |d| d.hover(|s| s.raised()))
-            .active(|s| s.opacity(0.8))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(8., Hover::Ink).disabled(on))
             .child(icon(ic, 15.0, if on { TEXT } else { MUTED }))
             .child(
                 div()
@@ -324,8 +325,7 @@ impl SettingsView {
                     d.bg(c(ACCENT_DIM)).border_color(c(ACCENT))
                 } else {
                     d.raised_on(0x27272a)
-                        .hover(|s| s.border_color(c(0x52525b)))
-                        .active(|s| s.opacity(0.85))
+                        .child(veil(7., Hover::Ring(c(0x52525b), 1.)))
                 }
             })
             .child(
@@ -373,7 +373,7 @@ impl SettingsView {
             .justify_center()
             .cursor_pointer()
             .when(!has, |d| d.invisible())
-            .hover(|s| s.raised())
+            .child(veil(6., Hover::Raise))
             .child(icon("x", 13.0, FAINT))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Remove shortcut").build(window, cx)
@@ -529,9 +529,8 @@ impl SettingsView {
                         .gap_2()
                         .raised_on(0x27272a)
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::hover_bg(0x27272a)))
-                        .active(|s| s.opacity(0.8))
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(8., Hover::Ink))
                         .child(icon("rotate-ccw", 13.0, MUTED))
                         .child(div().text_size(px(T_BODY)).child("Restore defaults"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -652,9 +651,8 @@ impl SettingsView {
                                         .justify_center()
                                         .cursor_pointer()
                                         .when(cur2.is_none(), |d| d.invisible())
-                                        .hover(|s| s.raised())
-                                        .active(|s| s.opacity(0.8))
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                        .child(veil(7., Hover::Raise))
                                         .child(icon("play", 12.0, MUTED))
                                         .on_click(move |_, _, _| {
                                             if let Some(f) = &cur2 {
@@ -672,10 +670,10 @@ impl SettingsView {
                                         .items_center()
                                         .justify_between()
                                         .rounded(px(8.))
-                                        .raised_on(if open { 0x3f3f46 } else { 0x27272a })
+                                        .raised_on(0x27272a)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(style::hover_bg(0x3f3f46)))
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                        .child(veil(7., Hover::Ink).selected(open, 0x3f3f46))
                                         .child(div().text_size(px(T_BODY)).child(label))
                                         .child(icon(
                                             if open { "chevron-up" } else { "chevron-down" },
@@ -693,7 +691,7 @@ impl SettingsView {
                                 ),
                         ),
                 )
-                .when(open, |d| {
+                .map(|d| {
                     let mut grid = h_flex().flex_wrap().gap(px(6.)).pt_2().pb_1();
                     let opts: Vec<(Option<&'static str>, &'static str)> =
                         std::iter::once((None, "None"))
@@ -712,10 +710,10 @@ impl SettingsView {
                                 .cursor_pointer()
                                 .raised_on(if sel { ACCENT_DIM } else { 0x27272a })
                                 .when(sel, |d| d.border_color(c(ACCENT)))
-                                .active(|s| s.opacity(0.8))
                                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                 .text_size(px(T_SMALL))
                                 .text_color(c(if sel { ACCENT } else { TEXT }))
+                                .child(veil(12., Hover::Ink))
                                 .child(name)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     if let Some(f) = file {
@@ -727,11 +725,7 @@ impl SettingsView {
                                 })),
                         );
                     }
-                    d.child(grid.with_animation(
-                        ("grid-in", ev as usize),
-                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                        |d, t| d.opacity(t),
-                    ))
+                    d.child(reveal(("sound-reveal", ev as usize), open, grid))
                 })
                 .into_any_element();
             rows.push(row);
@@ -761,10 +755,10 @@ impl SettingsView {
                     .items_center()
                     .cursor_pointer()
                     .text_size(px(T_BODY))
-                    .when(on, |d| d.raised())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
+                    .child(veil(7., Hover::None).selected(on, STACK))
                     .child(label)
                     .on_click(
                         cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.countdown = secs)),
@@ -850,10 +844,10 @@ impl SettingsView {
                     .items_center()
                     .cursor_pointer()
                     .text_size(px(T_BODY))
-                    .when(on, |d| d.raised())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
+                    .child(veil(7., Hover::None).selected(on, STACK))
                     .child(label)
                     .on_click(
                         cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.hud_edge = edge)),
@@ -893,9 +887,9 @@ impl SettingsView {
                     .items_center()
                     .cursor_pointer()
                     .text_size(px(T_BODY))
-                    .when(on, |d| d.raised())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
+                    .child(veil(7., Hover::None).selected(on, STACK))
                     .child(icon(ic, 13.0, if on { TEXT } else { MUTED }))
                     .child(label)
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -1011,6 +1005,18 @@ impl Render for SettingsView {
                     .bg(c(0x111113))
                     .border_r_1()
                     .border_color(ca(HAIRLINE))
+                    .child(list_pill(
+                        match self.tab {
+                            Tab::Shortcuts => 0,
+                            Tab::Sounds => 1,
+                            Tab::Capture => 2,
+                        },
+                        52.,
+                        32.,
+                        4.,
+                        12.,
+                        8.,
+                    ))
                     .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
                     .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
                     .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
@@ -1029,7 +1035,11 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(T_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(motion::morph_text(
+                                &self.title_text,
+                                "settings-title",
+                                title,
+                            )),
                     )
                     .children(problem.map(|p| {
                         div()
@@ -1042,7 +1052,11 @@ impl Render for SettingsView {
                             .text_color(c(0xfdba74))
                             .child(p)
                     }))
-                    .child(body),
+                    .child(div().child(body).with_animation(
+                        SharedString::from(format!("tab-in-{title}")),
+                        Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t).mt(px(6. * (1. - t))),
+                    )),
             )
     }
 }

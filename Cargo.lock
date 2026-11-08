@@ -2076,6 +2076,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-ce-motion"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02abe0a96698ecae757fb8fbb170b0eb2e9123355775a9bb1c4d8dd26b081ab7"
+dependencies = [
+ "svgtypes 0.15.3",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "gpui-component"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2162,6 +2172,14 @@ dependencies = [
  "rust-embed",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "gpui-motion-kit"
+version = "0.5.0"
+dependencies = [
+ "gpui-ce-motion",
+ "gpui-kit",
 ]
 
 [[package]]
@@ -5216,6 +5234,7 @@ dependencies = [
  "futures-channel",
  "global-hotkey",
  "gpui-kit",
+ "gpui-motion-kit",
  "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

@@ -207,10 +207,8 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(on, |d| d.raised_on(ACCENT))
-                .when(!on, |d| d.hover(|s| s.raised()))
-                .active(|s| s.opacity(0.8))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(8., Hover::Raise).selected(on, ACCENT))
                 .child(icon(name, 16.0, if on { ON_ACCENT } else { MUTED }))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -982,7 +980,7 @@ impl Editor {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
                 .when(open == Some(menu), |d| d.bg(c(0x2e2e33)))
-                .hover(|s| s.bg(c(0x2e2e33)))
+                .child(veil(7., Hover::Ink))
                 .child(body)
                 .child(icon("chevron-down", 12.0, MUTED))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1016,7 +1014,7 @@ impl Editor {
                 .cursor_pointer()
                 .text_size(px(T_BODY))
                 .text_color(c(TEXT))
-                .hover(|s| s.bg(c(0x2e2e33)))
+                .child(veil(6., Hover::Ink))
                 .child(body)
                 .when(selected, |d| d.child(icon("check", 12.0, ACCENT)))
         };
@@ -1152,21 +1150,24 @@ impl Editor {
                         .into_any_element(),
                 ),
             };
-            div()
-                .id("tx-dropdown")
-                .absolute()
-                .left(px(left))
-                .top(px(42.))
-                .min_w(px(120.))
-                .p(px(4.))
-                .rounded(px(10.))
-                .bg(c(0x1c1c1f))
-                .border_1()
-                .border_color(ca(HAIRLINE))
-                .shadow_lg()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(body)
-                .into_any_element()
+            motion::pop_in(
+                "tx-dropdown-in",
+                div()
+                    .id("tx-dropdown")
+                    .absolute()
+                    .left(px(left))
+                    .top(px(42.))
+                    .min_w(px(120.))
+                    .p(px(4.))
+                    .rounded(px(10.))
+                    .bg(c(0x1c1c1f))
+                    .border_1()
+                    .border_color(ca(HAIRLINE))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(body),
+            )
+            .into_any_element()
         });
         div()
             .absolute()
@@ -1188,7 +1189,14 @@ impl Editor {
                     .child(trigger(
                         "tx-style",
                         TextMenu::Style,
-                        div().w(px(52.)).child(face_name(style)).into_any_element(),
+                        div()
+                            .w(px(52.))
+                            .child(motion::morph_text(
+                                &self.labels.text_face,
+                                "tx-face",
+                                face_name(style),
+                            ))
+                            .into_any_element(),
                     ))
                     .child(sep())
                     .child(trigger(
@@ -1196,7 +1204,11 @@ impl Editor {
                         TextMenu::Size,
                         div()
                             .w(px(24.))
-                            .child(format!("{}", size as i32))
+                            .child(motion::roll_text(
+                                &self.labels.text_size,
+                                "tx-size-label",
+                                format!("{}", size as i32),
+                            ))
                             .into_any_element(),
                     ))
                     .child(sep())
@@ -1542,14 +1554,17 @@ impl Editor {
                     .items_center()
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.raised())
-                    .when(self.crop_aspect_open, |d| d.bg(c(0x2a2a2e)))
+                    .child(veil(10., Hover::Raise).selected(self.crop_aspect_open, 0x2a2a2e))
                     .child(icon("layout-template", 15.0, MUTED))
                     .child(
                         div()
                             .text_size(px(T_LABEL))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(self.crop_aspect.label()),
+                            .child(motion::morph_text(
+                                &self.labels.crop_aspect,
+                                "crop-aspect-label",
+                                self.crop_aspect.label(),
+                            )),
                     )
                     .child(icon("chevron-down", 13.0, MUTED))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1559,7 +1574,8 @@ impl Editor {
             )
             .when(self.crop_aspect_open, |d| {
                 // Deferred so it paints above the image stage laid out after it.
-                d.child(deferred(
+                d.child(deferred(motion::pop_in(
+                    "aspect-menu-in",
                     v_flex()
                         .id("aspect-menu")
                         .occlude()
@@ -1580,7 +1596,7 @@ impl Editor {
                                 .rounded(px(7.))
                                 .cursor_pointer()
                                 .text_size(px(T_LABEL))
-                                .hover(|s| s.raised())
+                                .child(veil(7., Hover::Raise))
                                 .child(a.label())
                                 .when(self.crop_aspect == a, |d| {
                                     d.child(icon("check", 13.0, MUTED))
@@ -1589,7 +1605,7 @@ impl Editor {
                                     cx.listener(move |this, _, _, cx| this.set_crop_aspect(a, cx)),
                                 )
                         })),
-                ))
+                )))
             });
         let header = h_flex()
             .h(px(60.))
@@ -1605,7 +1621,7 @@ impl Editor {
                         .items_center()
                         .rounded(px(9.))
                         .cursor_pointer()
-                        .hover(|s| s.raised())
+                        .child(veil(9., Hover::Raise))
                         .child(icon("rotate-ccw", 16.0, MUTED))
                         .child(
                             div()
@@ -1639,7 +1655,7 @@ impl Editor {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|s| s.raised())
+                        .child(veil(9., Hover::Raise))
                         .child(icon("x", 18.0, MUTED))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_crop(cx))),
                 ),
@@ -1659,8 +1675,8 @@ impl Editor {
                     .rounded(px(10.))
                     .raised_on(0x3a3a40)
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover_bg(0x3a3a40)))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(10., Hover::Ink))
                     .child(
                         div()
                             .text_size(px(T_LABEL))
@@ -1686,9 +1702,8 @@ impl Editor {
                     .rounded(px(10.))
                     .raised_on(ACCENT)
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover_bg(ACCENT)))
-                    .active(|s| s.opacity(0.85))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(10., Hover::Wash(c(ON_ACCENT))))
                     .child(
                         div()
                             .text_size(px(T_LABEL))

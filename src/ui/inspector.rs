@@ -379,10 +379,10 @@ impl Editor {
                             .text_size(px(T_SMALL))
                             .cursor_pointer()
                             .rounded(px(6.))
-                            .when(on, |d| d.raised())
                             .text_color(c(if on { TEXT } else { MUTED }))
                             .hover(|s| s.text_color(c(TEXT)))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(veil(6., Hover::Ink).selected(on, STACK))
                             .child(row)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_fill_kind(is_cam, row, cx)
@@ -537,7 +537,6 @@ impl Editor {
                     .h(px(34.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .active(|s| s.opacity(0.8))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .map(|d| {
                         if expanded || hidden.is_empty() {
@@ -545,7 +544,7 @@ impl Editor {
                                 .items_center()
                                 .justify_center()
                                 .raised()
-                                .hover(|s| s.bg(style::hover_bg(STACK)))
+                                .child(veil(7., Hover::Ink))
                                 .child(icon(
                                     if expanded {
                                         "chevron-up"
@@ -556,7 +555,7 @@ impl Editor {
                                     TEXT,
                                 ))
                         } else {
-                            d.child(deck)
+                            d.child(deck).child(veil(7., Hover::None))
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -579,10 +578,16 @@ impl Editor {
                         .border_color(c(if on { ACCENT } else { 0x3f3f46 }))
                         .bg(c(0x1f1f23))
                         .shadow(style::lift())
-                        .hover(move |s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
-                        .active(|s| s.opacity(0.85))
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                        .child(veil(
+                            5.,
+                            if on {
+                                Hover::None
+                            } else {
+                                Hover::Ring(c(0x71717a), 2.)
+                            },
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_fill(is_cam, Fill::Wallpaper(i), cx)
                         }))
@@ -628,8 +633,8 @@ impl Editor {
                             .justify_center()
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .hover(|s| s.bg(style::hover_bg(STACK)))
                             .text_size(px(T_SMALL))
+                            .child(veil(8., Hover::Ink))
                             .child("Choose image…")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_fill_image(is_cam, cx)
@@ -788,10 +793,16 @@ impl Editor {
                     .border_2()
                     .border_color(c(if on { ACCENT } else { 0x2a2a2e }))
                     .shadow(style::lift())
-                    .hover(|s| s.border_color(c(if on { ACCENT } else { 0x71717a })))
-                    .active(|s| s.opacity(0.88))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(body)
+                    .child(veil(
+                        6.,
+                        if on {
+                            Hover::None
+                        } else {
+                            Hover::Ring(c(0x71717a), 2.)
+                        },
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
             };
         let mut cells: Vec<AnyElement> = vec![
@@ -1064,11 +1075,11 @@ impl Editor {
             .items_center()
             .raised()
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover_bg(STACK)))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .text_size(px(T_SMALL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(TEXT))
+            .child(veil(8., Hover::Ink))
             .child("Reset")
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();

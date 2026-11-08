@@ -123,7 +123,7 @@ pub fn well() -> Vec<BoxShadow> {
     vec![inset(1.0, 1.5, 0x000000, 0.35)]
 }
 
-fn gradient(base: u32) -> Background {
+pub fn gradient(base: u32) -> Background {
     linear_gradient(
         180.,
         linear_color_stop(c(mix(base, 0xffffff, 0.03)), 0.),
@@ -163,8 +163,3 @@ pub trait Elevation: Styled + Sized {
 }
 
 impl<T: Styled> Elevation for T {}
-
-/// Hover fill for a raised control of base colour `base`.
-pub fn hover_bg(base: u32) -> Background {
-    gradient(mix(base, 0xffffff, 0.06))
-}

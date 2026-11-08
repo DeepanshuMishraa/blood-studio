@@ -178,8 +178,20 @@ impl Drop for PreviewAudio {
     }
 }
 
+/// Labels that morph their letters when their value changes (see `motion::morph_text`).
+#[derive(Default)]
+pub struct MorphLabels {
+    pub text_face: gpui_motion_kit::TextMotionState,
+    pub text_size: gpui_motion_kit::TextMotionState,
+    pub crop_aspect: gpui_motion_kit::TextMotionState,
+    pub export_fps: gpui_motion_kit::TextMotionState,
+    pub export_cta: gpui_motion_kit::TextMotionState,
+    pub still_length: gpui_motion_kit::TextMotionState,
+}
+
 pub struct Editor {
     pub dir: PathBuf,
+    pub labels: MorphLabels,
     pub project: Project,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
@@ -411,6 +423,7 @@ impl Editor {
             menu_pos: point(px(0.), px(0.)),
             zoom_clipboard: None,
             focus: cx.focus_handle(),
+            labels: MorphLabels::default(),
             fill_tab: None,
             toast: None,
             gradient_hex: ["#0C071D".into(), "#FDB307".into()],

@@ -366,8 +366,8 @@ impl Editor {
             .text_color(c(fg))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.bg(ca(0xffffff12)))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(6., Hover::Ink))
             })
             .children(lead.map(|i| icon(i, 14.0, icon_fg)))
             .child(div().flex_1().whitespace_nowrap().child(label.to_string()))
@@ -478,7 +478,7 @@ impl Editor {
                             .items_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(ca(HAIRLINE)))
+                            .child(veil(6., Hover::Ink))
                             .child(icon(ic, 14.0, MUTED))
                             .child(div().text_size(px(T_BODY)).child(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -835,9 +835,15 @@ impl Editor {
             .raised_on(base)
             .text_color(c(if primary || danger { ON_ACCENT } else { TEXT }))
             .font_weight(FontWeight::MEDIUM)
-            .hover(move |s| s.bg(style::hover_bg(base)))
-            .active(|s| s.opacity(0.8))
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(
+                9.,
+                if primary || danger {
+                    Hover::Wash(c(ON_ACCENT))
+                } else {
+                    Hover::Ink
+                },
+            ))
             .child(label)
     }
 
@@ -856,6 +862,12 @@ impl Editor {
             .gap(px(2.))
             .rounded(px(10.))
             .sunken()
+            .children(
+                items
+                    .iter()
+                    .position(|(_, sel)| *sel)
+                    .map(|i| segment_pill(i, N, 3., 2., 8.)),
+            )
             .children(items.into_iter().enumerate().map(|(i, (label, sel))| {
                 let on = on.clone();
                 div()
@@ -869,7 +881,7 @@ impl Editor {
                     .cursor_pointer()
                     .text_size(px(T_LABEL))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(sel, |d| d.raised().text_color(c(TEXT)))
+                    .when(sel, |d| d.text_color(c(TEXT)))
                     .when(!sel, |d| {
                         d.text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)))
                     })
@@ -1108,13 +1120,17 @@ impl Editor {
                     .rounded(px(10.))
                     .raised_on(0x3a3a40)
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover_bg(0x3a3a40)))
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(10., Hover::Ink))
                     .child(
                         div()
                             .text_size(px(T_LABEL))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(fps_label),
+                            .child(motion::roll_text(
+                                &self.labels.export_fps,
+                                "fps-label",
+                                fps_label,
+                            )),
                     )
                     .child(icon("chevron-down", 14.0, MUTED))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1124,7 +1140,8 @@ impl Editor {
             )
             .when(self.fps_menu, |d| {
                 // Deferred so it paints above the Quality/Resolution rows laid out after it.
-                d.child(deferred(
+                d.child(deferred(motion::pop_in(
+                    "fps-menu-in",
                     v_flex()
                         .id("fps-menu")
                         .occlude()
@@ -1145,7 +1162,7 @@ impl Editor {
                                 .rounded(px(7.))
                                 .cursor_pointer()
                                 .text_size(px(T_LABEL))
-                                .hover(|s| s.raised())
+                                .child(veil(7., Hover::Raise))
                                 .child(format!("{f} fps"))
                                 .when(s.fps == f, |d| d.child(icon("check", 13.0, MUTED)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1155,7 +1172,7 @@ impl Editor {
                                     cx.notify();
                                 }))
                         })),
-                ))
+                )))
             });
         let quality = self.export_seg(
             "vq",
@@ -1196,9 +1213,9 @@ impl Editor {
                 .child(icon(name, 15.0, FAINT))
                 .child(text)
         };
-        let (cta, cta_id) = match target {
-            ExportTarget::File => ("Export to file", "exp-file"),
-            ExportTarget::Clipboard => ("Copy to clipboard", "exp-clip"),
+        let cta = match target {
+            ExportTarget::File => "Export to file",
+            ExportTarget::Clipboard => "Copy to clipboard",
         };
         let body = v_flex()
             .id("export-dialog")
@@ -1228,8 +1245,8 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.raised())
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                            .child(veil(8., Hover::Raise))
                             .child(icon("x", 16.0, MUTED))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.export_ui = ExportUi::Closed;
@@ -1284,7 +1301,7 @@ impl Editor {
                     )
                     .child(
                         div()
-                            .id(cta_id)
+                            .id("exp-cta")
                             .h(px(38.))
                             .px(px(18.))
                             .rounded(px(10.))
@@ -1295,10 +1312,13 @@ impl Editor {
                             .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .hover(|s| s.bg(style::hover_bg(ACCENT)))
-                            .active(|s| s.opacity(0.85))
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(cta)
+                            .child(veil(10., Hover::Wash(c(ON_ACCENT))))
+                            .child(motion::morph_text(
+                                &self.labels.export_cta,
+                                "exp-cta-label",
+                                cta,
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.fps_menu = false;
                                 match target {
