@@ -1110,15 +1110,17 @@ impl Editor {
                                     .bottom(px(BAR_H / 2.0 - 13.0))
                                     .left(px(-12.))
                                     .size(px(26.))
-                                    .rounded_full()
-                                    .bg(c(0xffffff))
-                                    .border_2()
-                                    .border_color(c(DANGER))
-                                    .shadow(style::lift())
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon("scissors-fill", 14.0, 0x18181b)),
+                                    // White scissors over a black outline layer: a sticker-style cursor.
+                                    .child(div().absolute().inset_0().child(icon(
+                                        "scissors-cut-outline",
+                                        26.0,
+                                        0x000000,
+                                    )))
+                                    .child(div().absolute().inset_0().child(icon(
+                                        "scissors-cut",
+                                        26.0,
+                                        0xffffff,
+                                    ))),
                             )
                     })),
             );
