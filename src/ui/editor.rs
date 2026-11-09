@@ -101,9 +101,16 @@ pub enum TlDrag {
         idx: usize,
         left: bool,
     },
+    /// Trimming a video segment's edge. The segment's source span, the mouse x and the scale at
+    /// grab time are frozen: trimming changes the output timeline itself, so mapping the live
+    /// mouse position through it would feed back into the trim.
     TrimSegment {
         idx: usize,
         left: bool,
+        origin_x: f32,
+        pps: f32,
+        start: f64,
+        end: f64,
     },
 }
 
@@ -744,7 +751,9 @@ impl Editor {
             cx.notify();
         }
         // Edits and window resizes change what "fits"; never show space past the clip end.
-        if self.has_timeline() {
+        // Held off mid-trim so the track doesn't rescale under the cursor; applied on release.
+        let trimming = matches!(self.drag, Some(Drag::Timeline(TlDrag::TrimSegment { .. })));
+        if self.has_timeline() && !trimming {
             if let Some(min) = self.fit_pps() {
                 if self.tl_px_per_sec < min - 0.01 {
                     self.tl_px_per_sec = min;

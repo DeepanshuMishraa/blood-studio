@@ -263,8 +263,14 @@ impl Editor {
                     }
                 });
             }
-            TlDrag::TrimSegment { idx, left } => {
-                let src = self.out_to_src(t.clamp(0.0, total));
+            TlDrag::TrimSegment {
+                idx,
+                left,
+                origin_x,
+                pps,
+                start,
+                end,
+            } => {
                 let dur = self.project.source.duration;
                 self.edit_continuing(cx, |p| {
                     let lo = if idx > 0 {
@@ -273,11 +279,15 @@ impl Editor {
                         0.0
                     };
                     let hi = p.segments.get(idx + 1).map(|s| s.start).unwrap_or(dur);
-                    let s = &mut p.segments[idx];
+                    let Some(s) = p.segments.get_mut(idx) else {
+                        return;
+                    };
+                    // Mouse travel in output seconds, scaled to source seconds by the speed.
+                    let delta = ((f32::from(pos.x) - origin_x) / pps) as f64 * s.speed as f64;
                     if left {
-                        s.start = src.clamp(lo, s.end - 0.1);
+                        s.start = (start + delta).clamp(lo, s.end - 0.1);
                     } else {
-                        s.end = src.clamp(s.start + 0.1, hi);
+                        s.end = (end + delta).clamp(s.start + 0.1, hi);
                     }
                 });
             }
@@ -286,8 +296,25 @@ impl Editor {
 
     fn begin_tl(&mut self, d: TlDrag, cx: &mut Context<Self>) {
         self.snapshot_for_undo();
+        self.tl_hover = None;
         self.drag = Some(Drag::Timeline(d));
         cx.notify();
+    }
+
+    fn begin_trim(&mut self, idx: usize, left: bool, x: Pixels, cx: &mut Context<Self>) {
+        let Some(s) = self.project.segments.get(idx) else {
+            return;
+        };
+        let d = TlDrag::TrimSegment {
+            idx,
+            left,
+            origin_x: f32::from(x),
+            pps: self.tl_px_per_sec,
+            start: s.start,
+            end: s.end,
+        };
+        self.sel = Some(Sel::Segment(idx));
+        self.begin_tl(d, cx);
     }
 
     // ------------------------------------------------------------ rendering
@@ -743,12 +770,11 @@ impl Editor {
                             .child(trim_grip())
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                                     // Keep the body's seek/playhead drag from replacing the trim.
                                     cx.stop_propagation();
                                     haptic::tap();
-                                    this.sel = Some(Sel::Segment(i));
-                                    this.begin_tl(TlDrag::TrimSegment { idx: i, left: true }, cx);
+                                    this.begin_trim(i, true, e.position.x, cx);
                                 }),
                             ),
                     )
@@ -767,17 +793,10 @@ impl Editor {
                             .child(trim_grip())
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
                                     haptic::tap();
-                                    this.sel = Some(Sel::Segment(i));
-                                    this.begin_tl(
-                                        TlDrag::TrimSegment {
-                                            idx: i,
-                                            left: false,
-                                        },
-                                        cx,
-                                    );
+                                    this.begin_trim(i, false, e.position.x, cx);
                                 }),
                             ),
                     )
@@ -809,7 +828,7 @@ impl Editor {
         // Preview of the zoom block a click would add, shown while hovering empty effects track.
         let ghost = self
             .tl_hover
-            .filter(|_| self.tl_tool == TlTool::Select)
+            .filter(|_| self.tl_tool == TlTool::Select && self.drag.is_none())
             .and_then(|t| {
                 let src = self.out_to_src(t);
                 let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
@@ -978,7 +997,12 @@ impl Editor {
                                 }
                             }))
                             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                                let t = this.t_of_x(e.position.x);
+                                // Resizing or moving a block passes over this surface too.
+                                let t = this
+                                    .drag
+                                    .is_none()
+                                    .then(|| this.t_of_x(e.position.x))
+                                    .flatten();
                                 if this.tl_hover != t {
                                     this.tl_hover = t;
                                     cx.notify();
