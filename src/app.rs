@@ -114,7 +114,8 @@ fn scene_shadow_preview(res: &Resources, i: usize) -> Option<tiny_skia::Pixmap> 
     Some(pm)
 }
 
-/// Asset source: full Lucide set from `assets/icons`, falling back to the Kit's bundled assets.
+/// Asset source: the full Lucide set from `assets/icons` and agent logos from `assets/agents`,
+/// falling back to the Kit's bundled assets.
 pub struct AppAssets {
     dir: std::path::PathBuf,
 }
@@ -129,8 +130,8 @@ impl AppAssets {
 
 impl gpui_kit::AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some(rel) = path.strip_prefix("icons/") {
-            if let Ok(bytes) = std::fs::read(self.dir.join("icons").join(rel)) {
+        if path.starts_with("icons/") || path.starts_with("agents/") {
+            if let Ok(bytes) = std::fs::read(self.dir.join(path)) {
                 return Ok(Some(std::borrow::Cow::Owned(bytes)));
             }
         }

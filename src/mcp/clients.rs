@@ -5,6 +5,8 @@ pub struct AgentConfig {
     pub name: &'static str,
     /// Logo, relative to the assets dir.
     pub icon: &'static str,
+    /// How it's added, in a word or two.
+    pub via: &'static str,
     /// Where the snippet goes.
     pub place: &'static str,
     pub render: fn(&str) -> String,
@@ -15,37 +17,43 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Claude Code",
             icon: "agents/claude-code.svg",
-            place: "Run in your terminal. Adds Rec for every project.",
+            via: "Terminal",
+            place: "Run once in your terminal. Rec is added for every project.",
             render: claude_code,
         },
         AgentConfig {
             name: "Codex",
             icon: "agents/codex.svg",
-            place: "Run in your terminal. Saved to ~/.codex/config.toml.",
+            via: "Terminal",
+            place: "Run once in your terminal. Codex saves it to ~/.codex/config.toml.",
             render: codex,
         },
         AgentConfig {
             name: "Cursor",
             icon: "agents/cursor.svg",
-            place: "Add to ~/.cursor/mcp.json",
+            via: "mcp.json",
+            place: "Add to ~/.cursor/mcp.json.",
             render: cursor,
         },
         AgentConfig {
             name: "OpenCode",
             icon: "agents/opencode.svg",
-            place: "Add to ~/.config/opencode/opencode.json",
+            via: "opencode.json",
+            place: "Add to ~/.config/opencode/opencode.json.",
             render: opencode,
         },
         AgentConfig {
             name: "Grok",
             icon: "agents/grok.svg",
-            place: "Run in your terminal. Saved to ~/.grok/config.toml.",
+            via: "Terminal",
+            place: "Run once in your terminal. Grok saves it to ~/.grok/config.toml.",
             render: grok,
         },
         AgentConfig {
             name: "Antigravity",
             icon: "agents/antigravity.svg",
-            place: "Agent panel, MCP Servers, Manage MCP Servers, View raw config.",
+            via: "mcp_config.json",
+            place: "In the agent panel, open MCP Servers, then Manage MCP Servers, then View raw config.",
             render: antigravity,
         },
     ]
