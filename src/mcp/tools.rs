@@ -14,6 +14,7 @@ use crate::store;
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use rmcp::schemars::{schema_for, JsonSchema};
 use serde::Deserialize;
+use serde::Deserializer;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -353,9 +354,17 @@ pub struct AnnotationUpdate {
     pub kind: Option<Value>,
     #[serde(default)]
     pub rect: Option<Value>,
-    /// [start, end], or null to clear the timeline span.
-    #[serde(default)]
-    pub time: Option<Value>,
+    /// [start, end], or null to clear the timeline span. Omitted leaves the span alone.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub time: Option<Option<Value>>,
+}
+
+/// `None` when the field is absent, `Some(None)` when it is JSON null, `Some(Some(v))` otherwise.
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<Value>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(Option::<Value>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1229,7 +1238,12 @@ async fn annotation_add(bridge: &Bridge, args: AnnotationAdd) -> Result<CallTool
 async fn annotation_update(bridge: &Bridge, args: AnnotationUpdate) -> Result<CallToolResult, String> {
     let kind = args.kind.as_ref().map(parse_annotation_kind).transpose()?;
     let rect = args.rect.as_ref().map(parse_nrect).transpose()?;
-    let time = args.time.as_ref().map(parse_time).transpose()?;
+    // Outer None: field omitted. Inner None: JSON null, which clears the span.
+    let time = match args.time {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(v)) => Some(parse_time(&v)?),
+    };
     let view = mutate(bridge, args.dir, move |p| {
         let a = p
             .annotations
@@ -1283,6 +1297,8 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
     let end_focus = end_focus.flatten().or(start_focus);
     let position = args.position.map(|p| (p[0], p[1])).unwrap_or((0.0, 0.0));
     let end_position = args.end_position.map(|p| (p[0], p[1])).unwrap_or(position);
+    let block_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let block_index_slot = block_index.clone();
     let view = mutate(bridge, args.dir, move |p| {
         let duration = p.out_duration();
         let end = args
@@ -1295,6 +1311,7 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
             rotation: end_rotation,
             fold: None,
         });
+        let new_id = p.zoom.blocks.len();
         p.zoom.blocks.push(ZoomBlock {
             start,
             end,
@@ -1307,18 +1324,21 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
             fold: None,
             to,
         });
-        p.zoom.blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // Stable by original index so a shared start time does not hide the block just inserted.
+        let mut order: Vec<usize> = (0..p.zoom.blocks.len()).collect();
+        order.sort_by(|&a, &b| {
+            p.zoom.blocks[a]
+                .start
+                .total_cmp(&p.zoom.blocks[b].start)
+                .then(a.cmp(&b))
+        });
+        let index = order.iter().position(|&i| i == new_id).unwrap_or(0);
+        p.zoom.blocks = order.iter().map(|&i| p.zoom.blocks[i]).collect();
+        block_index_slot.store(index, Ordering::Relaxed);
         Ok(())
     })
     .await?;
-    let index = view
-        .project
-        .zoom
-        .blocks
-        .iter()
-        .position(|b| (b.start - start).abs() < f64::EPSILON)
-        .unwrap_or(view.project.zoom.blocks.len().saturating_sub(1));
-    json_ok(json!({ "ok": true, "block": index, "dir": view.dir, "live": view.live }))
+    json_ok(json!({ "ok": true, "block": block_index.load(Ordering::Relaxed), "dir": view.dir, "live": view.live }))
 }
 
 async fn zoom_block_update(bridge: &Bridge, args: ZoomBlockUpdate) -> Result<CallToolResult, String> {

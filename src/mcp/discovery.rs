@@ -30,7 +30,8 @@ fn write_at(path: &std::path::Path, port: u16) -> std::io::Result<()> {
         "port": port,
     });
     let bytes = serde_json::to_vec_pretty(&body).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("mcp.json");
+    let tmp = path.with_file_name(format!("{name}.{}.{}.tmp", std::process::id(), unique_tmp()));
     std::fs::write(&tmp, bytes)?;
     #[cfg(unix)]
     {
@@ -41,8 +42,28 @@ fn write_at(path: &std::path::Path, port: u16) -> std::io::Result<()> {
     Ok(())
 }
 
+fn unique_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
 pub fn remove() {
-    let _ = std::fs::remove_file(path());
+    remove_if_ours(&path());
+}
+
+/// Delete the discovery file only when this process wrote it.
+fn remove_if_ours(path: &std::path::Path) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return;
+    };
+    let pid = body.get("pid").and_then(|p| p.as_u64()).unwrap_or(0);
+    if pid == u64::from(std::process::id()) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -59,6 +80,33 @@ mod tests {
         assert_eq!(body["port"], 47821);
         assert_eq!(body["url"], "http://127.0.0.1:47821/mcp");
         assert!(body.get("token").is_none());
+        assert_eq!(body["pid"].as_u64(), Some(u64::from(std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_keeps_another_process_discovery_file() {
+        let dir = std::env::temp_dir().join(format!("rec-mcp-remove-{}", std::process::id()));
+        let path = dir.join("mcp.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"pid": 1, "url": "http://127.0.0.1:9/mcp", "port": 9}"#,
+        )
+        .unwrap();
+        super::remove_if_ours(&path);
+        assert!(path.exists());
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"pid": {}, "url": "http://127.0.0.1:9/mcp", "port": 9}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        super::remove_if_ours(&path);
+        assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

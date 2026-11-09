@@ -508,30 +508,25 @@ fn with_editor<R>(
     Ok(dir)
 }
 
-/// The editor for `dir`, or the active editor when no directory is given.
+/// The editor for `dir`, or the frontmost editor when no directory is given.
+/// An omitted `dir` never falls through to some other open editor. Pass `dir` for that.
 fn find_editor(cx: &App, dir: Option<&std::path::Path>) -> Option<WindowHandle<Editor>> {
-    let mut first = None;
-    for window in cx.windows() {
-        let Some(handle) = window.downcast::<Editor>() else {
-            continue;
-        };
-        let Ok(ed) = handle.read(cx) else {
-            continue;
-        };
-        match dir {
-            Some(d) if ed.dir == d => return Some(handle),
-            Some(_) => {}
-            None => first = first.or(Some(handle)),
-        }
-    }
-    if dir.is_none() {
-        if let Some(active) = cx.active_window().and_then(|w| w.downcast::<Editor>()) {
-            if active.read(cx).is_ok() {
-                return Some(active);
+    if let Some(dir) = dir {
+        for window in cx.windows() {
+            let Some(handle) = window.downcast::<Editor>() else {
+                continue;
+            };
+            let Ok(ed) = handle.read(cx) else {
+                continue;
+            };
+            if ed.dir == dir {
+                return Some(handle);
             }
         }
+        return None;
     }
-    first
+    let active = cx.active_window().and_then(|w| w.downcast::<Editor>())?;
+    active.read(cx).ok().map(|_| active)
 }
 
 fn resolve_target(request: TargetRequest) -> Result<media::Target, String> {

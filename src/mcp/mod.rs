@@ -62,14 +62,6 @@ pub fn start(cx: &mut App) {
             return;
         }
     };
-    bridge.port.store(port, Ordering::Relaxed);
-    PORT.store(port, Ordering::Relaxed);
-
-    match discovery::write(port) {
-        Ok(path) => println!("MCP listening on http://127.0.0.1:{port}/mcp ({})", path.display()),
-        Err(e) => eprintln!("MCP is listening on {port} but the discovery file failed: {e}"),
-    }
-
     // Drop the discovery file on quit so clients do not dial a dead port.
     let quit = cx.on_app_quit(|_| {
         discovery::remove();
@@ -77,6 +69,7 @@ pub fn start(cx: &mut App) {
     });
     std::mem::forget(quit);
 
+    let bridge = bridge.clone();
     let spawned = std::thread::Builder::new()
         .name("rec-mcp".into())
         .spawn(move || {
@@ -90,7 +83,7 @@ pub fn start(cx: &mut App) {
                     return;
                 }
             };
-            runtime.block_on(serve(listener, bridge));
+            runtime.block_on(serve(listener, bridge, port));
         });
     if let Err(e) = spawned {
         eprintln!("MCP server not started: could not spawn its thread: {e}");
@@ -122,13 +115,20 @@ fn bind() -> std::io::Result<TcpListener> {
     Ok(listener)
 }
 
-async fn serve(listener: TcpListener, bridge: Bridge) {
+async fn serve(listener: TcpListener, bridge: Bridge, port: u16) {
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("MCP server not started: {e}");
             return;
         }
+    };
+    // Publish only once the socket is in the runtime. A failed start leaves no URL behind.
+    bridge.port.store(port, Ordering::Relaxed);
+    PORT.store(port, Ordering::Relaxed);
+    match discovery::write(port) {
+        Ok(path) => println!("MCP listening on http://127.0.0.1:{port}/mcp ({})", path.display()),
+        Err(e) => eprintln!("MCP is listening on {port} but the discovery file failed: {e}"),
     };
     let service = StreamableHttpService::new(
         {
@@ -148,6 +148,9 @@ async fn serve(listener: TcpListener, bridge: Bridge) {
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("MCP server stopped: {e}");
     }
+    bridge.port.store(0, Ordering::Relaxed);
+    PORT.store(0, Ordering::Relaxed);
+    discovery::remove();
 }
 
 /// Refuse a browser page on another site. Loopback clients send no token.

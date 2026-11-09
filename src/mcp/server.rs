@@ -16,11 +16,11 @@ Rec is a macOS screenshot and screen-recording studio. This server drives the ru
 Typical flow:
 1. `app_status` to confirm the app is up.
 2. `captures_list` to find a capture folder, then `project_get` or `capture_open`.
-3. Mutate with the typed tools (`appearance_set`, `zoom_set`, `zoom_block_add`, ...). Pass the
-   capture `dir` when several editors are open; omit it to target the active editor. With no
-   editor open the project is loaded, changed and saved on disk.
+3. Mutate with the typed tools (`appearance_set`, `zoom_set`, `zoom_block_add`, ...). Omit
+   `dir` only when an editor is the front window. Otherwise pass the capture folder. With no
+   editor for that folder the project is loaded, changed and saved on disk.
 4. `preview_frame` renders a single frame and returns it as an image.
-5. `export_image` or `export_video` writes the result; long jobs return a `job_id` for
+5. `export_image` writes a file and returns its path. `export_video` returns a `job_id` for
    `job_status`.
 
 Zoom vocabulary matches the UI:

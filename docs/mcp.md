@@ -16,12 +16,12 @@ If `47821` is taken, Rec binds an ephemeral port and the Agents tab shows that U
 
 ## How edits land
 
-Pass `dir` (a capture folder from `captures_list`) to choose a project. Omit it to use the active editor.
+Pass `dir` (a capture folder from `captures_list`) to choose a project. Omit it only when an editor is the front window. Rec does not guess among other open editors.
 
 - An open editor is updated live, and the change is one undo step.
 - Otherwise the project is loaded, changed, validated, and saved.
 - `undo`, `redo`, and `preview_seek` need a live editor. Call `capture_open` first.
-- `export_video` returns a `job_id`. Poll `job_status`. `preview_frame` and `export_image` finish in the call and return an image.
+- `export_video` returns a `job_id`. Poll `job_status`. `preview_frame` returns an image. `export_image` writes a file and returns its path.
 - `capture_delete` requires `confirm: true`.
 - `project_patch` is an RFC 7396 merge patch for any field the typed tools do not cover.
 
