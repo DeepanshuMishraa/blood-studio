@@ -138,6 +138,11 @@ pub enum Drag {
     },
     ColorSv(super::inspector::ColorTarget),
     ColorHue(super::inspector::ColorTarget),
+    /// Turning the device mockup: where the drag began (canvas-normalised) and the rotation then.
+    Orbit {
+        from: (f32, f32),
+        start: Rotation3d,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1076,6 +1081,7 @@ impl Editor {
             Some(Drag::Crop { handle, grab }) => self.crop_drag(handle, grab, pos, cx),
             Some(Drag::ColorSv(t)) => self.color_drag(t, false, pos, cx),
             Some(Drag::ColorHue(t)) => self.color_drag(t, true, pos, cx),
+            Some(Drag::Orbit { from, start }) => self.orbit_drag(from, start, pos, cx),
             None => {}
         }
     }
@@ -1091,6 +1097,37 @@ impl Editor {
             self.drag = None;
             cx.notify();
         }
+    }
+
+    /// Start turning the device from canvas point `n`. Targets the selected effect's keyframe,
+    /// else the project's base rotation (see `set_param`).
+    pub fn begin_orbit(&mut self, n: (f32, f32)) {
+        self.snapshot_for_undo();
+        let start = Rotation3d {
+            x: self.param_value(Param::RotX),
+            y: self.param_value(Param::RotY),
+            z: self.param_value(Param::RotZ),
+        };
+        self.drag = Some(Drag::Orbit { from: n, start });
+    }
+
+    /// A drag across the whole canvas turns the device once around; up and down tip it.
+    fn orbit_drag(
+        &mut self,
+        from: (f32, f32),
+        start: Rotation3d,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(n) = self.to_canvas_norm(pos) else {
+            return;
+        };
+        let y = start.y + (n.0 - from.0) * 360.0;
+        // Wrap so a long drag keeps turning instead of stopping at the range's end.
+        let y = (y + 360.0).rem_euclid(720.0) - 360.0;
+        let x = (start.x - (n.1 - from.1) * 180.0).clamp(-90.0, 90.0);
+        self.set_param(Param::RotY, y.round(), cx);
+        self.set_param(Param::RotX, x.round(), cx);
     }
 
     pub fn begin_slider(&mut self, param: Param, pos: Point<Pixels>, cx: &mut Context<Self>) {

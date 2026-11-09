@@ -210,6 +210,7 @@ pub fn render_still(
     scene.zoom = p.zoom.scale;
     scene.offset = p.zoom.position;
     scene.camera_layout = p.camera.layout;
+    scene.camera_variant = p.camera.layout_variant;
     scene.camera_visible = false;
     renderer
         .compose(
@@ -999,6 +1000,7 @@ mod tests {
             position: (0.0, 0.0),
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
+            fold: None,
             to: None,
         }];
         assert_eq!(decode_width(&p, (1280, 720)), 2688);

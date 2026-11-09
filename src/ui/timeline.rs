@@ -20,7 +20,7 @@ const TL_INSET: f32 = 12.0;
 const MIN_PPS: f32 = 20.0;
 const MAX_PPS: f32 = 800.0;
 
-fn fmt_time(t: f64) -> String {
+pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
@@ -715,6 +715,7 @@ impl Editor {
                     cx,
                     move |this, grab, cx| {
                         this.sel = Some(Sel::CamClip(i));
+                        this.panel = Panel::Camera;
                         this.begin_tl(TlDrag::ClipMove { idx: i, grab }, cx);
                     },
                     move |this, left, cx| {
@@ -1452,6 +1453,7 @@ impl Editor {
                 start: t,
                 end: end.max(t + 0.5),
                 layout: CameraLayout::Default,
+                variant: 0,
             })
         });
         let idx = self.project.camera.clips.len() - 1;

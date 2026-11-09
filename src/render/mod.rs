@@ -58,6 +58,10 @@ pub struct Scene {
     pub cursor: Option<CursorDraw>,
     pub camera_visible: bool,
     pub camera_layout: CameraLayout,
+    /// Index into `camera_layout.variants()`.
+    pub camera_variant: u8,
+    /// Duo hinge (0 open .. 1 folded) from effects; None uses the device's resting state.
+    pub fold: Option<f32>,
 }
 
 impl Scene {
@@ -72,6 +76,8 @@ impl Scene {
             cursor: None,
             camera_visible: true,
             camera_layout: CameraLayout::Default,
+            camera_variant: 0,
+            fold: None,
         }
     }
 }
@@ -86,6 +92,19 @@ pub struct Renderer {
     pub assets: Arc<Resources>,
     fonts: Fonts,
     bg_cache: Mutex<Option<(String, Arc<Pixmap>)>>,
+    /// Last device render; reused while the pose, size and shadow hold.
+    device_cache: Mutex<Option<(ShotKey, Arc<crate::device::Shot>)>>,
+}
+
+/// Everything a device render depends on, as exact bits.
+#[derive(Clone, Copy, PartialEq)]
+struct ShotKey {
+    kind: crate::device::Kind,
+    fold: u32,
+    tilt: [u32; 3],
+    frame: [u32; 4],
+    canvas: (u32, u32),
+    shadow: [u32; 4],
 }
 
 struct CamPlace {
@@ -107,6 +126,7 @@ impl Renderer {
             assets,
             fonts: Fonts::load(),
             bg_cache: Mutex::new(None),
+            device_cache: Mutex::new(None),
         }
     }
 
@@ -198,7 +218,7 @@ impl Renderer {
                         radius: cam.roundness / 100.0 * cw.min(ch) / 2.0,
                     }),
                     camera_below: false,
-                    perspective: cam.layout_variant == 1,
+                    perspective: scene.camera_variant == 1,
                 }
             }
             CameraLayout::Fullscreen => Placement {
@@ -225,8 +245,8 @@ impl Renderer {
                 }
             }
             CameraLayout::SplitScreen => {
-                let two_thirds = cam.layout_variant == 3;
-                let overlap = cam.layout_variant == 1;
+                let two_thirds = scene.camera_variant == 3;
+                let overlap = scene.camera_variant == 1;
                 let frac = if two_thirds { 0.64 } else { 0.5 };
                 let gap = if overlap { -w * 0.04 } else { 0.0 };
                 let area = R::new(0.0, 0.0, w * frac + gap.min(0.0).abs() * 0.0, h);
@@ -239,11 +259,11 @@ impl Renderer {
                         radius: 18.0 * s,
                     }),
                     camera_below: false,
-                    perspective: cam.layout_variant == 2,
+                    perspective: scene.camera_variant == 2,
                 }
             }
             CameraLayout::ShortForm => {
-                let share = match cam.layout_variant {
+                let share = match scene.camera_variant {
                     1 => 1.0 / 3.0,
                     2 => 2.0 / 3.0,
                     _ => 0.5,
@@ -297,7 +317,15 @@ impl Renderer {
             } else {
                 (rot.x, rot.y, rot.z)
             };
-            if rx.abs() > 0.01 || ry.abs() > 0.01 || rz.abs() > 0.01 {
+            let mockup = app.device.and_then(|d| {
+                let rig = crate::device::rig(&self.assets.path(""), crate::device::Kind::of(d))?;
+                Some((d, rig))
+            });
+            if let Some((d, rig)) = mockup {
+                self.draw_mockup(&mut canvas, p, scene, screen, area, d, &rig, (rx, ry, rz));
+            } else if rx.abs() > 0.01 || ry.abs() > 0.01 || rz.abs() > 0.01 {
+                // A flat frame can't show its back: keep its tilt short of edge-on.
+                let (rx, ry, rz) = (rx.clamp(-80.0, 80.0), ry.clamp(-80.0, 80.0), rz);
                 let mut layer = Pixmap::new(w, h)?;
                 self.draw_device(&mut layer, p, scene, inp, screen, area, (w, h), s)?;
                 let quad = rotate_quad(wf as f64, hf as f64, rx as f64, ry as f64, rz as f64);
@@ -594,6 +622,153 @@ impl Renderer {
         }
 
         Some(())
+    }
+
+    /// The recording inside a 3D device: framed, zoomed and tilted like the flat frame, with
+    /// the device's own silhouette casting the shadow. The cursor is not drawn on a device.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mockup(
+        &self,
+        canvas: &mut Pixmap,
+        p: &Project,
+        scene: &Scene,
+        screen: &Pixmap,
+        area: R,
+        device: Device,
+        rig: &crate::device::Rig,
+        tilt: (f32, f32, f32),
+    ) {
+        use crate::device::{Kind, ShadowSpec, View};
+        let app = &p.appearance;
+        let (w, h) = (canvas.width(), canvas.height());
+        let (wf, hf) = (w as f32, h as f32);
+        let s = wf.min(hf) / 1080.0;
+        let fold = match device {
+            Device::IPhoneDuo(rest) => scene.fold.unwrap_or(rest.amount()),
+            _ => 0.0,
+        };
+        let (lo, hi) = rig.frame(fold);
+        let size = hi - lo;
+        let pad = app.background.padding / 100.0 * wf.min(hf);
+        let dev0 = area.inset(pad).fit(size.x / size.y.max(1e-6));
+
+        let crop = app.crop.unwrap_or(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+        let (sw, sh) = (screen.width() as f32, screen.height() as f32);
+        let px_crop = (
+            crop.x * sw,
+            crop.y * sh,
+            (crop.w * sw).max(1.0),
+            (crop.h * sh).max(1.0),
+        );
+
+        // Zoom: same pan and clamping as the flat frame, aimed at the focus point's spot on
+        // the device's screen.
+        let z = scene.zoom.max(0.05);
+        let (tx, ty) = match scene.focus {
+            Some((fx, fy)) => {
+                let slot = rig.active_screen(fold);
+                let sa = rig.screen_aspect.get(slot as usize).copied().unwrap_or(1.0);
+                let va = px_crop.2 / px_crop.3;
+                let (u, v) = ((fx - crop.x) / crop.w, (fy - crop.y) / crop.h);
+                // Inverse of the cover fit in `Shot::composite`.
+                let st = if va > sa {
+                    glam::Vec2::new(0.5 + (u - 0.5) * va / sa, v)
+                } else {
+                    glam::Vec2::new(u, 0.5 + (v - 0.5) * sa / va)
+                };
+                let f =
+                    rig.screen_in_frame(fold, slot, st.clamp(glam::Vec2::ZERO, glam::Vec2::ONE));
+                let (fxp, fyp) = (dev0.x + f.x * dev0.w, dev0.y + f.y * dev0.h);
+                (
+                    clamp_pan(
+                        area.cx() - fxp,
+                        dev0.x,
+                        dev0.w,
+                        area.x,
+                        area.w,
+                        z,
+                        area.cx(),
+                    ),
+                    clamp_pan(
+                        area.cy() - fyp,
+                        dev0.y,
+                        dev0.h,
+                        area.y,
+                        area.h,
+                        z,
+                        area.cy(),
+                    ),
+                )
+            }
+            None => (0.0, 0.0),
+        };
+        let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z + scene.offset.0 * s;
+        let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z + scene.offset.1 * s;
+        let dev = R::new(
+            nx - dev0.w * z / 2.0,
+            ny - dev0.h * z / 2.0,
+            dev0.w * z,
+            dev0.h * z,
+        );
+
+        let shadow = (app.shadow.opacity > 0.0).then(|| ShadowSpec {
+            opacity: app.shadow.opacity / 100.0,
+            blur: (app.shadow.blur / 100.0 * wf.min(hf) * 0.05).max(0.0),
+            offset: (
+                app.shadow.offset.0 * 0.05 * wf,
+                app.shadow.offset.1 * 0.05 * hf + 0.012 * hf,
+            ),
+        });
+        let key = ShotKey {
+            kind: Kind::of(device),
+            fold: fold.to_bits(),
+            tilt: [tilt.0.to_bits(), tilt.1.to_bits(), tilt.2.to_bits()],
+            frame: [
+                dev.x.to_bits(),
+                dev.y.to_bits(),
+                dev.w.to_bits(),
+                dev.h.to_bits(),
+            ],
+            canvas: (w, h),
+            shadow: shadow.map_or([0; 4], |s| {
+                [
+                    s.opacity.to_bits(),
+                    s.blur.to_bits(),
+                    s.offset.0.to_bits(),
+                    s.offset.1.to_bits(),
+                ]
+            }),
+        };
+        let cached = self.device_cache.lock().ok().and_then(|g| {
+            g.as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, s)| s.clone())
+        });
+        let shot = match cached {
+            Some(s) => s,
+            None => {
+                let view = View {
+                    canvas: (w, h),
+                    frame: (dev.x, dev.y, dev.w, dev.h),
+                    bounds: (lo, hi),
+                    tilt,
+                };
+                let Some(shot) = crate::device::Shot::render(rig, fold, view, shadow) else {
+                    return; // entirely off canvas
+                };
+                let shot = Arc::new(shot);
+                if let Ok(mut g) = self.device_cache.lock() {
+                    *g = Some((key, shot.clone()));
+                }
+                shot
+            }
+        };
+        shot.composite(canvas, Some(screen), px_crop);
     }
 
     fn draw_chrome(&self, layer: &mut Pixmap, b: &Browser, bar: R, mask: &Mask, k: f32) {
@@ -2018,6 +2193,57 @@ mod tests {
 mod bench {
     use super::*;
     use std::time::Instant;
+
+    /// Device mockup: a held frame (cached render) and a zooming one (re-render each frame).
+    #[test]
+    #[ignore]
+    fn device_frame_time() {
+        let r = Renderer::new(Arc::new(Resources::new()));
+        let mut p = Project::new(
+            "b".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                duration: 10.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: false,
+                has_mic: false,
+                points_w: 1920.0,
+                points_h: 1080.0,
+            },
+        );
+        p.appearance.shadow.opacity = 40.0;
+        let mut screen = Pixmap::new(1920, 1080).unwrap();
+        screen.fill(Color::from_rgba8(60, 90, 200, 255));
+        let inp = Inputs {
+            screen: Some(&screen),
+            camera: None,
+            mask: None,
+        };
+        for d in [Device::IPhone18ProMax, Device::IPhoneDuo(DuoFold::Open)] {
+            p.appearance.device = Some(d);
+            let mut scene = Scene::still();
+            let _ = r.compose(&p, (1920, 1080), &inp, &scene);
+            let n = 10;
+            let t = Instant::now();
+            for _ in 0..n {
+                let _ = r.compose(&p, (1920, 1080), &inp, &scene);
+            }
+            let held = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            let t = Instant::now();
+            for i in 0..n {
+                scene.zoom = 1.0 + i as f32 * 0.1;
+                scene.focus = Some((0.3, 0.3));
+                scene.time = i as f64 * 0.1;
+                let _ = r.compose(&p, (1920, 1080), &inp, &scene);
+            }
+            let moving = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            println!("{d:?} 1080p: held {held:.1} ms, zooming/folding {moving:.1} ms");
+        }
+    }
 
     #[test]
     #[ignore]

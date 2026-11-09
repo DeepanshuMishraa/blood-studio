@@ -190,13 +190,55 @@ fn blur_poses(shutter: f64, t: f64, pose: impl Fn(f64) -> Option<CursorPose>) ->
     if still { vec![] } else { poses }
 }
 
-pub fn layout_at(p: &Project, out_t: f64) -> CameraLayout {
+/// The Duo's hinge (0 open .. 1 folded) at source time `t`, or None without a Duo.
+///
+/// Outside effects it rests in the device's chosen state. An effect with a fold keyframe
+/// moves to its start state over its first `FOLD_SECS`, holds, reaches its end state by its
+/// end, and returns to rest after it if the end state differs.
+pub fn device_fold(p: &Project, t: f64) -> Option<f32> {
+    use crate::device::{FOLD_SECS, ease};
+    let Some(Device::IPhoneDuo(rest)) = p.appearance.device else {
+        return None;
+    };
+    let base = rest.amount();
+    if p.zoom.mode == ZoomMode::None {
+        return Some(base);
+    }
+    let lerp = |a: f32, b: f32, k: f64| a + (b - a) * ease(k as f32);
+    let mut v = base;
+    for b in p.zoom.blocks.iter().filter(|b| !b.disabled) {
+        let s = b.fold.map_or(base, DuoFold::amount);
+        let e = match b.to {
+            Some(k) => k.fold.map_or(base, DuoFold::amount),
+            None => s,
+        };
+        if s == base && e == base {
+            continue;
+        }
+        let r = FOLD_SECS.min((b.end - b.start) / 2.0).max(1e-3);
+        if t >= b.start && t < b.end {
+            v = if t < b.start + r {
+                lerp(base, s, (t - b.start) / r)
+            } else if t >= b.end - r {
+                lerp(s, e, (t - (b.end - r)) / r)
+            } else {
+                s
+            };
+        } else if t >= b.end && t < b.end + r && e != base {
+            v = lerp(e, base, (t - b.end) / r);
+        }
+    }
+    Some(v)
+}
+
+/// Camera layout and variant at `out_t`: a timeline clip's when one covers it, else the global one.
+pub fn layout_at(p: &Project, out_t: f64) -> (CameraLayout, u8) {
     p.camera
         .clips
         .iter()
         .find(|c| out_t >= c.start && out_t < c.end)
-        .map(|c| c.layout)
-        .unwrap_or(p.camera.layout)
+        .map(|c| (c.layout, c.variant))
+        .unwrap_or((p.camera.layout, p.camera.layout_variant))
 }
 
 pub fn camera_visible(p: &Project, tracks: &Tracks, src_t: f64) -> bool {
@@ -284,6 +326,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
             })
         });
 
+    let (camera_layout, camera_variant) = layout_at(p, out_t);
     (
         Scene {
             time: out_t,
@@ -294,7 +337,9 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
             rotation,
             cursor,
             camera_visible: camera_visible(p, tracks, src_t),
-            camera_layout: layout_at(p, out_t),
+            camera_layout,
+            camera_variant,
+            fold: device_fold(p, src_t),
         },
         src_t,
     )
@@ -386,6 +431,7 @@ mod tests {
                 y: 20.0,
                 z: 0.0,
             },
+            fold: None,
         });
         let t = Tracks::default();
         let b = p.zoom.blocks[0];
@@ -496,6 +542,7 @@ mod tests {
             start: 2.0,
             end: 3.0,
             layout: CameraLayout::Fullscreen,
+            variant: 0,
         });
         assert_eq!(
             scene_at(&p, &Tracks::default(), 2.5).0.camera_layout,
@@ -505,6 +552,52 @@ mod tests {
             scene_at(&p, &Tracks::default(), 5.0).0.camera_layout,
             CameraLayout::Default
         );
+    }
+
+    #[test]
+    fn camera_clip_carries_its_own_variant() {
+        let mut p = rec();
+        p.camera.layout = CameraLayout::SplitScreen;
+        p.camera.layout_variant = 3;
+        p.camera.clips.push(CameraClip {
+            start: 2.0,
+            end: 3.0,
+            layout: CameraLayout::ShortForm,
+            variant: 1,
+        });
+        let inside = scene_at(&p, &Tracks::default(), 2.5).0;
+        assert_eq!(
+            (inside.camera_layout, inside.camera_variant),
+            (CameraLayout::ShortForm, 1)
+        );
+        let outside = scene_at(&p, &Tracks::default(), 5.0).0;
+        assert_eq!(
+            (outside.camera_layout, outside.camera_variant),
+            (CameraLayout::SplitScreen, 3)
+        );
+    }
+
+    #[test]
+    fn duo_effect_unfolds_at_start_and_folds_at_end() {
+        let mut p = rec();
+        p.appearance.device = Some(Device::IPhoneDuo(DuoFold::Folded));
+        p.zoom.mode = ZoomMode::Manual;
+        let mut b = ZoomBlock {
+            start: 2.0,
+            end: 8.0,
+            fold: Some(DuoFold::Open),
+            ..ZoomBlock::default()
+        };
+        b.edit_keyframe(KeyframeSide::End, |k| k.fold = Some(DuoFold::Folded));
+        p.zoom.blocks.push(b);
+        let at = |t| device_fold(&p, t).expect("duo");
+        assert_eq!(at(1.0), 1.0, "rests folded before");
+        assert!(at(2.6) > 0.0 && at(2.6) < 1.0, "unfolding");
+        assert_eq!(at(5.0), 0.0, "open mid-effect");
+        assert!(at(7.5) > 0.0 && at(7.5) < 1.0, "folding");
+        assert_eq!(at(9.0), 1.0, "folded after");
+        p.appearance.device = Some(Device::IPhone18ProMax);
+        assert_eq!(device_fold(&p, 5.0), None);
     }
 
     fn moving_cursor(p: &Project) -> Tracks {

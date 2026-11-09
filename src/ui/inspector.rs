@@ -147,6 +147,35 @@ impl Editor {
             _ => None,
         };
         let keyframes = selected.map(|(i, b)| self.keyframes(i, b, cx));
+        let fold = selected
+            .filter(|_| matches!(self.project.appearance.device, Some(Device::IPhoneDuo(_))))
+            .map(|(i, b)| {
+                let side = self.keyframe_side(i);
+                let f = b.keyframe(side).fold;
+                let pick = self.segmented_gated(
+                    "kf-fold",
+                    [
+                        ("Resting", f.is_none()),
+                        ("Open", f == Some(DuoFold::Open)),
+                        ("Folded", f == Some(DuoFold::Folded)),
+                    ],
+                    [false; 3],
+                    cx,
+                    move |this, k, cx| {
+                        let v = [None, Some(DuoFold::Open), Some(DuoFold::Folded)][k];
+                        this.edit(cx, |p| {
+                            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                                b.edit_keyframe(side, |kf| kf.fold = v);
+                            }
+                        })
+                    },
+                );
+                let note = div()
+                    .text_size(px(T_MICRO))
+                    .text_color(c(FAINT))
+                    .child("Where the Duo's hinge is at this keyframe. The start is reached as the effect begins, the end as it finishes.");
+                self.section("fold", "Fold", v_flex().gap_2().child(pick).child(note), cx)
+            });
         let focus = selected.map(|(i, b)| {
             let picker = self.zoom_focus_picker(i, b, cx);
             self.section("zoom-focus", "Zoom point", picker, cx)
@@ -184,6 +213,7 @@ impl Editor {
         v_flex()
             .gap_4()
             .children(keyframes)
+            .children(fold)
             .child(self.section("zoom", "Zoom", body, cx))
             .children(easing)
             .children(focus)
@@ -904,6 +934,90 @@ impl Editor {
 
     // ------------------------------------------------------------ window (shadow, browser, scene shadows)
 
+    /// Device mockup picker, plus the Duo's hinge when it is picked.
+    fn device_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::device::Kind;
+        let cur = self.project.appearance.device;
+        let none_on = cur.is_none();
+        let none = self
+            .tile(
+                "device-none",
+                none_on,
+                74.,
+                74.,
+                icon("ban", 16.0, if none_on { ACCENT } else { MUTED }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.edit(cx, |p| p.appearance.device = None)));
+        let tiles = Kind::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let on = cur.map(Kind::of) == Some(k);
+                self.tile(
+                    ("device", i),
+                    on,
+                    74.,
+                    74.,
+                    img(self.app.res.path(crate::device::thumb_rel(k)))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if on {
+                        return;
+                    }
+                    let d = match k {
+                        Kind::IPhone18ProMax => Device::IPhone18ProMax,
+                        Kind::GalaxyS26Ultra => Device::GalaxyS26Ultra,
+                        Kind::IPhoneDuo => Device::IPhoneDuo(DuoFold::Open),
+                    };
+                    this.edit(cx, |p| p.appearance.device = Some(d))
+                }))
+            })
+            .collect::<Vec<_>>();
+        let caption = match cur {
+            Some(d) => format!(
+                "{}. Border and browser frame don't apply on a device.",
+                Kind::of(d).name()
+            ),
+            None => "The recording plays inside a 3D phone. Zoom and tilt move the phone.".into(),
+        };
+        let fold = match cur {
+            Some(Device::IPhoneDuo(f)) => Some(
+                v_flex()
+                    .gap_2()
+                    .child(self.segmented_gated(
+                        "duo-rest",
+                        [("Open", f == DuoFold::Open), ("Folded", f == DuoFold::Folded)],
+                        [false; 2],
+                        cx,
+                        |this, i, cx| {
+                            let f = if i == 0 { DuoFold::Open } else { DuoFold::Folded };
+                            this.edit(cx, |p| p.appearance.device = Some(Device::IPhoneDuo(f)))
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(T_MICRO))
+                            .text_color(c(FAINT))
+                            .child("Resting state. Set Fold on an effect's keyframes to fold or unfold over time."),
+                    ),
+            ),
+            _ => None,
+        };
+        v_flex()
+            .gap_2()
+            .child(h_flex().flex_wrap().gap_2().child(none).children(tiles))
+            .child(
+                div()
+                    .text_size(px(T_MICRO))
+                    .text_color(c(FAINT))
+                    .child(caption),
+            )
+            .children(fold)
+            .into_any_element()
+    }
+
     fn window_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let a = &self.project.appearance;
         let off = (a.shadow.offset.0 / 2.0 + 0.5, a.shadow.offset.1 / 2.0 + 0.5);
@@ -1071,6 +1185,7 @@ impl Editor {
         });
         v_flex()
             .gap_4()
+            .child(self.section("device", "Device", self.device_section(cx), cx))
             .child(self.section("shadow", "Shadow", shadow, cx))
             .child(self.section("browser", "Browser", browser, cx))
             .child(self.section("scene-shadows", "Scene shadows", scene, cx))
@@ -1309,12 +1424,22 @@ impl Editor {
             (CameraLayout::ShortForm, "Layout-Short-form_-Dark"),
             (CameraLayout::SplitScreen, "Layout-Split_Screen-Dark"),
         ];
+        // A selected timeline clip edits only its own span; otherwise the whole video.
+        let clip = match self.sel {
+            Some(Sel::CamClip(i)) => cam.clips.get(i).map(|c| (i, *c)),
+            _ => None,
+        };
+        let (cur_layout, cur_variant) = match clip {
+            Some((_, c)) => (c.layout, c.variant),
+            None => (cam.layout, cam.layout_variant),
+        };
+        let clip_idx = clip.map(|(i, _)| i);
         let layouts = h_flex()
             .flex_wrap()
             .gap_2()
             .children(layout_files.iter().enumerate().map(|(i, (l, f))| {
                 let l = *l;
-                let on = cam.layout == l;
+                let on = cur_layout == l;
                 self.tile(
                     ("layout", i),
                     on,
@@ -1326,13 +1451,21 @@ impl Editor {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(cx, |p| {
-                        p.camera.layout = l;
-                        p.camera.layout_variant = 0;
+                        match clip_idx.and_then(|i| p.camera.clips.get_mut(i)) {
+                            Some(c) => {
+                                c.layout = l;
+                                c.variant = 0;
+                            }
+                            None => {
+                                p.camera.layout = l;
+                                p.camera.layout_variant = 0;
+                            }
+                        }
                     })
                 }))
             }));
-        let variants = cam.layout.variants();
-        let variant_prefix = match cam.layout {
+        let variants = cur_layout.variants();
+        let variant_prefix = match cur_layout {
             CameraLayout::Default => "default",
             CameraLayout::SplitScreen => "split_screen",
             CameraLayout::ShortForm => "short_form",
@@ -1347,7 +1480,7 @@ impl Editor {
             )
             .child(h_flex().flex_wrap().gap_2().children(
                 variants.iter().enumerate().map(|(i, v)| {
-                    let on = cam.layout_variant as usize == i;
+                    let on = cur_variant as usize == i;
                     let file = format!(
                         "ui/layout_settings-{variant_prefix}-{}-dark.png",
                         v.replace(' ', "_")
@@ -1362,7 +1495,12 @@ impl Editor {
                             .object_fit(ObjectFit::Cover),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(cx, |p| p.camera.layout_variant = i as u8)
+                        this.edit(cx, |p| {
+                            match clip_idx.and_then(|c| p.camera.clips.get_mut(c)) {
+                                Some(c) => c.variant = i as u8,
+                                None => p.camera.layout_variant = i as u8,
+                            }
+                        })
                     }))
                 }),
             ))
@@ -1376,8 +1514,20 @@ impl Editor {
                 }),
             )
             .when(shrink_on, |d| d.child(self.slider(Param::ShrinkSize, cx)));
+        let scope = div()
+            .text_size(px(T_SMALL))
+            .text_color(c(MUTED))
+            .child(match clip {
+                Some((_, c)) => format!(
+                    "Selected clip only, {} to {}",
+                    crate::ui::timeline::fmt_time(c.start),
+                    crate::ui::timeline::fmt_time(c.end)
+                ),
+                None => "Whole video. Add a layout clip on the timeline to change one span.".into(),
+            });
         let layouts_section = v_flex()
             .gap_2()
+            .child(scope)
             .child(layouts)
             .child(layout_settings)
             .child(shrink);

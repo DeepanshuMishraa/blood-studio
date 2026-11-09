@@ -135,6 +135,16 @@ impl Rotation3d {
     pub fn is_zero(self) -> bool {
         self == Rotation3d::ZERO
     }
+
+    /// Within the editable range: a full turn either way around y (so a keyframe can spin the
+    /// device), half a turn around x and z.
+    pub fn clamped(self) -> Rotation3d {
+        Rotation3d {
+            x: self.x.clamp(-180.0, 180.0),
+            y: self.y.clamp(-360.0, 360.0),
+            z: self.z.clamp(-180.0, 180.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +211,9 @@ pub struct ZoomBlock {
     /// How the effect moves in and out, and between its keyframes.
     #[serde(default)]
     pub easing: Easing,
+    /// Duo hinge at the start keyframe; None keeps its resting state.
+    #[serde(default)]
+    pub fold: Option<DuoFold>,
     /// End keyframe. The fields above are the start keyframe; while the block plays it travels
     /// from them to this. None holds the start keyframe for the whole block.
     #[serde(default)]
@@ -215,6 +228,9 @@ pub struct Keyframe {
     pub focus: Option<(f32, f32)>,
     pub position: (f32, f32),
     pub rotation: Rotation3d,
+    /// Where the Duo's hinge goes at this keyframe; None keeps its resting state.
+    #[serde(default)]
+    pub fold: Option<DuoFold>,
 }
 
 impl Keyframe {
@@ -237,6 +253,8 @@ impl Keyframe {
                 y: l(self.rotation.y, b.rotation.y),
                 z: l(self.rotation.z, b.rotation.z),
             },
+            // The hinge animates on its own clock (`timeline::device_fold`).
+            fold: if k < 0.5 { self.fold } else { b.fold },
         }
     }
 }
@@ -255,6 +273,7 @@ impl ZoomBlock {
             focus: self.focus,
             position: self.position,
             rotation: self.rotation,
+            fold: self.fold,
         }
     }
 
@@ -263,6 +282,7 @@ impl ZoomBlock {
         self.focus = k.focus;
         self.position = k.position;
         self.rotation = k.rotation;
+        self.fold = k.fold;
     }
 
     /// The keyframe on `side`. Without an end keyframe the end looks like the start.
@@ -380,6 +400,7 @@ impl Default for ZoomBlock {
             position: (0.0, 0.0),
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
+            fold: None,
             to: None,
         }
     }
@@ -606,6 +627,9 @@ pub struct CameraClip {
     pub start: f64,
     pub end: f64,
     pub layout: CameraLayout,
+    /// Index into `layout.variants()`.
+    #[serde(default)]
+    pub variant: u8,
 }
 
 impl Default for Camera {
@@ -794,6 +818,34 @@ pub struct Appearance {
     pub aspect: AspectRatio,
     pub scene_shadow: Option<SceneShadow>,
     pub crop: Option<CropRect>,
+    /// 3D phone the recording plays inside. None draws the plain rounded frame.
+    #[serde(default)]
+    pub device: Option<Device>,
+}
+
+/// A device mockup. Only the Duo folds, so only it carries a fold.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Device {
+    IPhone18ProMax,
+    GalaxyS26Ultra,
+    IPhoneDuo(DuoFold),
+}
+
+/// The Duo's hinge: its resting state, or a state an effect keyframe moves it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DuoFold {
+    Open,
+    Folded,
+}
+
+impl DuoFold {
+    /// 0 open .. 1 folded.
+    pub fn amount(self) -> f32 {
+        match self {
+            DuoFold::Open => 0.0,
+            DuoFold::Folded => 1.0,
+        }
+    }
 }
 
 impl Default for Appearance {
@@ -824,6 +876,7 @@ impl Default for Appearance {
             aspect: AspectRatio::WIDE,
             scene_shadow: None,
             crop: None,
+            device: None,
         }
     }
 }
@@ -1022,6 +1075,98 @@ impl Project {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Pull values back into the ranges the inspector and compositor assume. Used after a
+    /// project is patched from JSON (MCP, hand-edited files) so a bad value cannot reach the
+    /// renderer. Media files and the overall shape of the project are left untouched.
+    pub fn sanitize(&mut self) {
+        let a = &mut self.appearance;
+        a.background.padding = a.background.padding.clamp(0.0, 40.0);
+        a.background.blur = a.background.blur.clamp(0.0, 100.0);
+        a.background.noise = a.background.noise.clamp(0.0, 100.0);
+        a.border.radius = a.border.radius.clamp(0.0, 200.0);
+        a.border.thickness = a.border.thickness.clamp(0.0, 40.0);
+        a.shadow.opacity = a.shadow.opacity.clamp(0.0, 100.0);
+        a.shadow.blur = a.shadow.blur.clamp(0.0, 200.0);
+        a.shadow.offset = (a.shadow.offset.0.clamp(-1.0, 1.0), a.shadow.offset.1.clamp(-1.0, 1.0));
+        a.browser.size = a.browser.size.clamp(0.6, 1.8);
+        a.aspect.w = a.aspect.w.max(16);
+        a.aspect.h = a.aspect.h.max(16);
+        if let Some(s) = a.scene_shadow.as_mut() {
+            s.opacity = s.opacity.clamp(0.0, 100.0);
+        }
+        if let Some(c) = a.crop.as_mut() {
+            c.x = c.x.clamp(0.0, 1.0);
+            c.y = c.y.clamp(0.0, 1.0);
+            c.w = c.w.clamp(0.01, 1.0 - c.x);
+            c.h = c.h.clamp(0.01, 1.0 - c.y);
+        }
+
+        self.cursor.size = self.cursor.size.clamp(0.5, 3.0);
+        self.cursor.rotate = self.cursor.rotate.clamp(-180.0, 180.0);
+        self.cursor.motion_blur_amount = self.cursor.motion_blur_amount.clamp(0.0, 100.0);
+        self.cursor.motion.tilt = self.cursor.motion.tilt.clamp(0.0, 200.0);
+        self.cursor.motion.snappiness = self.cursor.motion.snappiness.clamp(60.0, 800.0);
+        self.cursor.motion.drag = self.cursor.motion.drag.clamp(4.0, 100.0);
+        self.cursor.motion.weight = self.cursor.motion.weight.clamp(0.2, 4.0);
+
+        self.camera.size = self.camera.size.clamp(10.0, 90.0);
+        self.camera.padding = self.camera.padding.clamp(0.0, 100.0);
+        self.camera.roundness = self.camera.roundness.clamp(0.0, 100.0);
+        self.camera.anchor = (self.camera.anchor.0.min(2), self.camera.anchor.1.min(2));
+        self.camera.removal.edge_softness = self.camera.removal.edge_softness.clamp(0.0, 100.0);
+        self.camera.removal.edge_inset = self.camera.removal.edge_inset.clamp(0.0, 100.0);
+        self.camera.removal.pop_out = self.camera.removal.pop_out.clamp(0.0, 100.0);
+        self.camera.removal.replacement_blur =
+            self.camera.removal.replacement_blur.clamp(0.0, 100.0);
+
+        self.zoom.scale = self.zoom.scale.clamp(0.5, 4.0);
+        self.zoom.auto_scale = self.zoom.auto_scale.clamp(1.1, 4.0);
+        self.zoom.smoothing = self.zoom.smoothing.clamp(0.0, 1.0);
+        self.zoom.rotation = self.zoom.rotation.clamped();
+
+        let duration = self.source.duration.max(0.0);
+        let clamp_key = |k: &mut Keyframe| {
+            k.scale = k.scale.clamp(0.5, 4.0);
+            if let Some(f) = k.focus.as_mut() {
+                f.0 = f.0.clamp(0.0, 1.0);
+                f.1 = f.1.clamp(0.0, 1.0);
+            }
+            k.position = (k.position.0.clamp(-1500.0, 1500.0), k.position.1.clamp(-1500.0, 1500.0));
+            k.rotation = k.rotation.clamped();
+        };
+        for b in &mut self.zoom.blocks {
+            b.start = b.start.max(0.0);
+            b.end = b.end.max(b.start + 0.1);
+            if duration > 0.0 {
+                b.start = b.start.min((duration - 0.1).max(0.0));
+                b.end = b.end.min(duration).max(b.start + 0.1);
+            }
+            let mut start = b.start_keyframe();
+            clamp_key(&mut start);
+            b.set_start_keyframe(start);
+            if let Some(to) = b.to.as_mut() {
+                clamp_key(to);
+            }
+        }
+        self.zoom.blocks.retain(|b| b.end > b.start + 0.05);
+
+        if !self.segments.is_empty() && duration > 0.0 {
+            for s in &mut self.segments {
+                s.start = s.start.clamp(0.0, duration);
+                s.end = s.end.clamp(0.0, duration);
+                if s.end <= s.start {
+                    s.end = (s.start + 0.1).min(duration);
+                }
+                s.speed = s.speed.clamp(0.1, 8.0);
+            }
+        }
+        self.ensure_still_timeline();
+        self.fit_clips_to_duration();
+
+        let max_id = self.annotations.iter().map(|a| a.id).max().unwrap_or(0);
+        self.next_id = self.next_id.max(max_id + 1);
     }
 
     /// Output duration after trims and speed changes.

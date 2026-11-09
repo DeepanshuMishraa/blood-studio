@@ -58,6 +58,31 @@ impl Previewer {
     }
 }
 
+/// Render one frame at an arbitrary output time without a live editor. Used by the MCP
+/// server's `preview_frame`; the caller owns the returned BGRA buffer.
+pub fn render_frame(
+    renderer: &Renderer,
+    dir: &PathBuf,
+    project: &Project,
+    t: f64,
+    size: (u32, u32),
+) -> Result<Frame, String> {
+    let req = Request {
+        id: 0,
+        dir: dir.clone(),
+        project: project.clone(),
+        t,
+        size,
+        mask_rev: 0,
+    };
+    let mut session = None;
+    let frame = render_one(renderer, &mut session, &req);
+    match frame.error {
+        Some(e) => Err(e),
+        None => Ok(frame),
+    }
+}
+
 struct Session {
     dir: PathBuf,
     kind: SourceKind,
@@ -158,6 +183,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 sc.zoom = p.zoom.scale;
                 sc.offset = p.zoom.position;
                 sc.camera_layout = p.camera.layout;
+                sc.camera_variant = p.camera.layout_variant;
                 sc.camera_visible = false;
                 sc
             };

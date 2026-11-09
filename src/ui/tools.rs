@@ -427,7 +427,12 @@ impl Editor {
                             self.drag = Some(Drag::AnnotMove { id, grab });
                         }
                     }
-                    None => self.selected_annotation = None,
+                    None => {
+                        self.selected_annotation = None;
+                        if self.project.appearance.device.is_some() {
+                            self.begin_orbit(n);
+                        }
+                    }
                 }
                 cx.notify();
             }

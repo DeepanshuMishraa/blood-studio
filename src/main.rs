@@ -2,6 +2,7 @@ mod app;
 mod camera;
 mod clipboard;
 mod cursor;
+mod device;
 mod export;
 mod fetch;
 mod hotkeys;
