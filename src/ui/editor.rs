@@ -479,6 +479,15 @@ impl Editor {
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();
+        // Keys like Space go to the focused element: focus the editor on open, and again
+        // whenever the window comes back to the front with nothing focused.
+        ed.focus.focus(window, cx);
+        let refocus = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && window.focused(cx).is_none() {
+                this.focus.focus(window, cx);
+            }
+        });
+        ed._subs.push(refocus);
         ed.start_poll_loop(window, cx);
         ed.load_audio_peaks(cx);
         ed

@@ -102,6 +102,15 @@ impl Library {
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
+        // ⌘K and ⌘N go to the focused element: focus the library on open, and again whenever
+        // the window comes back to the front with nothing focused.
+        lib.focus.focus(window, cx);
+        let refocus = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && window.focused(cx).is_none() {
+                this.focus.focus(window, cx);
+            }
+        });
+        lib._subs.push(refocus);
         lib.reload(cx);
         // Poll for new captures / finished thumbnails.
         cx.spawn(async move |this, cx| {
