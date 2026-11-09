@@ -27,6 +27,9 @@ pub struct Library {
     captures: Vec<Capture>,
     search: Entity<InputState>,
     query: String,
+    /// The ⌘K search palette, when open.
+    palette: Option<Palette>,
+    palette_scroll: ScrollHandle,
     filter: Filter,
     page: Page,
     menu_for: Option<usize>,
@@ -38,16 +41,28 @@ pub struct Library {
     _subs: Vec<Subscription>,
 }
 
+/// Open ⌘K palette state: which result the arrow keys and Enter act on.
+#[derive(Clone, Copy)]
+struct Palette {
+    selected: usize,
+}
+
 pub fn thumb_path(dir: &std::path::Path) -> PathBuf {
     dir.join("thumb.png")
 }
 
 impl Library {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Library {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search..."));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search capture content, keywords and more...")
+        });
         let sub = cx.subscribe_in(&search, window, |this, state, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.query = state.read(cx).value().to_string().to_lowercase();
+                if let Some(p) = this.palette.as_mut() {
+                    p.selected = 0;
+                }
+                this.palette_scroll.scroll_to_item(0);
                 cx.notify();
             }
         });
@@ -55,6 +70,8 @@ impl Library {
             captures: vec![],
             search,
             query: String::new(),
+            palette: None,
+            palette_scroll: ScrollHandle::new(),
             filter: Filter::Recent,
             page: Page::Captures,
             menu_for: None,
@@ -120,16 +137,245 @@ impl Library {
     }
 
     fn visible(&self) -> Vec<(usize, &Capture)> {
-        let mut v: Vec<(usize, &Capture)> = self
-            .captures
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| self.query.is_empty() || c.name.to_lowercase().contains(&self.query))
-            .collect();
+        let mut v: Vec<(usize, &Capture)> = self.captures.iter().enumerate().collect();
         if self.filter == Filter::Oldest {
             v.reverse();
         }
         v
+    }
+
+    /// Palette results: captures whose name contains the query, newest first.
+    fn matches(&self) -> Vec<(usize, &Capture)> {
+        self.captures
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| self.query.is_empty() || c.name.to_lowercase().contains(&self.query))
+            .collect()
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_for = None;
+        self.palette = Some(Palette { selected: 0 });
+        self.search.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        self.query.clear();
+        self.palette_scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Arrow keys move the highlight, Enter opens it, Escape closes the palette.
+    fn palette_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.palette else { return };
+        let n = self.matches().len();
+        match e.keystroke.key.as_str() {
+            "escape" => self.close_palette(window, cx),
+            "down" | "up" if n > 0 => {
+                let i = if e.keystroke.key == "down" {
+                    (p.selected + 1) % n
+                } else {
+                    (p.selected + n - 1) % n
+                };
+                self.palette = Some(Palette { selected: i });
+                self.palette_scroll.scroll_to_item(i);
+                cx.notify();
+            }
+            "enter" => {
+                let dir = self.matches().get(p.selected).map(|(_, c)| c.dir.clone());
+                if let Some(dir) = dir {
+                    self.close_palette(window, cx);
+                    crate::open_editor(dir, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn palette_row(
+        &self,
+        pos: usize,
+        idx: usize,
+        cap: &Capture,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let thumb = thumb_path(&cap.dir);
+        let has_thumb = thumb.exists();
+        let dir = cap.dir.clone();
+        let kind = match cap.kind {
+            SourceKind::Screenshot => "image",
+            SourceKind::Recording => "video",
+        };
+        h_flex()
+            .id(("pal-row", idx))
+            .relative()
+            .h(px(50.))
+            .pl(px(6.))
+            .pr(px(4.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(ca(0xffffff0a)))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.palette.is_some_and(|p| p.selected != pos) {
+                    this.palette = Some(Palette { selected: pos });
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(54.))
+                    .h(px(34.))
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .bg(c(0x27272a))
+                    .border_1()
+                    .border_color(ca(0xffffff12))
+                    .when(has_thumb, |d| {
+                        d.child(
+                            img(thumb)
+                                .size_full()
+                                .rounded(px(5.))
+                                .object_fit(ObjectFit::Cover),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(T_LABEL))
+                            .text_color(c(TEXT))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(cap.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(T_BODY))
+                            .text_color(c(MUTED))
+                            .child(store::relative_age(cap.created)),
+                    ),
+            )
+            .child(icon(kind, 15.0, MUTED))
+            .child(
+                div()
+                    .id(("pal-more", idx))
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(veil(7., Hover::Raise))
+                    .child(icon("ellipsis", 15.0, MUTED))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_palette(window, cx);
+                        this.menu_for = Some(idx);
+                        this.menu_pos = e.position();
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_palette(window, cx);
+                crate::open_editor(dir.clone(), cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The ⌘K palette: a search field over a list of matching captures.
+    fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette?;
+        let matches = self.matches();
+        let selected = p.selected.min(matches.len().saturating_sub(1));
+        let list: AnyElement = if matches.is_empty() {
+            div()
+                .py(px(28.))
+                .flex()
+                .justify_center()
+                .text_size(px(T_LABEL))
+                .text_color(c(MUTED))
+                .child(if self.captures.is_empty() {
+                    "No captures yet.".to_string()
+                } else {
+                    "No captures match your search.".to_string()
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("pal-list")
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.palette_scroll)
+                .p(px(6.))
+                .children(
+                    matches
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, (i, cap))| self.palette_row(pos, *i, cap, pos == selected, cx)),
+                )
+                .into_any_element()
+        };
+        Some(
+            div()
+                .id("pal-scrim")
+                .occlude()
+                .absolute()
+                .size_full()
+                .flex()
+                .justify_center()
+                .pt(px(68.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .capture_key_down(
+                    cx.listener(|this, e, window, cx| this.palette_key(e, window, cx)),
+                )
+                .child(motion::pop_in(
+                    "pal-in",
+                    v_flex()
+                        .id("pal")
+                        .w(px(560.))
+                        .max_w(relative(0.7))
+                        .h_auto()
+                        .rounded(px(12.))
+                        .overflow_hidden()
+                        .floating(0x1c1c1e)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            h_flex()
+                                .h(px(42.))
+                                .px(px(14.))
+                                .gap(px(8.))
+                                .items_center()
+                                .child(icon("search", 15.0, MUTED))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(T_LABEL))
+                                        .child(Input::new(&self.search).appearance(false)),
+                                ),
+                        )
+                        .child(div().h(px(1.)).bg(ca(0xffffff0d)))
+                        .child(list),
+                ))
+                .into_any_element(),
+        )
     }
 
     fn pill(
@@ -568,13 +814,15 @@ impl Library {
                     .text_color(c(TEXT))
                     .child(label),
             )
-            .on_click(cx.listener(move |_, _, _, cx| match crate::clipboard::copy_string(&text) {
-                Ok(()) => super::toast::success("Copied", cx),
-                Err(e) => {
-                    eprintln!("copy failed: {e}");
-                    super::toast::error("Couldn't copy that", cx);
-                }
-            }))
+            .on_click(cx.listener(
+                move |_, _, _, cx| match crate::clipboard::copy_string(&text) {
+                    Ok(()) => super::toast::success("Copied", cx),
+                    Err(e) => {
+                        eprintln!("copy failed: {e}");
+                        super::toast::error("Couldn't copy that", cx);
+                    }
+                },
+            ))
     }
 
     fn agent_card(
@@ -680,9 +928,15 @@ impl Render for Library {
             .bg(c(BASE))
             .text_color(c(TEXT))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.modifiers.platform && e.keystroke.key == "n" {
-                    super::capture_bar::open_capture_bar(cx);
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if !e.keystroke.modifiers.platform {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "n" => super::capture_bar::open_capture_bar(cx),
+                    "k" if this.palette.is_some() => this.close_palette(window, cx),
+                    "k" => this.open_palette(window, cx),
+                    _ => {}
                 }
             }))
             .child(self.sidebar(cx))
@@ -702,6 +956,7 @@ impl Render for Library {
                             .items_center()
                             .child(
                                 h_flex()
+                                    .id("search")
                                     .flex_1()
                                     .h(px(46.))
                                     .px_4()
@@ -709,9 +964,11 @@ impl Render for Library {
                                     .items_center()
                                     .rounded(px(14.))
                                     .sunken()
+                                    .cursor_text()
                                     .child(icon("search", 18.0, MUTED))
-                                    .child(div().flex_1().child(Input::new(&self.search).appearance(false)))
-                                    .child(div().text_size(px(T_LABEL)).text_color(c(FAINT)).child("\u{2318} K")),
+                                    .child(div().flex_1().text_size(px(T_LABEL)).text_color(c(FAINT)).child("Search..."))
+                                    .child(div().text_size(px(T_LABEL)).text_color(c(FAINT)).child("\u{2318} K"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                             )
                             .child(
                                 h_flex()
@@ -757,6 +1014,7 @@ impl Render for Library {
             .into_any_element()
             })
             .children(self.card_menu(cx))
+            .children(self.palette(cx))
             .children(delete_name.map(|name| {
                 motion::dialog_in("del-scrim", div().absolute().size_full().flex().items_center().justify_center().bg(ca(0x000000a0)).child(
                     v_flex()

@@ -12,8 +12,9 @@ use rayon::prelude::*;
 use tiny_skia::Pixmap;
 
 /// Supersampling per axis.
-const SS: usize = 2;
-const BAND: usize = 32;
+const SS: usize = 3;
+/// Sample rows per band; a multiple of SS.
+const BAND: usize = 48;
 const NONE: u32 = u32::MAX;
 /// The shadow renders at 1/SHADOW_Q resolution.
 const SHADOW_Q: i32 = 4;
@@ -95,8 +96,8 @@ impl Shot {
             );
         }
 
-        // Minify the video first when the screen shows it much smaller than its pixels, so
-        // bilinear sampling doesn't shimmer on text.
+        // When the screen shows the video smaller than its pixels, area-average it down to the
+        // size it lands at first: bilinear alone skips source pixels and turns text jagged.
         let screen_h = self
             .slots
             .iter()
@@ -106,16 +107,13 @@ impl Shot {
         let small;
         let (video, crop) = match video {
             Some(v) => {
-                let n = (crop.3 / (screen_h * 1.5)).floor() as u32;
-                if n >= 2 {
-                    small = box_down(v, n);
-                    let k = 1.0 / n as f32;
-                    (
-                        Some(&small),
-                        (crop.0 * k, crop.1 * k, crop.2 * k, crop.3 * k),
-                    )
-                } else {
-                    (Some(v), crop)
+                let k = crop.3 / screen_h;
+                match (k > 1.05).then(|| area_down(v, crop, k)).flatten() {
+                    Some((pm, c)) => {
+                        small = pm;
+                        (Some(&small), c)
+                    }
+                    None => (Some(v), crop),
                 }
             }
             None => (None, crop),
@@ -219,36 +217,74 @@ fn bilerp(d: &[u8], w: usize, h: usize, x: f32, y: f32) -> [u32; 3] {
     o
 }
 
-/// Average `n`x`n` blocks: a cheap, alias-free minify for large shrink factors.
-fn box_down(pm: &Pixmap, n: u32) -> Pixmap {
-    let (w, h) = ((pm.width() / n).max(1), (pm.height() / n).max(1));
-    let mut out = Pixmap::new(w, h).unwrap_or_else(|| pm.clone());
-    if out.width() != w {
-        return out;
-    }
+/// Shrink the `crop` region of `pm` by `k` (> 1) with an exact area filter: every output
+/// pixel averages the source pixels its footprint covers, weighted by overlap. Returns the
+/// small image and the crop that now spans it.
+fn area_down(pm: &Pixmap, crop: Crop, k: f32) -> Option<(Pixmap, Crop)> {
+    let (sw, sh) = (pm.width() as usize, pm.height() as usize);
+    let (cx, cy) = (crop.0.max(0.0), crop.1.max(0.0));
+    let (cw, ch) = (
+        crop.2.min(sw as f32 - cx).max(1.0),
+        crop.3.min(sh as f32 - cy).max(1.0),
+    );
+    let (ow, oh) = ((cw / k).ceil() as usize, (ch / k).ceil() as usize);
+    // Per output index: first source index and the overlap weights from there on.
+    let taps = |origin: f32, n: usize, limit: usize| -> Vec<(usize, Vec<f32>)> {
+        (0..n)
+            .map(|i| {
+                let a = origin + i as f32 * k;
+                let b = (a + k).min(limit as f32);
+                let first = (a.floor() as usize).min(limit - 1);
+                let mut w = vec![];
+                let mut j = first;
+                while (j as f32) < b && j < limit {
+                    let lo = a.max(j as f32);
+                    let hi = b.min(j as f32 + 1.0);
+                    w.push((hi - lo).max(0.0));
+                    j += 1;
+                }
+                let sum: f32 = w.iter().sum::<f32>().max(1e-6);
+                w.iter_mut().for_each(|v| *v /= sum);
+                (first, w)
+            })
+            .collect()
+    };
+    let xt = taps(cx, ow, sw);
+    let yt = taps(cy, oh, sh);
     let src = pm.data();
-    let sw = pm.width() as usize;
-    let nn = (n * n) as u32;
+    let mut out = Pixmap::new(ow as u32, oh as u32)?;
     out.data_mut()
-        .par_chunks_mut(w as usize * 4)
-        .enumerate()
-        .for_each(|(y, row)| {
-            for x in 0..w as usize {
-                let mut acc = [0u32; 4];
-                for yy in 0..n as usize {
-                    let base = ((y * n as usize + yy) * sw + x * n as usize) * 4;
-                    for xx in 0..n as usize {
-                        for c in 0..4 {
-                            acc[c] += src[base + xx * 4 + c] as u32;
+        .par_chunks_mut(ow * 4)
+        .zip(yt.par_iter())
+        .for_each_init(
+            || vec![0.0f32; ow * 3],
+            |acc, (row, (y0, wy))| {
+                acc.fill(0.0);
+                for (dy, &wy) in wy.iter().enumerate() {
+                    let srow = &src[(y0 + dy) * sw * 4..(y0 + dy + 1) * sw * 4];
+                    for (x, (x0, wx)) in xt.iter().enumerate() {
+                        let mut c = [0.0f32; 3];
+                        for (dx, &wx) in wx.iter().enumerate() {
+                            let o = (x0 + dx) * 4;
+                            c[0] += srow[o] as f32 * wx;
+                            c[1] += srow[o + 1] as f32 * wx;
+                            c[2] += srow[o + 2] as f32 * wx;
                         }
+                        let a = &mut acc[x * 3..x * 3 + 3];
+                        a[0] += c[0] * wy;
+                        a[1] += c[1] * wy;
+                        a[2] += c[2] * wy;
                     }
                 }
-                for c in 0..4 {
-                    row[x * 4 + c] = ((acc[c] + nn / 2) / nn) as u8;
+                for x in 0..ow {
+                    for c in 0..3 {
+                        row[x * 4 + c] = acc[x * 3 + c].round().clamp(0.0, 255.0) as u8;
+                    }
+                    row[x * 4 + 3] = 255;
                 }
-            }
-        });
-    out
+            },
+        );
+    Some((out, (0.0, 0.0, cw / k, ch / k)))
 }
 
 // ---------------------------------------------------------------- rasterisation

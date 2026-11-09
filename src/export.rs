@@ -77,32 +77,16 @@ pub enum ImageFormat {
     Jpeg,
 }
 
-/// MP4 bitrate level.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Quality {
-    #[default]
-    High,
-    Medium,
-    Low,
-}
+/// H.264 bits per pixel per frame. One level, set high: VideoToolbox needs the headroom to
+/// keep screen text and the device mockup's edges crisp.
+const MP4_BITS_PER_PIXEL: f64 = 0.22;
 
-impl Quality {
-    /// Bits per pixel per frame for the H.264 encoder.
-    pub fn bits_per_pixel(self) -> f64 {
-        match self {
-            Quality::High => 0.09,
-            Quality::Medium => 0.05,
-            Quality::Low => 0.025,
-        }
-    }
-}
-
-/// Output size choice: the project's aspect size, or a fixed short side.
+/// Output size: the short side of the frame, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resolution {
-    #[default]
-    Auto,
+    P480,
     P720,
+    #[default]
     P1080,
     P2160,
 }
@@ -113,7 +97,7 @@ impl Resolution {
         let a = p.canvas_aspect();
         let short = a.w.min(a.h).max(1) as f32;
         match self {
-            Resolution::Auto => 1.0,
+            Resolution::P480 => 480.0 / short,
             Resolution::P720 => 720.0 / short,
             Resolution::P1080 => 1080.0 / short,
             Resolution::P2160 => 2160.0 / short,
@@ -127,7 +111,6 @@ pub struct VideoSettings {
     pub fps: u32,
     /// Multiplier on the aspect size (1.0 = 1920x1080 for Wide).
     pub scale: f32,
-    pub quality: Quality,
 }
 
 impl Default for VideoSettings {
@@ -136,7 +119,6 @@ impl Default for VideoSettings {
             format: VideoFormat::Mp4,
             fps: 60,
             scale: 1.0,
-            quality: Quality::High,
         }
     }
 }
@@ -152,7 +134,7 @@ impl VideoSettings {
     }
 
     pub fn mp4_bitrate(&self, (w, h): (u32, u32)) -> u64 {
-        (w as f64 * h as f64 * self.effective_fps() as f64 * self.quality.bits_per_pixel()) as u64
+        (w as f64 * h as f64 * self.effective_fps() as f64 * MP4_BITS_PER_PIXEL) as u64
     }
 
     /// Rough output size in bytes for the footer estimate.
@@ -963,8 +945,9 @@ mod tests {
                 points_h: 10.0,
             },
         );
-        assert_eq!(output_size(&p, Resolution::Auto.scale(&p)), (1920, 1080));
+        assert_eq!(output_size(&p, Resolution::P480.scale(&p)), (854, 480));
         assert_eq!(output_size(&p, Resolution::P720.scale(&p)), (1280, 720));
+        assert_eq!(output_size(&p, Resolution::P1080.scale(&p)), (1920, 1080));
         p.appearance.aspect = AspectRatio { w: 1080, h: 1920 };
         assert_eq!(output_size(&p, Resolution::P2160.scale(&p)), (2160, 3840));
     }
@@ -1021,15 +1004,12 @@ mod tests {
     }
 
     #[test]
-    fn lower_quality_means_smaller_estimates() {
+    fn smaller_frames_mean_smaller_estimates() {
         let base = VideoSettings::default();
-        let low = VideoSettings {
-            quality: Quality::Low,
-            ..base
-        };
-        let size = (1920, 1080);
-        assert!(low.estimated_bytes(size, 10.0) < base.estimated_bytes(size, 10.0));
-        assert_eq!(base.estimated_bytes(size, 0.0), 0);
+        assert!(
+            base.estimated_bytes((1280, 720), 10.0) < base.estimated_bytes((1920, 1080), 10.0)
+        );
+        assert_eq!(base.estimated_bytes((1920, 1080), 0.0), 0);
         let gif = VideoSettings {
             format: VideoFormat::Gif,
             ..base

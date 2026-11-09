@@ -7,7 +7,7 @@
 //! typed tools do not cover.
 
 use super::bridge::{Bridge, JobStatus, ProjectView, TargetRequest};
-use crate::export::{self, ImageFormat, Quality, VideoFormat, VideoSettings};
+use crate::export::{self, ImageFormat, VideoFormat, VideoSettings};
 use crate::media;
 use crate::project::*;
 use crate::store;
@@ -562,9 +562,6 @@ pub struct ExportVideo {
     pub fps: Option<u32>,
     #[serde(default)]
     pub scale: Option<f32>,
-    /// high, medium or low. Default high.
-    #[serde(default)]
-    pub quality: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -1618,20 +1615,10 @@ async fn export_video(bridge: &Bridge, args: ExportVideo) -> Result<CallToolResu
             other => return Err(format!("Unknown video format `{other}`. Use mp4 or gif.")),
         },
     };
-    let quality = match args.quality.as_deref() {
-        None => Quality::High,
-        Some(s) => match s.to_ascii_lowercase().as_str() {
-            "high" => Quality::High,
-            "medium" => Quality::Medium,
-            "low" => Quality::Low,
-            other => return Err(format!("Unknown quality `{other}`. Use high, medium or low.")),
-        },
-    };
     let settings = VideoSettings {
         format,
         fps: args.fps.unwrap_or(60).clamp(1, 240),
         scale: args.scale.unwrap_or(1.0).clamp(0.1, 4.0),
-        quality,
     };
     let ext = if format == VideoFormat::Mp4 { "mp4" } else { "gif" };
     let out = args
