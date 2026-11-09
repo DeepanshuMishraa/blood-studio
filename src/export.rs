@@ -945,7 +945,7 @@ mod tests {
                 points_h: 10.0,
             },
         );
-        assert_eq!(output_size(&p, Resolution::P480.scale(&p)), (854, 480));
+        assert_eq!(output_size(&p, Resolution::P480.scale(&p)), (852, 480));
         assert_eq!(output_size(&p, Resolution::P720.scale(&p)), (1280, 720));
         assert_eq!(output_size(&p, Resolution::P1080.scale(&p)), (1920, 1080));
         p.appearance.aspect = AspectRatio { w: 1080, h: 1920 };

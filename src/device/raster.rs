@@ -880,3 +880,34 @@ fn tex_sample(t: &Texture, uv: Vec2) -> [f32; 4] {
     }
     o
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_down_averages_every_covered_pixel() {
+        // One-pixel black/white stripes: bilinear would pick one or the other, the area filter
+        // lands on grey.
+        let mut pm = Pixmap::new(8, 4).expect("pixmap");
+        for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = if i % 2 == 0 { 0 } else { 255 };
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let (small, crop) = area_down(&pm, (0.0, 0.0, 8.0, 4.0), 2.0).expect("downsized");
+        assert_eq!((small.width(), small.height()), (4, 2));
+        assert_eq!(crop, (0.0, 0.0, 4.0, 2.0));
+        for px in small.data().chunks_exact(4) {
+            assert!((126..=129).contains(&px[0]), "{px:?}");
+        }
+        // A fractional factor keeps total brightness.
+        let (small, _) = area_down(&pm, (0.0, 0.0, 8.0, 4.0), 1.6).expect("downsized");
+        let mean = small
+            .data()
+            .chunks_exact(4)
+            .map(|p| p[0] as f32)
+            .sum::<f32>()
+            / (small.width() * small.height()) as f32;
+        assert!((mean - 127.5).abs() < 12.0, "{mean}");
+    }
+}

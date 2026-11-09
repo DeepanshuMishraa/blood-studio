@@ -2,8 +2,9 @@
 //! loopback URL. There is no token.
 
 pub struct AgentConfig {
-    pub id: &'static str,
     pub name: &'static str,
+    /// Logo, relative to the assets dir.
+    pub icon: &'static str,
     /// Where the snippet goes.
     pub place: &'static str,
     pub render: fn(&str) -> String,
@@ -12,46 +13,40 @@ pub struct AgentConfig {
 pub fn configs() -> &'static [AgentConfig] {
     &[
         AgentConfig {
-            id: "claude-code",
             name: "Claude Code",
-            place: "Terminal. Adds Rec for every project.",
+            icon: "agents/claude-code.svg",
+            place: "Run in your terminal. Adds Rec for every project.",
             render: claude_code,
         },
         AgentConfig {
-            id: "opencode",
-            name: "OpenCode",
-            place: "Terminal. Adds Rec for every project.",
-            render: opencode,
-        },
-        AgentConfig {
-            id: "cursor",
-            name: "Cursor",
-            place: "Paste into ~/.cursor/mcp.json",
-            render: cursor,
-        },
-        AgentConfig {
-            id: "codex",
             name: "Codex",
-            place: "Paste into ~/.codex/config.toml",
+            icon: "agents/codex.svg",
+            place: "Run in your terminal. Saved to ~/.codex/config.toml.",
             render: codex,
         },
         AgentConfig {
-            id: "vscode",
-            name: "VS Code",
-            place: "Paste into .vscode/mcp.json",
-            render: vscode,
+            name: "Cursor",
+            icon: "agents/cursor.svg",
+            place: "Add to ~/.cursor/mcp.json",
+            render: cursor,
         },
         AgentConfig {
-            id: "gemini",
-            name: "Gemini CLI",
-            place: "Paste into ~/.gemini/settings.json",
-            render: gemini,
+            name: "OpenCode",
+            icon: "agents/opencode.svg",
+            place: "Add to ~/.config/opencode/opencode.json",
+            render: opencode,
         },
         AgentConfig {
-            id: "claude-desktop",
-            name: "Claude Desktop",
-            place: "Settings, Connectors, Add custom connector. No sign-in.",
-            render: url_only,
+            name: "Grok",
+            icon: "agents/grok.svg",
+            place: "Run in your terminal. Saved to ~/.grok/config.toml.",
+            render: grok,
+        },
+        AgentConfig {
+            name: "Antigravity",
+            icon: "agents/antigravity.svg",
+            place: "Agent panel, MCP Servers, Manage MCP Servers, View raw config.",
+            render: antigravity,
         },
     ]
 }
@@ -60,8 +55,8 @@ fn claude_code(url: &str) -> String {
     format!("claude mcp add --transport http --scope user rec {url}")
 }
 
-fn opencode(url: &str) -> String {
-    format!("opencode mcp add rec --url {url} --global")
+fn codex(url: &str) -> String {
+    format!("codex mcp add rec --url {url}")
 }
 
 fn cursor(url: &str) -> String {
@@ -76,40 +71,35 @@ fn cursor(url: &str) -> String {
     )
 }
 
-fn codex(url: &str) -> String {
-    format!(
-        r#"[mcp_servers.rec]
-url = "{url}""#
-    )
-}
-
-fn vscode(url: &str) -> String {
+fn opencode(url: &str) -> String {
     format!(
         r#"{{
-  "servers": {{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {{
     "rec": {{
-      "type": "http",
-      "url": "{url}"
+      "type": "remote",
+      "url": "{url}",
+      "enabled": true
     }}
   }}
 }}"#
     )
 }
 
-fn gemini(url: &str) -> String {
+fn grok(url: &str) -> String {
+    format!("grok mcp add --transport http rec {url}")
+}
+
+fn antigravity(url: &str) -> String {
     format!(
         r#"{{
   "mcpServers": {{
     "rec": {{
-      "httpUrl": "{url}"
+      "serverUrl": "{url}"
     }}
   }}
 }}"#
     )
-}
-
-fn url_only(url: &str) -> String {
-    url.to_string()
 }
 
 #[cfg(test)]

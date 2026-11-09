@@ -30,6 +30,8 @@ pub struct Library {
     /// The ⌘K search palette, when open.
     palette: Option<Palette>,
     palette_scroll: ScrollHandle,
+    /// Agent picked on the Agents page, as an index into `clients::configs()`.
+    agent: usize,
     filter: Filter,
     page: Page,
     menu_for: Option<usize>,
@@ -72,6 +74,7 @@ impl Library {
             query: String::new(),
             palette: None,
             palette_scroll: ScrollHandle::new(),
+            agent: 0,
             filter: Filter::Recent,
             page: Page::Captures,
             menu_for: None,
@@ -682,7 +685,7 @@ impl Library {
             ))
             .child(nav(
                 "nav-agents",
-                "bot",
+                "agents",
                 "Agents",
                 None,
                 Page::Agents,
@@ -719,101 +722,208 @@ impl Library {
                 false,
             ),
         };
-        let url_copy = url.clone();
+        let configs = crate::mcp::clients::configs();
+        let pick = self.agent.min(configs.len().saturating_sub(1));
+        let res = cx.global::<AppState>().res.clone();
+
+        let server = h_flex()
+            .h(px(46.))
+            .pl_4()
+            .pr(px(6.))
+            .gap_3()
+            .items_center()
+            .rounded(px(14.))
+            .sunken()
+            .child(div().size(px(7.)).flex_none().rounded_full().bg(c(if live {
+                GREEN
+            } else {
+                ORANGE
+            })))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(MONO)
+                    .text_size(px(T_LABEL))
+                    .text_color(c(TEXT))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(url.clone()),
+            )
+            .child(self.copy_button("copy-url", url.clone(), cx));
+
+        let tabs = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .children(configs.iter().enumerate().map(|(i, a)| {
+                let on = i == pick;
+                h_flex()
+                    .id(("agent", i))
+                    .h(px(38.))
+                    .pl(px(6.))
+                    .pr(px(12.))
+                    .gap(px(9.))
+                    .items_center()
+                    .rounded(px(11.))
+                    .cursor_pointer()
+                    .when(on, |d| d.raised())
+                    .when(!on, |d| d.child(veil(11., Hover::Raise)))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(agent_logo(res.path(a.icon), 26.))
+                    .child(
+                        div()
+                            .text_size(px(T_LABEL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(if on { TEXT } else { MUTED }))
+                            .child(a.name),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.agent = i;
+                        cx.notify();
+                    }))
+            }));
+
+        let detail = configs.get(pick).map(|a| {
+            let snippet = (a.render)(&url);
+            v_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(agent_logo(res.path(a.icon), 36.))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(T_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT))
+                                        .child(a.name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(T_BODY))
+                                        .text_color(c(MUTED))
+                                        .child(a.place),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .rounded(px(12.))
+                        .sunken()
+                        .child(
+                            v_flex()
+                                .px_4()
+                                .py(px(14.))
+                                .pr(px(56.))
+                                .gap(px(3.))
+                                .children(snippet.lines().map(|line| {
+                                    div()
+                                        .font_family(MONO)
+                                        .text_size(px(T_BODY))
+                                        .text_color(c(TEXT))
+                                        .whitespace_nowrap()
+                                        .child(if line.is_empty() {
+                                            " ".to_string()
+                                        } else {
+                                            line.to_string()
+                                        })
+                                })),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(6.))
+                                .child(self.copy_button("copy-snippet", snippet.clone(), cx)),
+                        ),
+                )
+        });
+
         v_flex()
+            .id("agents")
             .flex_1()
             .min_w_0()
             .h_full()
             .pt(px(18.))
             .pr(px(24.))
-            .gap_4()
+            .pb_6()
+            .overflow_y_scroll()
             .child(
-                v_flex().gap_1().child(
-                    div()
-                        .text_size(px(T_HEADING))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Agents"),
-                ).child(
-                    div()
-                        .text_size(px(T_BODY))
-                        .text_color(c(MUTED))
-                        .child("Add the server URL. No token, no extra install."),
-                ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
+                v_flex()
+                    .max_w(px(720.))
+                    .gap(px(28.))
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(46.))
-                            .px_4()
-                            .items_center()
-                            .rounded(px(14.))
-                            .sunken()
+                        v_flex()
+                            .gap(px(6.))
+                            .pt(px(8.))
                             .child(
                                 div()
-                                    .font_family(MONO)
+                                    .text_size(px(T_HEADING))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Agents"),
+                            )
+                            .child(
+                                div()
                                     .text_size(px(T_LABEL))
-                                    .text_color(c(TEXT))
-                                    .child(url.clone()),
+                                    .text_color(c(MUTED))
+                                    .child("Let a coding agent edit your captures. Rec runs a local MCP server, no token needed."),
                             ),
                     )
-                    .child(self.copy_button("copy-url", "Copy URL", url_copy, cx)),
-            )
-            .when(!live, |this| {
-                this.child(
-                    div()
-                        .text_size(px(T_BODY))
-                        .text_color(c(ORANGE))
-                        .child("The MCP server isn't running in this session. The snippets use the usual port."),
-                )
-            })
-            .child(
-                div()
-                    .id("agents")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pb_6()
                     .child(
-                        v_flex().gap_3().children(crate::mcp::clients::configs().iter().map(|config| {
-                            let snippet = (config.render)(&url);
-                            self.agent_card(config.id, config.name, config.place, snippet, cx)
-                        })),
+                        v_flex()
+                            .gap_2()
+                            .child(section_label("Server"))
+                            .child(server)
+                            .when(!live, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(T_BODY))
+                                        .text_color(c(MUTED))
+                                        .child("Not running in this session. The snippets use the default port."),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .child(section_label("Connect"))
+                            .child(tabs)
+                            .children(detail),
                     ),
             )
     }
 
+    /// A small icon-only copy button.
     fn copy_button(
         &self,
         id: &'static str,
-        label: &'static str,
         text: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        h_flex()
+        div()
             .id(id)
-            .h(px(40.))
-            .px_4()
-            .gap_2()
+            .size(px(34.))
             .flex_none()
+            .flex()
             .items_center()
-            .rounded(px(10.))
-            .raised()
+            .justify_center()
+            .rounded(px(9.))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(10., Hover::Ink))
-            .child(icon("copy", 15.0, TEXT))
-            .child(
-                div()
-                    .text_size(px(T_LABEL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(TEXT))
-                    .child(label),
-            )
+            .child(veil(9., Hover::Raise))
+            .child(icon("copy", 15.0, MUTED))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Copy").build(window, cx)
+            })
             .on_click(cx.listener(
                 move |_, _, _, cx| match crate::clipboard::copy_string(&text) {
                     Ok(()) => super::toast::success("Copied", cx),
@@ -824,77 +934,33 @@ impl Library {
                 },
             ))
     }
+}
 
-    fn agent_card(
-        &self,
-        id: &'static str,
-        name: &'static str,
-        place: &'static str,
-        snippet: String,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let lines: Vec<String> = snippet.lines().map(str::to_string).collect();
-        let copy_id = match id {
-            "claude-code" => "copy-claude-code",
-            "opencode" => "copy-opencode",
-            "cursor" => "copy-cursor",
-            "codex" => "copy-codex",
-            "vscode" => "copy-vscode",
-            "gemini" => "copy-gemini",
-            "claude-desktop" => "copy-claude-desktop",
-            _ => "copy-agent",
-        };
-        v_flex()
-            .id(id)
-            .p_4()
-            .gap_3()
-            .rounded(px(16.))
-            .bg(c(PANEL))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(T_TITLE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(T_BODY))
-                                    .text_color(c(MUTED))
-                                    .child(place),
-                            ),
-                    )
-                    .child(self.copy_button(copy_id, "Copy", snippet, cx)),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .px_4()
-                    .py_3()
-                    .gap_1()
-                    .rounded(px(12.))
-                    .sunken()
-                    .children(lines.into_iter().map(|line| {
-                        div()
-                            .font_family(MONO)
-                            .text_size(px(T_SMALL))
-                            .text_color(c(TEXT))
-                            .child(if line.is_empty() {
-                                " ".to_string()
-                            } else {
-                                line
-                            })
-                    })),
-            )
-    }
+/// An agent's logo on a light tile, like an app icon.
+fn agent_logo(path: PathBuf, size: f32) -> impl IntoElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.26))
+        .bg(raw(0xfafafa))
+        .border_1()
+        .border_color(ca(0x0000000f))
+        .child(
+            img(path)
+                .size(px(size * 0.62))
+                .object_fit(ObjectFit::Contain),
+        )
+}
+
+fn section_label(text: &'static str) -> impl IntoElement {
+    div()
+        .text_size(px(T_SMALL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(FAINT))
+        .child(text)
 }
 
 impl Render for Library {
