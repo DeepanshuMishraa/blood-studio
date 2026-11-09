@@ -94,6 +94,8 @@ struct Target {
     /// Audio (system + mic) comes from a separate stream with this filter when set, so the
     /// video filter can be narrower than the set of apps whose sound is recorded.
     var audioFilter: SCContentFilter? = nil
+    /// Window recordings: paint out the sharing pill macOS draws into the title bar.
+    var masksSharingPill = false
 }
 
 /// The app that launched us (Rec). Recordings exclude its windows: HUD, camera bubble, countdown.
@@ -159,29 +161,22 @@ func makeTarget(
             let w = content.windows.first(where: { $0.windowID == id })
         else { throw HelperError(message: "Unknown window in target '\(spec)'. It may have been closed.") }
         let display = content.displays.first(where: { $0.frame.intersects(w.frame) }) ?? content.displays[0]
-        if excludeParent {
-            // Recording: the window's display, cropped to the window and showing only that
-            // window, so other windows, Mission Control or Rec's HUD passing over it stay out.
-            // A desktopIndependentWindow filter would make macOS draw its purple "sharing"
-            // pill into the title bar. Audio comes from all apps but Rec on its own stream;
-            // the video filter alone would limit it to the window's app.
-            let df = display.frame
-            let r = w.frame.intersection(df)
-            guard !r.isNull, r.width >= 2, r.height >= 2 else {
-                throw HelperError(message: "Window in target '\(spec)' is off screen. Move it onto a display and try again.")
-            }
-            var t = areaTarget(
-                display, x: r.minX - df.minX, y: r.minY - df.minY, w: r.width, h: r.height,
-                scale: scaleFor(display.displayID), ours: ours)
-            t.audioFilter = t.filter
-            t.filter = SCContentFilter(display: display, including: [w])
-            return t
-        }
         let s = scaleFor(display.displayID)
-        return Target(
+        var t = Target(
             filter: SCContentFilter(desktopIndependentWindow: w),
             width: Int(w.frame.width * s), height: Int(w.frame.height * s), sourceRect: nil,
             displayId: display.displayID, scale: s, origin: w.frame.origin, sizePoints: w.frame.size)
+        if excludeParent {
+            // Recording: the window's own surface, so it stays in frame and alone however it
+            // is covered or moved (other windows, Mission Control, Rec's HUD). macOS draws a
+            // purple "sharing" pill into a captured window's title bar; frames get it painted
+            // out. Audio comes from all apps but Rec on its own stream; the window filter
+            // alone would limit it to the window's app.
+            t.excludedApps = ours.count
+            t.audioFilter = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
+            t.masksSharingPill = true
+        }
+        return t
     case "area":
         guard parts.count == 6, let id = UInt32(parts[1]),
             let x = Double(parts[2]), let y = Double(parts[3]), let w = Double(parts[4]),
@@ -229,6 +224,50 @@ func streamConfig(_ t: Target, fps: Int) -> SCStreamConfiguration {
     c.pixelFormat = kCVPixelFormatType_32BGRA
     c.queueDepth = 6
     return c
+}
+
+/// Paints the purple "sharing" pill macOS draws over a captured window's traffic lights with
+/// the title bar colour beside it. Looks for the pill's purple in the top-left corner (its
+/// position follows the window's traffic lights) and leaves the frame alone when absent.
+func maskSharingPill(_ pb: CVPixelBuffer, pointsWide: CGFloat) {
+    guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
+        CVPixelBufferLockBaseAddress(pb, []) == kCVReturnSuccess
+    else { return }
+    defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+    guard let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) else { return }
+    let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+    let row = CVPixelBufferGetBytesPerRow(pb)
+    let s = pointsWide > 0 ? max(1, CGFloat(w) / pointsWide) : 2
+    func px(_ v: CGFloat) -> Int { Int((v * s).rounded()) }
+    let sw = min(w, px(160)), sh = min(h, px(64))
+    func purple(_ o: Int) -> Bool {
+        let b = Int(base[o]), g = Int(base[o + 1]), r = Int(base[o + 2])
+        return b > 170 && b - g > 70 && r > g
+    }
+    var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1, n = 0
+    for y in 0..<sh {
+        for x in 0..<sw where purple(y * row + x * 4) {
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, y); maxY = max(maxY, y)
+            n += 1
+        }
+    }
+    // A pill is ~66x20 pt; ignore stray purple pixels (an icon, a cursor, content).
+    guard n > px(20) * px(8), maxX - minX >= px(30), maxY - minY >= px(10) else { return }
+    let pad = px(3)
+    let x0 = max(0, minX - pad), x1 = min(w - 1, maxX + pad)
+    let y0 = max(0, minY - pad), y1 = min(h - 1, maxY + pad)
+    // Title bar colour just left of the pill (or right, when the pill hugs the edge).
+    let sx = x0 >= px(2) ? x0 - px(2) : min(w - 1, x1 + px(2))
+    let so = ((y0 + y1) / 2) * row + sx * 4
+    let fill = (base[so], base[so + 1], base[so + 2], base[so + 3])
+    for y in y0...y1 {
+        for x in x0...x1 {
+            let o = y * row + x * 4
+            if base[o + 3] == 0 { continue }  // keep the window's transparent corner
+            base[o] = fill.0; base[o + 1] = fill.1; base[o + 2] = fill.2; base[o + 3] = fill.3
+        }
+    }
 }
 
 // MARK: - screenshot
@@ -534,6 +573,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
                 let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete
             else { return }
             if paused { return }
+            if target.masksSharingPill, let pb = CMSampleBufferGetImageBuffer(sb) {
+                maskSharingPill(pb, pointsWide: target.sizePoints.width)
+            }
             guard let sb = retimed(sb) else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sb)
             if !started {

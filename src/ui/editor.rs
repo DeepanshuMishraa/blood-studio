@@ -274,6 +274,8 @@ pub struct Editor {
     pub tab_input: Entity<gpui_kit::component::input::InputState>,
     /// Live cursor-movement preview in the Cursor panel.
     pub movement: Entity<super::movement::MovementPreview>,
+    /// Audio envelope for the video track's waveform; `None` while loading or without audio.
+    pub audio_peaks: Option<Arc<crate::media::AudioPeaks>>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -453,11 +455,33 @@ impl Editor {
             url_input,
             tab_input,
             movement: cx.new(|_| super::movement::MovementPreview::new()),
+            audio_peaks: None,
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();
         ed.start_poll_loop(window, cx);
+        ed.load_audio_peaks(cx);
         ed
+    }
+
+    /// Decode the recording's audio envelope in the background for the timeline waveform.
+    fn load_audio_peaks(&mut self, cx: &mut Context<Self>) {
+        let src = &self.project.source;
+        let streams = src.has_system_audio as usize + src.has_mic as usize;
+        if !self.is_video() || streams == 0 {
+            return;
+        }
+        let path = store::screen_video(&self.dir);
+        cx.spawn(async move |this, cx| {
+            let peaks = cx
+                .background_spawn(async move { crate::media::AudioPeaks::read(&path, streams) })
+                .await;
+            let _ = this.update(cx, |ed, cx| {
+                ed.audio_peaks = peaks.map(Arc::new);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------ editing

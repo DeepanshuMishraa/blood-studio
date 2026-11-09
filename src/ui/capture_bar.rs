@@ -571,162 +571,222 @@ impl Render for CaptureBar {
                     .p(px(4.))
                     .rounded(px(13.))
                     .sunken()
-                    .child(self.mode_btn("m-shot", "image", "Screenshot", CaptureMode::Screenshot, cx))
-                    .child(self.mode_btn("m-video", "video", "Screen recording", CaptureMode::Video, cx))
+                    .child(self.mode_btn(
+                        "m-shot",
+                        "image",
+                        "Screenshot",
+                        CaptureMode::Screenshot,
+                        cx,
+                    ))
+                    .child(self.mode_btn(
+                        "m-video",
+                        "video",
+                        "Screen recording",
+                        CaptureMode::Video,
+                        cx,
+                    ))
                     .child(self.mode_btn("m-web", "globe", "Web page", CaptureMode::Web, cx)),
             )
             .child(vdiv())
-            .child(motion::morph_box("bar-middle", self.mode as u64, h_flex()
-            .gap(px(2.))
-            .items_center()
-            .when(self.mode != CaptureMode::Web, |d| {
-                d.child(self.target_btn("t-display", "monitor", "Display", false, false, cx, |this, window, cx| {
-                    this.pick(PickKind::Display, window, cx)
-                }))
-                .child(self.target_btn("t-window", "app-window", "Window", false, false, cx, |this, window, cx| {
-                    this.pick(PickKind::Window, window, cx)
-                }))
-                .child(self.target_btn("t-area", "scan", "Area", false, false, cx, |this, window, cx| {
-                    this.pick(PickKind::Area, window, cx)
-                }))
-            })
-            .when(self.mode == CaptureMode::Web, |d| {
-                let (ww, wh) = self.web_size;
-                let size_open = menu == Some(BarMenu::WebSize);
-                // Horizontal, and not allowed to shrink: the old 58px column wrapped
-                // "1920 × 1080" so each digit sat on its own line.
-                let size_btn = h_flex()
-                    .id("web-size")
-                    .h(px(36.))
-                    .px(px(10.))
-                    .gap(px(6.))
-                    .flex_shrink_0()
+            .child(motion::morph_box(
+                "bar-middle",
+                self.mode as u64,
+                h_flex()
+                    .gap(px(2.))
                     .items_center()
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(selection_veil(false, size_open))
-                    .child(icon("monitor", 16.0, ICON_IDLE))
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_size(px(T_SMALL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(ICON_IDLE))
-                            .child(motion::roll_text(&self.size_text, "size-label", format!("{ww} × {wh}"))),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(BarMenu::WebSize, cx)));
-                let config_btn = self.target_btn(
-                    "web-config",
-                    "settings-2",
-                    "Config",
-                    false,
-                    menu == Some(BarMenu::WebConfig),
-                    cx,
-                    |this, _, cx| this.toggle_menu(BarMenu::WebConfig, cx),
-                );
-                d.child(
-                    div()
-                        .id("web-url")
-                        .w(px(260.))
-                        .h(px(36.))
-                        .px(px(4.))
-                        // This window has no kit Root to set a default text colour; without
-                        // this the typed URL inherits black.
-                        .text_color(c(TEXT))
-                        .flex()
-                        .items_center()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
-                        }))
+                    .when(self.mode != CaptureMode::Web, |d| {
+                        d.child(self.target_btn(
+                            "t-display",
+                            "monitor",
+                            "Display",
+                            false,
+                            false,
+                            cx,
+                            |this, window, cx| this.pick(PickKind::Display, window, cx),
+                        ))
+                        .child(self.target_btn(
+                            "t-window",
+                            "app-window",
+                            "Window",
+                            false,
+                            false,
+                            cx,
+                            |this, window, cx| this.pick(PickKind::Window, window, cx),
+                        ))
+                        .child(self.target_btn(
+                            "t-area",
+                            "scan",
+                            "Area",
+                            false,
+                            false,
+                            cx,
+                            |this, window, cx| this.pick(PickKind::Area, window, cx),
+                        ))
+                    })
+                    .when(self.mode == CaptureMode::Web, |d| {
+                        let (ww, wh) = self.web_size;
+                        let size_open = menu == Some(BarMenu::WebSize);
+                        // Horizontal, and not allowed to shrink: the old 58px column wrapped
+                        // "1920 × 1080" so each digit sat on its own line.
+                        let size_btn =
+                            h_flex()
+                                .id("web-size")
+                                .h(px(36.))
+                                .px(px(10.))
+                                .gap(px(6.))
+                                .flex_shrink_0()
+                                .items_center()
+                                .rounded(px(9.))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                .child(selection_veil(false, size_open))
+                                .child(icon("monitor", 16.0, ICON_IDLE))
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_size(px(T_SMALL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(ICON_IDLE))
+                                        .child(motion::roll_text(
+                                            &self.size_text,
+                                            "size-label",
+                                            format!("{ww} × {wh}"),
+                                        )),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_menu(BarMenu::WebSize, cx)
+                                }));
+                        let config_btn = self.target_btn(
+                            "web-config",
+                            "settings-2",
+                            "Config",
+                            false,
+                            menu == Some(BarMenu::WebConfig),
+                            cx,
+                            |this, _, cx| this.toggle_menu(BarMenu::WebConfig, cx),
+                        );
+                        d.child(
+                            div()
+                                .id("web-url")
+                                .w(px(260.))
+                                .h(px(36.))
+                                .px(px(4.))
+                                // This window has no kit Root to set a default text colour; without
+                                // this the typed URL inherits black.
+                                .text_color(c(TEXT))
+                                .flex()
+                                .items_center()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
+                                    }),
+                                )
+                                .child(
+                                    gpui_kit::component::input::Input::new(&self.web_input)
+                                        .appearance(false)
+                                        .w_full(),
+                                ),
+                        )
                         .child(
-                            gpui_kit::component::input::Input::new(&self.web_input)
-                                .appearance(false)
-                                .w_full(),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("web-go")
-                        .size(px(36.))
-                        .ml(px(2.))
-                        .rounded(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(c(MODE_ON))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                        .child(veil(10., Hover::Wash(raw(0xffffff))))
-                        .child(icon("scan", 16.0, 0xffffff))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Capture page").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let url = this.web_input.read(cx).value().to_string();
-                            this.begin_web(url, window, cx);
-                        })),
-                )
-                .child(vdiv())
-                .child(self.anchored(size_btn, BarMenu::WebSize, false, cx))
-                .child(
-                    self.target_btn(
-                        "web-scroll",
-                        "chevrons-up-down",
-                        "Scroll",
-                        self.web_scroll,
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            this.web_scroll = !this.web_scroll;
-                            this.menu = None;
-                            cx.notify();
-                        },
-                    ),
-                )
-                .child(self.anchored(config_btn, BarMenu::WebConfig, true, cx))
-            })
-            .when(video, |d| {
-                let cam = self.icon_btn(
-                    "b-cam",
-                    if self.camera.is_some() { "video" } else { "video-off" },
-                    "Camera",
-                    self.camera.is_some(),
-                    menu == Some(BarMenu::Camera),
-                    cx,
-                    |this, _, cx| this.toggle_menu(BarMenu::Camera, cx),
-                );
-                let mic = self.icon_btn(
-                    "b-mic",
-                    if self.mic.is_some() { "mic" } else { "mic-off" },
-                    "Microphone",
-                    self.mic.is_some(),
-                    menu == Some(BarMenu::Mic),
-                    cx,
-                    |this, _, cx| this.toggle_menu(BarMenu::Mic, cx),
-                );
-                d.child(self.anchored(cam, BarMenu::Camera, false, cx))
-                    .child(self.anchored(mic, BarMenu::Mic, false, cx))
-                    .child(self.icon_btn(
-                        "b-sys",
-                        if self.system_audio { "volume-2" } else { "volume-x" },
-                        if self.system_audio { "System audio on" } else { "System audio off" },
-                        self.system_audio,
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            this.system_audio = !this.system_audio;
-                            let on = this.system_audio;
-                            super::settings::update_settings(cx, |s| s.system_audio = on);
-                            this.menu = None;
-                            cx.notify();
-                        },
-                    ))
-            })
-            .when(self.mode != CaptureMode::Web, |d| {
-                d.child(vdiv())
-                    .child(self.anchored(timer_btn, BarMenu::Timer, true, cx))
-            })))
+                            div()
+                                .id("web-go")
+                                .size(px(36.))
+                                .ml(px(2.))
+                                .rounded(px(10.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(c(MODE_ON))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                .child(veil(10., Hover::Wash(raw(0xffffff))))
+                                .child(icon("scan", 16.0, 0xffffff))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Capture page")
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let url = this.web_input.read(cx).value().to_string();
+                                    this.begin_web(url, window, cx);
+                                })),
+                        )
+                        .child(vdiv())
+                        .child(self.anchored(size_btn, BarMenu::WebSize, false, cx))
+                        .child(self.target_btn(
+                            "web-scroll",
+                            "chevrons-up-down",
+                            "Scroll",
+                            self.web_scroll,
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                this.web_scroll = !this.web_scroll;
+                                this.menu = None;
+                                cx.notify();
+                            },
+                        ))
+                        .child(self.anchored(
+                            config_btn,
+                            BarMenu::WebConfig,
+                            true,
+                            cx,
+                        ))
+                    })
+                    .when(video, |d| {
+                        let cam = self.icon_btn(
+                            "b-cam",
+                            if self.camera.is_some() {
+                                "video"
+                            } else {
+                                "video-off"
+                            },
+                            "Camera",
+                            self.camera.is_some(),
+                            menu == Some(BarMenu::Camera),
+                            cx,
+                            |this, _, cx| this.toggle_menu(BarMenu::Camera, cx),
+                        );
+                        let mic = self.icon_btn(
+                            "b-mic",
+                            if self.mic.is_some() { "mic" } else { "mic-off" },
+                            "Microphone",
+                            self.mic.is_some(),
+                            menu == Some(BarMenu::Mic),
+                            cx,
+                            |this, _, cx| this.toggle_menu(BarMenu::Mic, cx),
+                        );
+                        d.child(self.anchored(cam, BarMenu::Camera, false, cx))
+                            .child(self.anchored(mic, BarMenu::Mic, false, cx))
+                            .child(self.icon_btn(
+                                "b-sys",
+                                if self.system_audio {
+                                    "volume-2"
+                                } else {
+                                    "volume-x"
+                                },
+                                if self.system_audio {
+                                    "System audio on"
+                                } else {
+                                    "System audio off"
+                                },
+                                self.system_audio,
+                                false,
+                                cx,
+                                |this, _, cx| {
+                                    this.system_audio = !this.system_audio;
+                                    let on = this.system_audio;
+                                    super::settings::update_settings(cx, |s| s.system_audio = on);
+                                    this.menu = None;
+                                    cx.notify();
+                                },
+                            ))
+                    })
+                    .when(self.mode != CaptureMode::Web, |d| {
+                        d.child(vdiv())
+                            .child(self.anchored(timer_btn, BarMenu::Timer, true, cx))
+                    }),
+            ))
             .child(vdiv())
             .child(
                 div()
@@ -1359,7 +1419,9 @@ impl Hud {
                 Ok(_) => {
                     let d2 = dir.clone();
                     let imp = cx
-                        .background_spawn(async move { store::import_recording(&d2, system, mic, framing) })
+                        .background_spawn(async move {
+                            store::import_recording(&d2, system, mic, framing)
+                        })
                         .await;
                     match imp {
                         Ok(_) => {

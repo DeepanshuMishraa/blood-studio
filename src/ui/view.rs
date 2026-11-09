@@ -354,7 +354,7 @@ impl Editor {
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(veil(7., Hover::Ink))
                             .child(
-                                icon("trash", 14.0, FAINT)
+                                icon("trash-fill", 16.0, FAINT)
                                     .group_hover("del", |s| s.text_color(c(DANGER))),
                             )
                             .tooltip(|window, cx| {
@@ -387,7 +387,7 @@ impl Editor {
                     .child(
                         ghost_btn("crop")
                             .when(self.crop_mode, |d| d.bg(ca(0xffffff14)))
-                            .child(icon("crop", 14.0, MUTED))
+                            .child(icon("crop-fill", 16.0, MUTED))
                             .child("Crop")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
                     )
@@ -447,13 +447,13 @@ impl Editor {
                             .flex()
                             .items_center()
                             .rounded(px(7.))
-                            .bg(c(ACCENT))
+                            .raised_on(BLUE)
                             .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(ON_ACCENT))
+                            .text_color(c(0xffffff))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(veil(7., Hover::Wash(c(ON_ACCENT))))
+                            .child(veil(7., Hover::Wash(c(0xffffff))))
                             .child("Done")
                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                     ),
@@ -657,19 +657,19 @@ impl Editor {
         let mut items: Vec<(Panel, &'static str, bool)> = if is_video {
             vec![]
         } else {
-            vec![(Panel::Zoom, "zoom-in", true)]
+            vec![(Panel::Zoom, "magnifying-glass-plus-fill", true)]
         };
-        items.push((Panel::Background, "wallpaper", true));
-        items.push((Panel::Window, "app-window-mac", true));
+        items.push((Panel::Background, "image-fill", true));
+        items.push((Panel::Window, "app-window-fill", true));
         let motion_items: Vec<(Panel, &'static str, bool)> = if is_video {
-            let mut v = vec![(Panel::Cursor, "mouse-pointer-2", true)];
+            let mut v = vec![(Panel::Cursor, "cursor-fill", true)];
             // No camera track, no camera panel: a greyed-out button would just be dead weight.
             if self.project.source.has_camera {
-                v.push((Panel::Camera, "webcam", true));
+                v.push((Panel::Camera, "webcam-fill", true));
             }
             v
         } else if motion {
-            vec![(Panel::Cursor, "mouse-pointer-2", true)]
+            vec![(Panel::Cursor, "cursor-fill", true)]
         } else {
             vec![]
         };
@@ -687,8 +687,8 @@ impl Editor {
                 let label = tip(panel);
                 div()
                     .id(("rail", panel as usize))
-                    .size(px(34.))
-                    .rounded(px(9.))
+                    .size(px(42.))
+                    .rounded(px(11.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -697,10 +697,10 @@ impl Editor {
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     })
                     .when(enabled, |d| {
-                        d.child(veil(9., Hover::Ink).selected(sel, STACK).disabled(sel))
+                        d.child(veil(11., Hover::Ink).selected(sel, BLUE).disabled(sel))
                     })
                     .when(!enabled, |d| d.opacity(0.35))
-                    .child(icon(name, 16.0, if sel { TEXT } else { FAINT }))
+                    .child(icon(name, 20.0, if sel { 0xffffff } else { FAINT }))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                     })
@@ -711,12 +711,19 @@ impl Editor {
                         }))
                     })
             };
-        let divider = || div().w(px(16.)).h(px(1.)).bg(ca(HAIRLINE)).my(px(2.));
+        let divider = || {
+            div()
+                .w(px(20.))
+                .h(px(2.))
+                .rounded_full()
+                .bg(ca(HAIRLINE))
+                .my(px(4.))
+        };
         let mut col = v_flex()
-            .gap(px(4.))
+            .gap(px(6.))
             .items_center()
-            .p(px(4.))
-            .rounded(px(13.))
+            .p(px(5.))
+            .rounded(px(16.))
             .bg(c(PANEL))
             .border_1()
             .border_color(ca(0xffffff0a))
@@ -732,7 +739,7 @@ impl Editor {
         }
         col = col
             .child(divider())
-            .child(rail_btn(cx, (Panel::Layout, "layout-template", true)));
+            .child(rail_btn(cx, (Panel::Layout, "layout-fill", true)));
         div().h_full().pt(px(8.)).pr(px(8.)).child(col)
     }
 }

@@ -29,10 +29,10 @@ pub const GREEN: u32 = 0x22c55e;
 pub const ORANGE: u32 = 0xf59e0b;
 pub const PURPLE: u32 = 0xa21caf;
 
-/// Timeline clip fills: one calm, flat tone per track (content colours, same in both themes).
-/// The video track stays neutral so the effect tracks above it carry the colour.
-pub const CLIP_VIDEO: u32 = 0x4a4a4f;
-pub const CLIP_ZOOM: u32 = 0xc8892e;
+/// Timeline transport and tool selection, the playhead and the primary (Done) button.
+pub const BLUE: u32 = 0x2f8cf6;
+
+/// Timeline clip fills (content colours, same in both themes).
 pub const CLIP_TEXT: u32 = 0x8467e0;
 pub const CLIP_CAMERA: u32 = 0x3a9a6c;
 
@@ -42,6 +42,19 @@ pub fn clip_fill(base: u32) -> Background {
         180.,
         linear_color_stop(raw(style::mix(base, 0xffffff, 0.08)), 0.),
         linear_color_stop(raw(base), 1.),
+    )
+}
+
+/// Left-to-right sweeps for the big effects and video bars.
+pub const SWEEP_ZOOM: (u32, u32) = (0xe8792c, 0xf8b934);
+pub const SWEEP_VIDEO: (u32, u32) = (0x3a7cf2, 0x5d9ff8);
+
+/// Fill for the big effects and video bars: `from` on the left to `to` on the right.
+pub fn clip_sweep((from, to): (u32, u32)) -> Background {
+    linear_gradient(
+        90.,
+        linear_color_stop(raw(from), 0.),
+        linear_color_stop(raw(to), 1.),
     )
 }
 

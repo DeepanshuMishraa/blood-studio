@@ -647,6 +647,81 @@ pub fn silence_spans(path: &Path, audio_stream: usize) -> Vec<(f64, f64)> {
     spans
 }
 
+/// Loudness envelope of a recording's audio for the timeline waveform.
+#[derive(Clone, Debug, Default)]
+pub struct AudioPeaks {
+    /// Peak level per `1 / PER_SEC` of source time, normalised so the loudest bucket is 1.
+    pub levels: Vec<f32>,
+}
+
+impl AudioPeaks {
+    pub const PER_SEC: f64 = 100.0;
+    const RATE: u32 = 4000;
+
+    /// Mix the file's `streams` audio tracks (system audio, mic) to mono and take the peak of
+    /// each bucket. `None` when there is no audio, ffmpeg is missing or decoding fails.
+    pub fn read(path: &Path, streams: usize) -> Option<AudioPeaks> {
+        if streams == 0 {
+            return None;
+        }
+        let ff = ffmpeg_path()?;
+        let mut cmd = Command::new(ff);
+        cmd.args(["-v", "error", "-nostdin", "-i"]).arg(path);
+        if streams == 1 {
+            cmd.args(["-map", "0:a:0"]);
+        } else {
+            let ins: String = (0..streams).map(|i| format!("[0:a:{i}]")).collect();
+            cmd.args([
+                "-filter_complex",
+                &format!("{ins}amix=inputs={streams}:normalize=0[a]"),
+                "-map",
+                "[a]",
+            ]);
+        }
+        let out = cmd
+            .args([
+                "-ac",
+                "1",
+                "-ar",
+                &Self::RATE.to_string(),
+                "-f",
+                "s16le",
+                "-",
+            ])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let per = (Self::RATE as f64 / Self::PER_SEC) as usize;
+        let mut levels: Vec<f32> = out
+            .stdout
+            .chunks_exact(2)
+            .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).abs())
+            .collect::<Vec<_>>()
+            .chunks(per)
+            .map(|c| c.iter().copied().fold(0.0, f32::max))
+            .collect();
+        // Quiet recordings still get a readable shape; near-silence stays flat.
+        let max = levels.iter().copied().fold(0.0, f32::max).max(0.05);
+        for l in &mut levels {
+            *l = (*l / max).sqrt();
+        }
+        Some(AudioPeaks { levels })
+    }
+
+    /// Loudest level within source seconds `a..b`.
+    pub fn level(&self, a: f64, b: f64) -> f32 {
+        let i = ((a * Self::PER_SEC).floor().max(0.0) as usize).min(self.levels.len());
+        let j = ((b * Self::PER_SEC).ceil().max(0.0) as usize).clamp(i, self.levels.len());
+        self.levels[i..j.max(i + 1).min(self.levels.len())]
+            .iter()
+            .copied()
+            .fold(0.0, f32::max)
+    }
+}
+
 // ------------------------------------------------------------------ frame reader
 
 /// YUV→RGB matrix for a limited-range 8-bit 4:2:0 stream, chosen the way ffmpeg's scaler
@@ -1016,5 +1091,18 @@ mod tests {
         assert_eq!(m.at(0.0).unwrap().data, vec![0, 64, 128, 255]);
         assert_eq!(m.at(1.0).unwrap().data, vec![1, 2, 3, 4]);
         let _ = std::fs::remove_file(dir);
+    }
+
+    #[test]
+    fn audio_level_takes_the_loudest_bucket_in_range() {
+        let p = AudioPeaks {
+            levels: vec![0.1, 0.9, 0.2, 0.4],
+        };
+        assert_eq!(p.level(0.0, 0.01), 0.1);
+        assert_eq!(p.level(0.0, 0.03), 0.9);
+        assert_eq!(p.level(0.02, 0.04), 0.4);
+        // Past the end, or an empty range at the end, is silent rather than a panic.
+        assert_eq!(p.level(0.04, 0.05), 0.0);
+        assert_eq!(p.level(5.0, 6.0), 0.0);
     }
 }

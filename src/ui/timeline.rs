@@ -8,7 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 const GUTTER_LABELS: f32 = 48.0;
 const GUTTER_PLAIN: f32 = 10.0;
-const ROW_H: f32 = 32.0;
+const ROW_H: f32 = 34.0;
+/// The effects and video bars: the two big tracks every recording has.
+const BAR_H: f32 = 52.0;
+const RULER_H: f32 = 24.0;
 /// Source seconds a zoom block added from the effects track lasts.
 const NEW_ZOOM_LEN: f64 = 1.8;
 /// Space before 0:00 so the first tick label and trim handle aren't clipped.
@@ -290,15 +293,15 @@ impl Editor {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .size(px(30.))
-            .rounded(px(8.))
+            .size(px(36.))
+            .rounded(px(10.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(8., Hover::Raise).selected(on, ACCENT))
-            .child(icon(name, 15.0, if on { ON_ACCENT } else { MUTED }))
+            .child(veil(10., Hover::Ink).selected(on, BLUE))
+            .child(icon(name, 18.0, if on { 0xffffff } else { MUTED }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
             })
@@ -315,15 +318,17 @@ impl Editor {
         let tl_tool = self.tl_tool;
 
         let toolbar = h_flex()
-            .h(px(44.))
+            .h(px(56.))
             .w_full()
             .px(px(10.))
+            .border_b_1()
+            .border_color(ca(HAIRLINE))
             .items_center()
             .gap_1()
             .child(
                 self.tl_tool_btn(
                     "tl-select",
-                    "mouse-pointer-2",
+                    "cursor-fill",
                     tl_tool == TlTool::Select,
                     "Select",
                 )
@@ -333,7 +338,7 @@ impl Editor {
                 })),
             )
             .child(
-                self.tl_tool_btn("tl-cut", "scissors", tl_tool == TlTool::Cut, "Cut (C)")
+                self.tl_tool_btn("tl-cut", "scissors-fill", tl_tool == TlTool::Cut, "Cut (C)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tl_tool = TlTool::Cut;
                         cx.notify();
@@ -341,42 +346,43 @@ impl Editor {
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
             .child(
-                self.tl_tool_btn("tl-text", "type", false, "Add text")
+                self.tl_tool_btn("tl-text", "text-aa-fill", false, "Add text")
                     .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
             )
             // Camera layouts only exist for recordings with a camera track.
             .when(self.project.source.has_camera, |d| {
                 d.child(
-                    self.tl_tool_btn("tl-layout", "layout-template", false, "Add camera layout")
+                    self.tl_tool_btn("tl-layout", "layout-fill", false, "Add camera layout")
                         .on_click(cx.listener(|this, _, _, cx| this.add_camera_clip(cx))),
                 )
             })
             .child(div().flex_1())
             .child(
                 div()
-                    .w(px(64.))
+                    .w(px(72.))
                     .mr_2()
                     .flex()
                     .justify_end()
-                    .text_size(px(T_SMALL))
-                    .text_color(c(MUTED))
+                    .font_family(MONO)
+                    .text_size(px(T_LABEL))
+                    .text_color(c(TEXT))
                     .child(fmt_time(self.playhead)),
             )
             .child(
-                self.tl_tool_btn("tl-prev", "skip-back", false, "Start")
+                self.tl_tool_btn("tl-prev", "skip-back-fill", false, "Start")
                     .on_click(cx.listener(|this, _, _, cx| this.seek(0.0, cx))),
             )
             .child(
                 self.tl_tool_btn(
                     "tl-play",
-                    if playing { "pause" } else { "play" },
+                    if playing { "pause-fill" } else { "play-fill" },
                     false,
                     "Play / Pause",
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
             )
             .child(
-                self.tl_tool_btn("tl-next", "skip-forward", false, "End")
+                self.tl_tool_btn("tl-next", "skip-forward-fill", false, "End")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let end = this.out_duration();
                         this.seek(end, cx)
@@ -384,19 +390,20 @@ impl Editor {
             )
             .child(
                 div()
-                    .w(px(64.))
+                    .w(px(72.))
                     .ml_2()
-                    .text_size(px(T_SMALL))
+                    .font_family(MONO)
+                    .text_size(px(T_LABEL))
                     .text_color(c(MUTED))
                     .child(fmt_time(total)),
             )
             .child(div().flex_1())
             .child(
-                self.tl_tool_btn("tl-undo", "undo-2", false, "Undo")
+                self.tl_tool_btn("tl-undo", "arrow-u-up-left-fill", false, "Undo")
                     .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
             )
             .child(
-                self.tl_tool_btn("tl-redo", "redo-2", false, "Redo")
+                self.tl_tool_btn("tl-redo", "arrow-u-up-right-fill", false, "Redo")
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
@@ -421,7 +428,7 @@ impl Editor {
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(veil(8., Hover::Raise))
-                        .child(icon("clock", 13.0, MUTED))
+                        .child(icon("clock-fill", 14.0, MUTED))
                         .child(
                             div()
                                 .text_size(px(T_SMALL))
@@ -445,7 +452,7 @@ impl Editor {
                 )
             })
             .child(
-                self.tl_tool_btn("tl-zout", "zoom-out", false, "Zoom out")
+                self.tl_tool_btn("tl-zout", "magnifying-glass-minus-fill", false, "Zoom out")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let pps = this.tl_px_per_sec / 1.25;
                         this.set_tl_zoom(pps, cx);
@@ -473,7 +480,7 @@ impl Editor {
                     ),
             )
             .child(
-                self.tl_tool_btn("tl-zin", "zoom-in", false, "Zoom in")
+                self.tl_tool_btn("tl-zin", "magnifying-glass-plus-fill", false, "Zoom in")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let pps = this.tl_px_per_sec * 1.25;
                         this.set_tl_zoom(pps, cx);
@@ -512,7 +519,7 @@ impl Editor {
                 .pb(px(2.))
                 .child(
                     div()
-                        .text_size(px(T_MICRO))
+                        .text_size(px(T_SMALL))
                         .text_color(c(FAINT))
                         .child(label),
                 )
@@ -535,8 +542,8 @@ impl Editor {
                     ("zoom", i),
                     self.x_of(s),
                     (e - s) as f32 * pps,
-                    CLIP_ZOOM,
-                    Some("zoom-in"),
+                    clip_sweep(SWEEP_ZOOM),
+                    Some("magnifying-glass-plus-fill"),
                     Some(format!("{:.1}x", b.scale)),
                     matches!(self.sel, Some(Sel::Zoom(x)) if x == i),
                     cx,
@@ -586,8 +593,8 @@ impl Editor {
                     ("text", id as usize),
                     self.x_of(s),
                     (e - s) as f32 * pps,
-                    CLIP_TEXT,
-                    Some("type"),
+                    clip_fill(CLIP_TEXT),
+                    Some("text-aa-fill"),
                     Some(label),
                     matches!(self.sel, Some(Sel::Text(x)) if x == id),
                     cx,
@@ -616,8 +623,8 @@ impl Editor {
                     ("clip", i),
                     self.x_of(cl.start),
                     (cl.end - cl.start) as f32 * pps,
-                    CLIP_CAMERA,
-                    Some("layout-template"),
+                    clip_fill(CLIP_CAMERA),
+                    Some("layout-fill"),
                     Some(layout_name(cl.layout).to_string()),
                     matches!(self.sel, Some(Sel::CamClip(x)) if x == i),
                     cx,
@@ -643,6 +650,26 @@ impl Editor {
             let x = self.x_of(acc);
             let w = (len as f32 * pps).max(8.0);
             let still = !self.is_video();
+            // Recordings with sound show their waveform; silent ones stay a plain bar.
+            let wave = self.audio_peaks.clone().filter(|_| !still).map(|peaks| {
+                const STEP: f32 = 3.0;
+                let n = (w / STEP).floor().max(0.0) as usize;
+                let span = s.end - s.start;
+                let bars = (0..n).map(move |k| {
+                    let a = s.start + span * (k as f64 / n as f64);
+                    let b = s.start + span * ((k + 1) as f64 / n as f64);
+                    let h = (peaks.level(a, b) * (BAR_H - 14.0)).max(1.5);
+                    div()
+                        .absolute()
+                        .left(px(k as f32 * STEP))
+                        .top(px((BAR_H - h) / 2.0))
+                        .w(px(2.))
+                        .h(px(h))
+                        .rounded_full()
+                        .bg(ca(0xffffff40))
+                });
+                div().absolute().size_full().children(bars)
+            });
             seg_els.push(
                 div()
                     .id(("segment", i))
@@ -651,11 +678,12 @@ impl Editor {
                     .top_0()
                     .w(px(w))
                     .h_full()
-                    .rounded(px(8.))
+                    .rounded(px(10.))
                     .overflow_hidden()
                     .border_2()
                     .border_color(if sel { c(0xffffff) } else { ca(0x00000000) })
-                    .bg(clip_fill(if still { 0x2f86ff } else { CLIP_VIDEO }))
+                    .bg(clip_sweep(SWEEP_VIDEO))
+                    .children(wave)
                     .when(still, |d| {
                         d.child(
                             h_flex()
@@ -665,7 +693,7 @@ impl Editor {
                                 .items_center()
                                 .justify_end()
                                 .gap(px(10.))
-                                .text_size(px(T_MICRO))
+                                .text_size(px(T_SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(0xffffff))
                                 .child(format!("{:.1}s", len))
@@ -682,13 +710,13 @@ impl Editor {
                                 .size_full()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(5.))
-                                .text_size(px(T_MICRO))
+                                .gap(px(6.))
+                                .text_size(px(T_SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(0xffffff))
-                                .child(icon("video", 11.0, 0xffffff))
+                                .child(icon("video-camera-fill", 14.0, 0xffffff))
                                 .child(format!("{:.1}s", len))
-                                .child(icon("gauge", 11.0, 0xffffff))
+                                .child(icon("gauge-fill", 14.0, 0xffffff))
                                 .child(format!("{}x", s.speed)),
                         )
                     })
@@ -788,9 +816,9 @@ impl Editor {
                     .top(px(2.))
                     .bottom(px(2.))
                     .w(px((end - t) as f32 * pps))
-                    .rounded(px(8.))
-                    .opacity(0.75)
-                    .bg(clip_fill(CLIP_ZOOM))
+                    .rounded(px(10.))
+                    .opacity(0.6)
+                    .bg(clip_sweep(SWEEP_ZOOM))
                     .shadow_sm()
             })
         });
@@ -832,8 +860,9 @@ impl Editor {
             .relative()
             .w_full()
             .pr(px(10.))
-            .pb(px(12.))
-            .gap(px(6.))
+            .pt(px(4.))
+            .pb(px(14.))
+            .gap(px(8.))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
                 let max = this.max_scroll();
@@ -847,7 +876,7 @@ impl Editor {
                     .size_full()
                     .children(ticks)
                     .into_any_element(),
-                20.0,
+                RULER_H,
             ))
             .when(has_texts, |d| {
                 d.child(row(
@@ -887,7 +916,7 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(T_MICRO))
+                                .text_size(px(T_SMALL))
                                 .text_color(c(FAINT))
                                 .child("Click or drag to add motion effects"),
                         )
@@ -928,7 +957,7 @@ impl Editor {
                     .children(ghost)
                     .children(blocks)
                     .into_any_element(),
-                ROW_H,
+                BAR_H,
             ))
             .child(row(
                 "",
@@ -937,7 +966,7 @@ impl Editor {
                     .size_full()
                     .children(seg_els)
                     .into_any_element(),
-                42.0,
+                BAR_H,
             ))
             .child(
                 // Scrub surface + playhead share the area right of the gutter.
@@ -955,7 +984,7 @@ impl Editor {
                             .left_0()
                             .right_0()
                             .top_0()
-                            .h(px(20.))
+                            .h(px(RULER_H + 4.0))
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -970,32 +999,37 @@ impl Editor {
                     .child(
                         div()
                             .absolute()
-                            .left(px(ph_x))
-                            .top_0()
-                            .bottom(px(12.))
-                            .w(px(1.5))
-                            .bg(c(ACCENT))
+                            .left(px(ph_x - 1.0))
+                            .top(px(4.))
+                            .bottom(px(14.))
+                            .w(px(2.))
+                            .bg(c(BLUE))
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(1.))
-                                    .left(px(-5.))
-                                    .w(px(11.))
-                                    .h(px(14.))
-                                    .rounded(px(4.))
-                                    .raised_on(ACCENT),
+                                    .top(px(4.))
+                                    .left(px(-6.))
+                                    .w(px(14.))
+                                    .h(px(18.))
+                                    .rounded(px(5.))
+                                    .raised_on(BLUE),
                             ),
                     ),
             );
 
-        v_flex()
-            .w_full()
-            .flex_none()
-            .bg(c(BASE))
-            .border_t_1()
-            .border_color(ca(HAIRLINE))
-            .child(toolbar)
-            .child(tracks)
+        // Its own card under the canvas, like the inspector beside it.
+        div().w_full().flex_none().px(px(12.)).pb(px(12.)).child(
+            v_flex()
+                .w_full()
+                .rounded(px(14.))
+                .bg(c(PANEL))
+                .border_1()
+                .border_color(ca(0xffffff0a))
+                .shadow(style::float())
+                .overflow_hidden()
+                .child(toolbar)
+                .child(tracks),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1004,7 +1038,7 @@ impl Editor {
         id: (&'static str, usize),
         x: f32,
         w: f32,
-        base: u32,
+        fill: gpui_kit::Background,
         glyph: Option<&'static str>,
         label: Option<String>,
         selected: bool,
@@ -1021,7 +1055,7 @@ impl Editor {
             .top(px(2.))
             .w(px(w.max(10.)))
             .bottom(px(2.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .overflow_hidden()
             .border_2()
             .border_color(if selected {
@@ -1029,7 +1063,7 @@ impl Editor {
             } else {
                 ca(0x00000000)
             })
-            .bg(clip_fill(base))
+            .bg(fill)
             .shadow(style::lift())
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
@@ -1041,13 +1075,13 @@ impl Editor {
                     .px(px(14.))
                     .items_center()
                     .justify_center()
-                    .gap_1()
+                    .gap(px(6.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(T_MICRO))
+                    .text_size(px(T_SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(0xffffff))
-                    .children(glyph.map(|g| icon(g, 11.0, 0xffffff)))
+                    .children(glyph.map(|g| icon(g, 14.0, 0xffffff)))
                     .children(label),
             )
             .child(
