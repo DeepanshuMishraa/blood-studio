@@ -226,9 +226,10 @@ func streamConfig(_ t: Target, fps: Int) -> SCStreamConfiguration {
     return c
 }
 
-/// Paints the purple "sharing" pill macOS draws over a captured window's traffic lights with
-/// the title bar colour beside it. Looks for the pill's purple in the top-left corner (its
-/// position follows the window's traffic lights) and leaves the frame alone when absent.
+/// Replaces the purple "sharing" pill macOS draws over a captured window's traffic lights:
+/// paints it with the title bar colour beside it, then redraws the traffic lights it hid.
+/// Looks for the pill's purple in the top-left corner (its position follows the window's
+/// traffic lights) and leaves the frame alone when absent.
 func maskSharingPill(_ pb: CVPixelBuffer, pointsWide: CGFloat) {
     guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
         CVPixelBufferLockBaseAddress(pb, []) == kCVReturnSuccess
@@ -266,6 +267,30 @@ func maskSharingPill(_ pb: CVPixelBuffer, pointsWide: CGFloat) {
             let o = y * row + x * 4
             if base[o + 3] == 0 { continue }  // keep the window's transparent corner
             base[o] = fill.0; base[o + 1] = fill.1; base[o + 2] = fill.2; base[o + 3] = fill.3
+        }
+    }
+    // The pill wraps the three buttons (12 pt wide, 20 pt apart), so centre them on it.
+    let cx = CGFloat(minX + maxX) / 2, cy = CGFloat(minY + maxY) / 2
+    let r = 6 * s
+    // Close, minimise, zoom as (b, g, r).
+    let colors: [(CGFloat, CGFloat, CGFloat)] = [(0x57, 0x5F, 0xFF), (0x2E, 0xBC, 0xFE), (0x3F, 0xC8, 0x28)]
+    for (i, c) in colors.enumerated() {
+        let bx = cx + CGFloat(i - 1) * 20 * s
+        let xa = max(0, Int(bx - r - 1)), xb = min(w - 1, Int(bx + r + 1))
+        let ya = max(0, Int(cy - r - 1)), yb = min(h - 1, Int(cy + r + 1))
+        guard xa <= xb, ya <= yb else { continue }
+        for y in ya...yb {
+            for x in xa...xb {
+                let d = hypot(CGFloat(x) + 0.5 - bx, CGFloat(y) + 0.5 - cy)
+                // Anti-aliased edge: full inside, fading over the last pixel.
+                let a = min(1, max(0, r + 0.5 - d))
+                if a <= 0 { continue }
+                let o = y * row + x * 4
+                func mix(_ dst: UInt8, _ src: CGFloat) -> UInt8 {
+                    UInt8((CGFloat(dst) * (1 - a) + src * a).rounded())
+                }
+                base[o] = mix(base[o], c.0); base[o + 1] = mix(base[o + 1], c.1); base[o + 2] = mix(base[o + 2], c.2)
+            }
         }
     }
 }

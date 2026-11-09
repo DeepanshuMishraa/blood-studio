@@ -175,6 +175,8 @@ pub enum Popup {
 /// An ffmpeg process playing the preview's audio; stopped when dropped.
 struct PreviewAudio {
     started: Instant,
+    /// Segments the audio was rendered with; a trim or speed change mid-play restarts it.
+    segments: Vec<Segment>,
     child: std::process::Child,
 }
 
@@ -624,12 +626,23 @@ impl Editor {
     /// Keep the audio player in step with `playing`: (re)start it when a play run starts or
     /// the playhead jumps, stop it when playback stops.
     fn sync_preview_audio(&mut self) {
+        // The running audio still follows the old timeline after a speed or trim edit, so
+        // start a new run from the playhead to bring it back in step with the video.
+        if let (Some(_), Some(a)) = (self.playing, &self.preview_audio) {
+            if a.segments != self.project.segments {
+                self.playing = Some((Instant::now(), self.playhead));
+            }
+        }
         let want = self.playing.filter(|_| self.is_video());
         match (want, &self.preview_audio) {
             (Some((started, _)), Some(a)) if a.started == started => {}
             (Some((started, from)), _) => {
                 self.preview_audio = export::spawn_preview_audio(&self.dir, &self.project, from)
-                    .map(|child| PreviewAudio { started, child });
+                    .map(|child| PreviewAudio {
+                        started,
+                        segments: self.project.segments.clone(),
+                        child,
+                    });
             }
             (None, Some(_)) => self.preview_audio = None,
             (None, None) => {}

@@ -403,12 +403,15 @@ fn audio_graph_from(p: &Project, input: usize, has_clicks: bool, from: f64) -> O
         for (i, seg) in p.segments.iter().enumerate() {
             // The mic often starts a second or two after the video. Pad the gap with silence
             // first; trimming on its own would shift the voice early and out of sync.
+            // atempo comes out a few ms short; padding/trimming to the exact output length
+            // stops that error from accumulating across segments and drifting from the video.
             g.push_str(&format!(
-                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{}{}[s{n}_{i}];",
+                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{},apad=whole_dur={len:.4},atrim=end={len:.4}{}[s{n}_{i}];",
                 seg.start,
                 seg.end,
                 atempo_chain(seg.speed),
-                join_fades(p, i)
+                join_fades(p, i),
+                len = seg.out_len(),
             ));
             seg_labels.push_str(&format!("[s{n}_{i}]"));
         }
@@ -1086,6 +1089,33 @@ mod tests {
         let g = audio_graph_from(&p, 0, false, 0.0).unwrap();
         assert_eq!(g.matches("afade=t=out:st=1.9600:d=0.0400").count(), 2);
         assert_eq!(g.matches("afade=t=in:d=0.0400").count(), 2);
+    }
+
+    #[test]
+    fn audio_segments_hold_exact_output_length() {
+        let mut p = Project::new(
+            "t".into(),
+            Source {
+                kind: SourceKind::Recording,
+                width: 10,
+                height: 10,
+                fps: 30.0,
+                duration: 6.0,
+                has_camera: false,
+                camera_offset: 0.0,
+                has_system_audio: true,
+                has_mic: false,
+                points_w: 10.0,
+                points_h: 10.0,
+            },
+        );
+        assert!(p.split_at(2.0));
+        p.segments[1].speed = 4.0;
+        let g = audio_graph(&p, false).unwrap();
+        // atempo ends each segment a little short; padding and trimming to the segment's
+        // output length keeps later segments from drifting ahead of the video.
+        assert!(g.contains("atempo=1.0000,apad=whole_dur=2.0000,atrim=end=2.0000"));
+        assert!(g.contains("atempo=2.0000,apad=whole_dur=1.0000,atrim=end=1.0000"));
     }
 }
 
