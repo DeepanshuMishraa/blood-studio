@@ -6,6 +6,7 @@ mod device;
 mod export;
 mod fetch;
 mod hotkeys;
+mod mcp;
 mod media;
 mod menubar;
 mod preview;
@@ -121,6 +122,8 @@ fn main() {
             }]);
             cx.set_global(app::AppState::new());
             app::ensure_thumbs(cx.global::<app::AppState>().res.clone());
+            // Bundled MCP server: lets a local agent drive the app.
+            mcp::start(cx);
             // The menu bar item keeps the app running after its last window closes.
             menubar::install();
             let (loaded, problem) = settings::Settings::load();

@@ -3,7 +3,7 @@
 use super::editor::*;
 use super::inspector::ColorTarget;
 use super::*;
-use crate::export::{ImageFormat, Quality, Resolution, VideoFormat};
+use crate::export::{ImageFormat, Resolution, VideoFormat};
 use crate::project::Fill;
 use crate::project::*;
 use gpui_kit::component::input::Input;
@@ -1142,7 +1142,7 @@ impl Editor {
                     })),
             )
             .when(self.fps_menu, |d| {
-                // Deferred so it paints above the Quality/Resolution rows laid out after it.
+                // Deferred so it paints above the Resolution row laid out after it.
                 d.child(deferred(motion::pop_in(
                     "fps-menu-in",
                     v_flex()
@@ -1177,23 +1177,10 @@ impl Editor {
                         })),
                 )))
             });
-        let quality = self.export_seg(
-            "vq",
-            [
-                ("High", s.quality == Quality::High),
-                ("Medium", s.quality == Quality::Medium),
-                ("Low", s.quality == Quality::Low),
-            ],
-            cx,
-            |this, i, cx| {
-                this.export_settings.quality = [Quality::High, Quality::Medium, Quality::Low][i];
-                cx.notify();
-            },
-        );
         let resolution = self.export_seg(
             "vres",
             [
-                ("Auto", res == Resolution::Auto),
+                ("480p", res == Resolution::P480),
                 ("720p", res == Resolution::P720),
                 ("1080p", res == Resolution::P1080),
                 ("4K", res == Resolution::P2160),
@@ -1201,7 +1188,7 @@ impl Editor {
             cx,
             |this, i, cx| {
                 this.export_res = [
-                    Resolution::Auto,
+                    Resolution::P480,
                     Resolution::P720,
                     Resolution::P1080,
                     Resolution::P2160,
@@ -1282,7 +1269,6 @@ impl Editor {
                             .child(Self::export_field("Format", fmt))
                             .child(Self::export_field("Frame rate", fps_btn)),
                     )
-                    .child(Self::export_field("Quality", quality))
                     .child(Self::export_field("Resolution", resolution)),
             )
             .child(

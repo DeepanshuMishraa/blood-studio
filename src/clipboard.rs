@@ -2,7 +2,7 @@
 //! round trip, which failed silently from the app bundle.
 
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardWriting};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,19 @@ impl std::fmt::Display for ClipboardError {
 }
 
 impl std::error::Error for ClipboardError {}
+
+/// Put plain text on the clipboard.
+pub fn copy_string(text: &str) -> Result<(), ClipboardError> {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: NSPasteboardTypeString is an immutable AppKit constant.
+    let ok = pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    if ok {
+        Ok(())
+    } else {
+        Err(ClipboardError::Rejected { what: "text" })
+    }
+}
 
 /// Put PNG image data on the clipboard so it pastes as a picture.
 pub fn copy_png(png: &Path) -> Result<(), ClipboardError> {

@@ -610,21 +610,32 @@ mod tests {
     #[test]
     #[ignore]
     fn thumbnails() {
+        // Product shot: white studio sweep, a slight three-quarter turn, wallpaper on screen.
+        let wall = image::open(assets().join("ui/wallpaper-001.jpg"))
+            .expect("wallpaper")
+            .to_rgba8();
+        let mut video = tiny_skia::Pixmap::new(wall.width(), wall.height()).expect("video");
+        video.data_mut().copy_from_slice(wall.as_raw());
+        let crop = (0.0, 0.0, wall.width() as f32, wall.height() as f32);
         for k in Kind::ALL {
             let r = rig(&assets(), k).expect("loads");
             let (lo, hi) = r.frame(0.0);
-            let canvas = (192, 192);
+            let canvas = (600, 600);
             let view = raster::View {
                 canvas,
-                frame: (12.0, 12.0, 168.0, 168.0),
+                frame: (50.0, 36.0, 500.0, 512.0),
                 bounds: (lo, hi),
-                tilt: (0.0, 0.0, 0.0),
+                tilt: (4.0, -18.0, 0.0),
             };
-            let s = Shot::render(&r, 0.0, view, None).expect("renders");
+            let shadow = raster::ShadowSpec {
+                opacity: 0.28,
+                blur: 26.0,
+                offset: (0.0, 18.0),
+            };
+            let s = Shot::render(&r, 0.0, view, Some(shadow)).expect("renders");
             let mut pm = tiny_skia::Pixmap::new(canvas.0, canvas.1).expect("canvas");
-            let mut video = tiny_skia::Pixmap::new(90, 160).expect("video");
-            video.fill(tiny_skia::Color::from_rgba8(28, 28, 32, 255));
-            s.composite(&mut pm, Some(&video), (0.0, 0.0, 90.0, 160.0));
+            pm.fill(tiny_skia::Color::from_rgba8(246, 246, 247, 255));
+            s.composite(&mut pm, Some(&video), crop);
             pm.save_png(assets().join(thumb_rel(k))).expect("png");
         }
     }

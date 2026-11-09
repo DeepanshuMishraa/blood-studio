@@ -430,12 +430,22 @@ pub fn parse(bytes: &[u8]) -> Result<Model, GlbError> {
         .map(|m| {
             let pbr = &m.pbr_metallic_roughness;
             let f = pbr.base_color_factor.unwrap_or([1.0; 4]);
+            // The phones' black front glass (bezel, island, camera rings) is exported matte or
+            // with no roughness (glTF default 1.0); under the studio lights a matte near-black
+            // surface reads grey. Untextured near-black parts are glass: keep them glossy so
+            // they read black.
+            let glass = pbr.base_color_texture.is_none() && f[0].max(f[1]).max(f[2]) < 0.02;
+            let roughness = pbr.roughness_factor.unwrap_or(1.0);
             Material {
                 name: m.name.clone(),
                 base: Vec4::from_array(f),
                 texture: pbr.base_color_texture.as_ref().map(|t| t.index),
                 metallic: pbr.metallic_factor.unwrap_or(1.0),
-                roughness: pbr.roughness_factor.unwrap_or(1.0),
+                roughness: if glass {
+                    roughness.min(0.08)
+                } else {
+                    roughness
+                },
                 clearcoat: m
                     .extensions
                     .clearcoat
