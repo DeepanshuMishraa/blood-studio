@@ -854,8 +854,11 @@ impl Editor {
         items: [(&'static str, bool); N],
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        // The id scopes the sliding pill's animation state to this control; without it every
+        // control in the dialog shares one pill state and they drag each other around.
         h_flex()
+            .id(id)
             .w_full()
             .h(px(36.))
             .p(px(3.))

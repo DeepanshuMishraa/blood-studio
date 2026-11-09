@@ -136,6 +136,7 @@ impl Editor {
         on: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         h_flex()
+            .id(id)
             .gap(px(2.))
             .p(px(2.))
             .w_full()
