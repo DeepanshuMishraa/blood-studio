@@ -147,11 +147,14 @@ impl Editor {
 
     pub fn delete_selected_timeline_item(&mut self, cx: &mut Context<Self>) {
         match self.sel.take() {
-            Some(Sel::Zoom(i)) => self.edit(cx, |p| {
-                if i < p.zoom.blocks.len() {
-                    p.zoom.blocks.remove(i);
-                }
-            }),
+            Some(Sel::Zoom(i)) => {
+                self.keyframe_end = None;
+                self.edit(cx, |p| {
+                    if i < p.zoom.blocks.len() {
+                        p.zoom.blocks.remove(i);
+                    }
+                })
+            }
             Some(Sel::Text(id)) => self.edit(cx, |p| p.annotations.retain(|a| a.id != id)),
             Some(Sel::CamClip(i)) => self.edit(cx, |p| {
                 if i < p.camera.clips.len() {
@@ -579,7 +582,10 @@ impl Editor {
                     (e - s) as f32 * pps,
                     clip_sweep(SWEEP_ZOOM),
                     Some("magnifying-glass-plus-fill"),
-                    Some(format!("{:.1}x", b.scale)),
+                    Some(match b.to {
+                        Some(k) => format!("{:.1}x → {:.1}x", b.scale, k.scale),
+                        None => format!("{:.1}x", b.scale),
+                    }),
                     matches!(self.sel, Some(Sel::Zoom(x)) if x == i),
                     cx,
                     move |this, grab, cx| {
@@ -594,6 +600,50 @@ impl Editor {
                     },
                     Some((Sel::Zoom(i), Popup::Zoom(i))),
                 ))
+            })
+            .collect::<Vec<_>>();
+        // Keyframe diamonds on effects that travel; click one to edit that keyframe.
+        let keys = self
+            .project
+            .zoom
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.to.is_some())
+            .flat_map(|(i, b)| {
+                [KeyframeSide::Start, KeyframeSide::End].map(|side| {
+                    let x = self.x_of(self.src_to_out(crate::timeline::keyframe_time(b, side)));
+                    let on = matches!(self.sel, Some(Sel::Zoom(x)) if x == i)
+                        && self.keyframe_side(i) == side;
+                    let size = if on { 11.0 } else { 9.0 };
+                    div()
+                        .id(("zoom-key", i * 2 + side as usize))
+                        .absolute()
+                        .left(px(x - 7.))
+                        .bottom(px(5.))
+                        .size(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon(
+                            "keyframe-fill",
+                            size,
+                            if on { 0xffffff } else { 0xfff3d6 },
+                        ))
+                        .opacity(if on { 1.0 } else { 0.75 })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                // A keyframe is not a grab handle for moving the block.
+                                cx.stop_propagation();
+                                haptic::tap();
+                                this.sel = Some(Sel::Zoom(i));
+                                this.panel = Panel::Zoom;
+                                this.pick_keyframe(i, side, cx);
+                            }),
+                        )
+                })
             })
             .collect::<Vec<_>>();
         // Text clips.
@@ -839,16 +889,26 @@ impl Editor {
                     .iter()
                     .any(|b| self.src_to_out(b.start) < end && self.src_to_out(b.end) > t);
                 (end - t > 0.3 && !overlaps).then(|| {
+                    let w = (end - t) as f32 * pps;
+                    // What a click here adds: a block that zooms, pans and tilts.
+                    let glyphs = ["effect-zoom-fill", "effect-move-fill", "effect-tilt-fill"];
                     div()
                         .absolute()
                         .left(px(self.x_of(t)))
                         .top(px(2.))
                         .bottom(px(2.))
-                        .w(px((end - t) as f32 * pps))
+                        .w(px(w))
                         .rounded(px(10.))
-                        .opacity(0.6)
+                        .opacity(0.9)
                         .bg(clip_sweep(SWEEP_ZOOM))
-                        .shadow_sm()
+                        .shadow(style::lift())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(18.))
+                        .when(w >= 96.0, |d| {
+                            d.children(glyphs.map(|g| icon(g, 16.0, 0xffffff)))
+                        })
                 })
             });
 
@@ -1025,6 +1085,7 @@ impl Editor {
                     )
                     .children(ghost)
                     .children(blocks)
+                    .children(keys)
                     .into_any_element(),
                 BAR_H,
             ))
@@ -1328,7 +1389,7 @@ impl Editor {
         }
     }
 
-    /// Apply the copied scale and focus to block `i`, keeping its timing.
+    /// Apply the copied scale, focus and end keyframe to block `i`, keeping its timing.
     pub fn paste_zoom(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(src) = self.zoom_clipboard else {
             return;
@@ -1337,6 +1398,7 @@ impl Editor {
             if let Some(b) = p.zoom.blocks.get_mut(i) {
                 b.scale = src.scale;
                 b.focus = src.focus;
+                b.to = src.to;
             }
         });
     }

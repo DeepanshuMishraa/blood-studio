@@ -214,8 +214,9 @@ impl Param {
         }
     }
 
-    /// The value on a zoom block, for the controls a motion effect owns. None: not a block control.
-    pub fn get_block(self, b: &ZoomBlock) -> Option<f32> {
+    /// The value on a zoom keyframe, for the controls a motion effect owns. None: not a
+    /// keyframe control.
+    pub fn get_keyframe(self, b: &Keyframe) -> Option<f32> {
         use Param::*;
         match self {
             ZoomScale => Some(b.scale),
@@ -228,8 +229,8 @@ impl Param {
         }
     }
 
-    /// Write a block control. Returns false (and changes nothing) for other controls.
-    pub fn set_block(self, b: &mut ZoomBlock, v: f32) -> bool {
+    /// Write a keyframe control. Returns false (and changes nothing) for other controls.
+    pub fn set_keyframe(self, b: &mut Keyframe, v: f32) -> bool {
         use Param::*;
         let (lo, hi) = self.range();
         let v = v.clamp(lo, hi);
@@ -243,6 +244,12 @@ impl Param {
             _ => return false,
         }
         true
+    }
+
+    /// Whether this control belongs to a zoom keyframe rather than the whole project.
+    pub fn is_keyframe(self) -> bool {
+        self.get_keyframe(&ZoomBlock::default().start_keyframe())
+            .is_some()
     }
 
     /// Whether changing this control changes how the cursor spring behaves (needs a track rebuild).
@@ -337,15 +344,15 @@ mod tests {
     }
 
     #[test]
-    fn block_controls_write_the_block_only() {
-        let mut b = ZoomBlock::default();
-        assert!(Param::RotY.set_block(&mut b, 25.0));
-        assert!(Param::PosX.set_block(&mut b, 9999.0));
+    fn keyframe_controls_write_the_keyframe_only() {
+        let mut b = ZoomBlock::default().start_keyframe();
+        assert!(Param::RotY.set_keyframe(&mut b, 25.0));
+        assert!(Param::PosX.set_keyframe(&mut b, 9999.0));
         assert_eq!(b.rotation.y, 25.0);
         assert_eq!(b.position.0, 1500.0);
-        assert_eq!(Param::PosX.get_block(&b), Some(1500.0));
-        assert!(!Param::Padding.set_block(&mut b, 10.0));
-        assert_eq!(Param::Padding.get_block(&b), None);
+        assert_eq!(Param::PosX.get_keyframe(&b), Some(1500.0));
+        assert!(!Param::Padding.set_keyframe(&mut b, 10.0));
+        assert_eq!(Param::Padding.get_keyframe(&b), None);
     }
 
     #[test]

@@ -233,6 +233,8 @@ pub struct Editor {
     /// Open dropdown of the floating text toolbar.
     pub text_menu: Option<super::tools::TextMenu>,
     pub sel: Option<Sel>,
+    /// Zoom block whose end keyframe the inspector edits; any other block edits its start.
+    pub keyframe_end: Option<usize>,
     pub tl_px_per_sec: f32,
     pub tl_scroll: f32,
     /// Output time under the mouse in the empty part of the effects track; drives the add-effect ghost.
@@ -415,6 +417,7 @@ impl Editor {
             editing_text: None,
             text_menu: None,
             sel: None,
+            keyframe_end: None,
             tl_px_per_sec: 120.0,
             tl_scroll: 0.0,
             tl_hover: None,
@@ -570,6 +573,82 @@ impl Editor {
         }
     }
 
+    /// Which keyframe of block `i` the inspector edits.
+    /// Global effects only have a start.
+    pub fn keyframe_side(&self, i: usize) -> KeyframeSide {
+        let keyframed = self
+            .project
+            .zoom
+            .blocks
+            .get(i)
+            .is_some_and(|b| b.to.is_some());
+        if keyframed && self.keyframe_end == Some(i) {
+            KeyframeSide::End
+        } else {
+            KeyframeSide::Start
+        }
+    }
+
+    /// Edit block `i`'s `side` keyframe from now on, and park the playhead where it shows.
+    pub fn pick_keyframe(&mut self, i: usize, side: KeyframeSide, cx: &mut Context<Self>) {
+        self.keyframe_end = (side == KeyframeSide::End).then_some(i);
+        self.show_keyframe(i, cx);
+        cx.notify();
+    }
+
+    /// Edit the keyframe of block `i` the inspector is on.
+    pub fn edit_keyframe(
+        &mut self,
+        i: usize,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Keyframe),
+    ) {
+        let side = self.keyframe_side(i);
+        self.edit_continuing(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.edit_keyframe(side, f);
+            }
+        });
+    }
+
+    pub fn swap_keyframes(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.edit(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.swap_keyframes();
+            }
+        });
+        self.show_keyframe(i, cx);
+    }
+
+    /// Switch block `i` between Global (one framing for the whole effect) and Keyframes
+    /// (glides from a start to an end). A new end starts as a copy of the start; going Global
+    /// keeps the start framing and drops the end.
+    pub fn set_keyframed(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
+        self.edit(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.to = on.then(|| b.to.unwrap_or_else(|| b.start_keyframe()));
+            }
+        });
+        self.pick_keyframe(i, KeyframeSide::Start, cx);
+    }
+
+    /// Auto: the keyframe being edited follows the cursor. Manual: it looks at a pinned point,
+    /// starting from the centre. Each keyframe keeps its own choice.
+    pub fn set_keyframe_auto(&mut self, i: usize, auto: bool, cx: &mut Context<Self>) {
+        let side = self.keyframe_side(i);
+        self.edit(cx, |p| {
+            if let Some(b) = p.zoom.blocks.get_mut(i) {
+                b.edit_keyframe(side, |k| {
+                    k.focus = match (auto, k.focus) {
+                        (true, _) => None,
+                        (false, Some(f)) => Some(f),
+                        (false, None) => Some((0.5, 0.5)),
+                    }
+                });
+            }
+        });
+    }
+
     pub fn set_easing(&mut self, i: usize, e: Easing, cx: &mut Context<Self>) {
         self.edit(cx, |p| {
             if let Some(b) = p.zoom.blocks.get_mut(i) {
@@ -579,22 +658,30 @@ impl Editor {
     }
 
     /// A control's current value: the selected effect's own value when it has one, else the base.
+    /// Values come from the keyframe being edited.
     pub fn param_value(&self, p: Param) -> f32 {
         self.effect_sel()
-            .and_then(|i| self.project.zoom.blocks.get(i))
-            .and_then(|b| p.get_block(b))
+            .and_then(|i| {
+                let side = self.keyframe_side(i);
+                self.project.zoom.blocks.get(i).map(|b| b.keyframe(side))
+            })
+            .and_then(|k| p.get_keyframe(&k))
             .unwrap_or_else(|| p.get(&self.project))
     }
 
     pub fn set_param(&mut self, p: Param, v: f32, cx: &mut Context<Self>) {
-        let effect = self.effect_sel();
-        self.edit_continuing(cx, |pr| {
-            let on_block = effect
-                .and_then(|i| pr.zoom.blocks.get_mut(i))
-                .is_some_and(|b| p.set_block(b, v));
-            if !on_block {
-                p.set(pr, v);
+        let effect = self.effect_sel().map(|i| (i, self.keyframe_side(i)));
+        // Only keyframe controls go to the effect; the rest stay project-wide.
+        let on_effect = effect.filter(|_| p.is_keyframe());
+        self.edit_continuing(cx, |pr| match on_effect {
+            Some((i, side)) => {
+                if let Some(b) = pr.zoom.blocks.get_mut(i) {
+                    b.edit_keyframe(side, |k| {
+                        p.set_keyframe(k, v);
+                    });
+                }
             }
+            None => p.set(pr, v),
         });
     }
 
@@ -649,11 +736,27 @@ impl Editor {
         }
     }
 
-    /// Park the playhead where zoom block `i` is fully zoomed in, so edits show live.
+    /// Park the playhead on the keyframe of block `i` being edited, so edits show live.
+    pub fn show_keyframe(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(b) = self.project.zoom.blocks.get(i) else {
+            return;
+        };
+        let at = crate::timeline::keyframe_time(b, self.keyframe_side(i));
+        if let Some(t) = self.project.out_time(at) {
+            self.playing = None;
+            self.seek(t, cx);
+        }
+    }
+
+    /// Park the playhead where zoom block `i` is fully zoomed in, so edits show live. A block
+    /// that animates parks on the keyframe being edited.
     pub fn show_zoom_block(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(b) = self.project.zoom.blocks.get(i).copied() else {
             return;
         };
+        if b.to.is_some() {
+            return self.show_keyframe(i, cx);
+        }
         let inside = self
             .project
             .source_time(self.playhead)
@@ -1004,11 +1107,7 @@ impl Editor {
         match target {
             PosTarget::ZoomFocus => {
                 let Some(Sel::Zoom(i)) = self.sel else { return };
-                self.edit_continuing(cx, |p| {
-                    if let Some(b) = p.zoom.blocks.get_mut(i) {
-                        b.focus = Some((fx, fy));
-                    }
-                });
+                self.edit_keyframe(i, cx, |k| k.focus = Some((fx, fy)));
             }
             PosTarget::ZoomPosition => {
                 let (cw, ch) = (

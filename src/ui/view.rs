@@ -601,6 +601,8 @@ impl Editor {
             .flex_1()
             .h_full()
             .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .pt(px(8.))
             .pb(px(16.))
             .px(px(28.))
@@ -609,14 +611,10 @@ impl Editor {
                     .relative()
                     .size_full()
                     .child(self.track(bkey("preview", 0)))
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().w_full().h_full().child(img_el)),
-                    )
+                    // Out of flow, so the frame never sizes the area it is fitted into. In
+                    // flow, a canvas taller than the area (padding 0 takes the window's aspect)
+                    // grew the area past its bottom edge and the window was cut off.
+                    .child(div().absolute().inset_0().child(img_el))
                     .children(self.glaze_overlay())
                     .when_some(err, |d, e| {
                         d.child(

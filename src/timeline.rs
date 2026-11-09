@@ -71,14 +71,28 @@ fn effect_at(p: &Project, tracks: &Tracks, out_t: f64, src_t: f64) -> BlockEffec
     }
 }
 
+/// Seconds the block takes to ease in (and out). Shrinks for short blocks so every block
+/// reaches its full values for at least the middle third.
+fn ramp(b: &ZoomBlock) -> f64 {
+    ZOOM_EASE.min((b.end - b.start) / 3.0).max(1e-6)
+}
+
+/// Source time at which block `b` shows its `side` keyframe in full: where the ease-in ends
+/// for the start, where the ease-out begins for the end.
+pub fn keyframe_time(b: &ZoomBlock, side: KeyframeSide) -> f64 {
+    match side {
+        KeyframeSide::Start => b.start + ramp(b),
+        KeyframeSide::End => b.end - ramp(b),
+    }
+}
+
 /// Weight of a block at `t` on its easing curve: 0 outside it, 1 on its plateau (springs pass
-/// above 1 while settling). The ramp shrinks for short blocks so every block reaches its full
-/// values for at least the middle third. The exit mirrors the entry.
+/// above 1 while settling). The exit mirrors the entry.
 fn block_weight(b: &ZoomBlock, t: f64) -> f32 {
     if t <= b.start || t >= b.end {
         return 0.0;
     }
-    let ramp = ZOOM_EASE.min((b.end - b.start) / 3.0).max(1e-6);
+    let ramp = ramp(b);
     let (rise, fall) = ((t - b.start) / ramp, (b.end - t) / ramp);
     // On the plateau both are past 1, so a spring's overshoot never shows mid-block.
     if rise >= 1.0 && fall >= 1.0 {
@@ -89,6 +103,24 @@ fn block_weight(b: &ZoomBlock, t: f64) -> f32 {
     } else {
         b.easing.apply(fall)
     }
+}
+
+/// Framing of block `b` at `t`: its start keyframe until the ease-in completes, travelling
+/// along its easing to the end keyframe by the time the ease-out begins. A keyframe that
+/// follows the cursor is resolved first, so a pinned focus glides toward the cursor.
+fn block_pose(b: &ZoomBlock, t: f64, follow: impl Fn() -> Option<(f32, f32)>) -> Keyframe {
+    let resolve = |mut k: Keyframe| {
+        k.focus = k.focus.or_else(&follow);
+        k
+    };
+    let start = resolve(b.start_keyframe());
+    let Some(end) = b.to else { return start };
+    let (a, z) = (
+        keyframe_time(b, KeyframeSide::Start),
+        keyframe_time(b, KeyframeSide::End),
+    );
+    let u = ((t - a) / (z - a).max(1e-6)).clamp(0.0, 1.0);
+    start.lerp(resolve(end), b.easing.apply(u))
 }
 
 /// Zoom block contribution at source time `t`. Overlapping ramps of neighbouring blocks blend
@@ -107,15 +139,16 @@ fn block_effect(p: &Project, tracks: &Tracks, t: f64) -> BlockEffect {
         if a <= 0.0 {
             continue;
         }
+        let k = block_pose(b, t, follow);
         wsum += a;
         amount = amount.max(a);
-        scale += b.scale * a;
-        ox += b.position.0 * a;
-        oy += b.position.1 * a;
-        rot.x += b.rotation.x * a;
-        rot.y += b.rotation.y * a;
-        rot.z += b.rotation.z * a;
-        if let Some((x, y)) = b.focus.or_else(follow) {
+        scale += k.scale * a;
+        ox += k.position.0 * a;
+        oy += k.position.1 * a;
+        rot.x += k.rotation.x * a;
+        rot.y += k.rotation.y * a;
+        rot.z += k.rotation.z * a;
+        if let Some((x, y)) = k.focus {
             fx += x * a;
             fy += y * a;
             has_focus = true;
@@ -338,6 +371,65 @@ mod tests {
                 z: 0.0
             })
         );
+    }
+
+    #[test]
+    fn block_travels_from_its_start_keyframe_to_its_end_keyframe() {
+        let mut p = rec();
+        p.zoom.blocks[0].easing = Easing::Linear;
+        p.zoom.blocks[0].to = Some(Keyframe {
+            scale: 3.0,
+            focus: Some((0.7, 0.5)),
+            position: (100.0, 0.0),
+            rotation: Rotation3d {
+                x: 0.0,
+                y: 20.0,
+                z: 0.0,
+            },
+        });
+        let t = Tracks::default();
+        let b = p.zoom.blocks[0];
+        // Block 2..6 with a 0.8s ramp: start keyframe in full at 2.8, end keyframe at 5.2.
+        assert_eq!(keyframe_time(&b, KeyframeSide::Start), 2.8);
+        assert_eq!(keyframe_time(&b, KeyframeSide::End), 5.2);
+        let at_start = scene_at(&p, &t, 2.8).0;
+        assert!((at_start.zoom - 2.0).abs() < 1e-4, "{}", at_start.zoom);
+        assert_eq!(at_start.focus, Some((0.3, 0.3)));
+        let mid = scene_at(&p, &t, 4.0).0;
+        assert!((mid.zoom - 2.5).abs() < 1e-4, "{}", mid.zoom);
+        assert_eq!(mid.offset, (50.0, 0.0));
+        let at_end = scene_at(&p, &t, 5.2).0;
+        assert!((at_end.zoom - 3.0).abs() < 1e-4, "{}", at_end.zoom);
+        let f = at_end.focus.expect("focus");
+        assert!(
+            (f.0 - 0.7).abs() < 1e-5 && (f.1 - 0.5).abs() < 1e-5,
+            "{f:?}"
+        );
+        assert_eq!(at_end.rotation.map(|r| r.y), Some(20.0));
+        // It still eases out to nothing after the block.
+        assert_eq!(scene_at(&p, &t, 6.5).0.zoom, 1.0);
+    }
+
+    #[test]
+    fn end_keyframe_that_follows_the_cursor_glides_toward_it() {
+        let mut p = rec();
+        p.zoom.blocks[0].easing = Easing::Linear;
+        p.zoom.blocks[0].focus = Some((0.0, 0.5));
+        p.zoom.blocks[0].to = Some(Keyframe {
+            focus: None,
+            ..p.zoom.blocks[0].start_keyframe()
+        });
+        // The cursor rests at x = 100 of 100.
+        let mut c = CursorTrack::from_events(vec![(0.0, 100.0, 50.0, "move".into())], &p.source);
+        c.rebuild(CursorMotion::DEFAULT);
+        let t = Tracks {
+            cursor: Some(c),
+            silence: vec![],
+        };
+        let fx = |o: f64| scene_at(&p, &t, o).0.focus.expect("focus").0;
+        assert!(fx(2.8) < 0.05, "{}", fx(2.8));
+        assert!(fx(4.0) > 0.4 && fx(4.0) < 0.6, "{}", fx(4.0));
+        assert!(fx(5.2) > 0.95, "{}", fx(5.2));
     }
 
     #[test]

@@ -522,7 +522,7 @@ fn decode_width(p: &Project, (w, h): (u32, u32)) -> u32 {
             .blocks
             .iter()
             .filter(|b| !b.disabled)
-            .map(|b| b.scale)
+            .map(ZoomBlock::peak_scale)
             .fold(1.0f32, f32::max),
     };
     let zoom = p.zoom.scale.max(1.0) * blocks;
@@ -999,8 +999,16 @@ mod tests {
             position: (0.0, 0.0),
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
+            to: None,
         }];
         assert_eq!(decode_width(&p, (1280, 720)), 2688);
+        // A deeper end keyframe needs the sharper decode.
+        p.zoom.blocks[0].to = Some(Keyframe {
+            scale: 4.0,
+            ..p.zoom.blocks[0].start_keyframe()
+        });
+        assert_eq!(decode_width(&p, (1280, 720)), 2816);
+        p.zoom.blocks[0].to = None;
         // Capped by the source and by 2.2x the output.
         assert_eq!(decode_width(&p, (1920, 1080)), 2880);
         p.zoom.blocks[0].scale = 4.0;

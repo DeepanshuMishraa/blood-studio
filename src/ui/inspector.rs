@@ -66,9 +66,24 @@ impl Editor {
                 .into_any_element(),
             None => div().into_any_element(),
         };
+        // With an effect selected, Auto/Manual belongs to the keyframe being edited.
+        let effect_mode = effect.and_then(|i| {
+            let side = self.keyframe_side(i);
+            let k = self.project.zoom.blocks.get(i)?.keyframe(side);
+            Some((i, k.focus.is_none()))
+        });
         let body = v_flex()
             .gap_3()
-            .when(motion, |d| {
+            .when_some(effect_mode, |d, (i, auto)| {
+                d.child(self.segmented_gated(
+                    "zoom-keyframe-mode",
+                    [("Auto", auto), ("Manual", !auto)],
+                    [!can_auto, false],
+                    cx,
+                    move |this, k, cx| this.set_keyframe_auto(i, k == 0, cx),
+                ))
+            })
+            .when(motion && effect_mode.is_none(), |d| {
                 d.child(self.segmented_gated(
                     "zoom-mode",
                     [
@@ -131,6 +146,7 @@ impl Editor {
             }
             _ => None,
         };
+        let keyframes = selected.map(|(i, b)| self.keyframes(i, b, cx));
         let focus = selected.map(|(i, b)| {
             let picker = self.zoom_focus_picker(i, b, cx);
             self.section("zoom-focus", "Zoom point", picker, cx)
@@ -167,11 +183,174 @@ impl Editor {
         });
         v_flex()
             .gap_4()
+            .children(keyframes)
             .child(self.section("zoom", "Zoom", body, cx))
             .children(easing)
             .children(focus)
             .child(self.section("position", "Position", position, cx))
             .child(self.section("rotation", "Rotation", rotation, cx))
+    }
+
+    /// Start and end keyframes of the selected effect. Picking one points every control below
+    /// at it and parks the playhead where it shows; the curve between them is the easing.
+    fn keyframes(&self, i: usize, b: ZoomBlock, cx: &mut Context<Self>) -> AnyElement {
+        let side = self.keyframe_side(i);
+        let animated = b.to.is_some();
+        let switch = self.segmented_gated(
+            "effect-animation",
+            [("Global", !animated), ("Keyframes", animated)],
+            [false; 2],
+            cx,
+            move |this, k, cx| this.set_keyframed(i, k == 1, cx),
+        );
+        let card = |s: KeyframeSide, cx: &mut Context<Self>| {
+            let on = side == s;
+            let (label, n) = match s {
+                KeyframeSide::Start => ("Start", 0usize),
+                KeyframeSide::End => ("End", 1),
+            };
+            let at = self
+                .project
+                .out_time(crate::timeline::keyframe_time(&b, s))
+                .unwrap_or(0.0);
+            let detail = format!("{at:.1}s · {:.2}x", b.keyframe(s).scale);
+            let mark = icon("keyframe-fill", 10.0, if on { KEYFRAME } else { MUTED });
+            let end = s == KeyframeSide::End;
+            div()
+                .id(("keyframe", n))
+                .flex_1()
+                .h(px(48.))
+                .px(px(10.))
+                .rounded(px(9.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(4.))
+                .when(end, |d| d.items_end())
+                .cursor_pointer()
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .when(end, |d| d.flex_row_reverse())
+                        .child(mark)
+                        .child(
+                            div()
+                                .text_size(px(T_SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(if on { TEXT } else { MUTED }))
+                                .child(label),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(px(T_MICRO))
+                        .text_color(c(if on { MUTED } else { FAINT }))
+                        .child(detail),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !on {
+                        haptic::tap();
+                    }
+                    this.pick_keyframe(i, s, cx)
+                }))
+        };
+        let curve = curve_glyph(b.easing);
+        let strip = h_flex()
+            .relative()
+            .gap(px(2.))
+            .p(px(2.))
+            .w_full()
+            .rounded(px(11.))
+            .sunken()
+            .child(segment_pill(
+                (side == KeyframeSide::End) as usize,
+                2,
+                2.,
+                2.,
+                9.,
+            ))
+            .child(card(KeyframeSide::Start, cx))
+            .child(card(KeyframeSide::End, cx))
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(0.5))
+                    .top(relative(0.5))
+                    .ml(px(-17.))
+                    .mt(px(-10.))
+                    .child(
+                        svg()
+                            .path(format!("icons/{curve}.svg"))
+                            .w(px(34.))
+                            .h(px(20.))
+                            .text_color(c(KEYFRAME)),
+                    ),
+            );
+        let caption = match (animated, side) {
+            (false, _) => {
+                "One framing for the whole effect. Every setting below applies from start to end."
+            }
+            (true, KeyframeSide::Start) => {
+                "Editing the start: where the effect lands as it eases in."
+            }
+            (true, KeyframeSide::End) => "Editing the end: where it glides to before easing out.",
+        };
+        let body = v_flex()
+            .gap(px(10.))
+            .child(switch)
+            .child(reveal(
+                SharedString::from("reveal-keyframe-strip"),
+                animated,
+                strip,
+            ))
+            .child(
+                div()
+                    .text_size(px(T_SMALL))
+                    .text_color(c(FAINT))
+                    .child(caption),
+            );
+        let action = animated.then(|| {
+            self.keyframe_action(
+                "keyframe-swap",
+                "keyframe-swap",
+                "Swap start and end",
+                cx,
+                move |this, cx| this.swap_keyframes(i, cx),
+            )
+        });
+        self.section_with("keyframes", "Animation", action, body, cx)
+    }
+
+    /// Ghost icon button in the Keyframes header.
+    fn keyframe_action(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        tip: &'static str,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .size(px(22.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(6., Hover::Ink))
+            .child(icon(glyph, 13.0, MUTED))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                f(this, cx)
+            }))
+            .into_any_element()
     }
 
     /// Where the selected zoom block looks: drag on the frame to pin it, or follow the cursor.
@@ -193,10 +372,12 @@ impl Editor {
             .unwrap_or(260.0);
         let h = (w * sh / sw).clamp(80.0, 240.0);
         let thumb = self.dir.join("thumb.png");
-        let following = b.focus.is_none();
-        let (fx, fy) = b.focus.unwrap_or((0.5, 0.5));
-        // Visible area at this block's zoom, kept inside the frame.
-        let vw = (1.0 / b.scale.max(1.0)).min(1.0);
+        let side = self.keyframe_side(i);
+        let k = b.keyframe(side);
+        let following = k.focus.is_none();
+        let (fx, fy) = k.focus.unwrap_or((0.5, 0.5));
+        // Visible area at this keyframe's zoom, kept inside the frame.
+        let vw = (1.0 / k.scale.max(1.0)).min(1.0);
         let (vx, vy) = (
             (fx - vw / 2.0).clamp(0.0, 1.0 - vw),
             (fy - vw / 2.0).clamp(0.0, 1.0 - vw),
@@ -274,17 +455,7 @@ impl Editor {
                     this.begin_position(PosTarget::ZoomFocus, e.position, cx)
                 }),
             );
-        v_flex().gap_2().child(pad).child(self.toggle_row(
-            "zoom-follow",
-            "Follow cursor",
-            following,
-            cx,
-            move |p, v| {
-                if let Some(b) = p.zoom.blocks.get_mut(i) {
-                    b.focus = if v { None } else { Some((0.5, 0.5)) };
-                }
-            },
-        ))
+        pad
     }
 
     pub fn set_zoom_mode(&mut self, m: ZoomMode, cx: &mut Context<Self>) {
@@ -504,9 +675,11 @@ impl Editor {
                         .border_1()
                         .border_color(ca(0xffffff1f))
                         .shadow(style::lift())
+                        // Clipping is rectangular: the image rounds itself inside the border.
                         .child(
                             img(app::wallpaper_thumb_path(i))
                                 .size_full()
+                                .rounded(px(6.))
                                 .object_fit(ObjectFit::Cover),
                         )
                 };
@@ -527,6 +700,7 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .rounded(px(6.))
                                 .bg(ca(0x00000059))
                                 .child(icon("chevron-down", 14.0, 0xffffff)),
                         )
@@ -1499,4 +1673,20 @@ pub fn pick_file(exts: &[&str]) -> Option<std::path::PathBuf> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+}
+
+/// Warm keyframe tint, from the zoom blocks' sweep on the timeline.
+const KEYFRAME: u32 = SWEEP_ZOOM.1;
+
+/// The curve glyph drawn between an effect's keyframes.
+fn curve_glyph(e: Easing) -> &'static str {
+    match e {
+        Easing::Smooth => "curve-smooth",
+        Easing::Linear => "curve-linear",
+        Easing::EaseIn => "curve-ease-in",
+        Easing::EaseOut => "curve-ease-out",
+        Easing::EaseInOut => "curve-ease-in-out",
+        Easing::Spring => "curve-spring",
+        Easing::Bouncy => "curve-bouncy",
+    }
 }

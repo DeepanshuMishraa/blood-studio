@@ -1784,6 +1784,52 @@ mod tests {
     }
 
     #[test]
+    fn zero_padding_recording_shows_the_whole_window() {
+        // A window recording (taller than 16:9) at padding 0: every edge of the window must
+        // land on the canvas, none cropped off.
+        let (sw, sh) = (1086u32, 772u32);
+        let mut p = demo_project();
+        p.source.kind = SourceKind::Recording;
+        p.source.width = sw;
+        p.source.height = sh;
+        p.source.points_w = sw as f32 / 2.0;
+        p.source.points_h = sh as f32 / 2.0;
+        p.appearance.background.padding = 0.0;
+        let a = p.canvas_aspect();
+        let out_w = 1200u32;
+        let out_h = ((out_w as f32 * a.h as f32 / a.w as f32).round() as u32) & !1;
+        // Red frame 6px thick around a green window.
+        let mut screen = flat(sw, sh, [0, 200, 0, 255]);
+        for y in 0..sh {
+            for x in 0..sw {
+                if x < 6 || y < 6 || x >= sw - 6 || y >= sh - 6 {
+                    screen.pixels_mut()[(y * sw + x) as usize] =
+                        PremultipliedColorU8::from_rgba(220, 0, 0, 255).unwrap();
+                }
+            }
+        }
+        let (scene, _) = crate::timeline::scene_at(&p, &crate::timeline::Tracks::default(), 0.0);
+        let out = renderer()
+            .compose(
+                &p,
+                (out_w, out_h),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap();
+        let red = |x: u32, y: u32| out.pixel(x, y).unwrap().red() > 150;
+        let (mx, my) = (out_w / 2, out_h / 2);
+        assert!(red(2, my), "left edge cropped ({out_w}x{out_h})");
+        assert!(red(out_w - 3, my), "right edge cropped");
+        assert!(red(mx, 2), "top edge cropped");
+        assert!(red(mx, out_h - 3), "bottom edge cropped");
+    }
+
+    #[test]
     fn zero_padding_pan_never_reveals_background() {
         let mut p = demo_project();
         p.appearance.background.padding = 0.0;

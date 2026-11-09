@@ -198,9 +198,104 @@ pub struct ZoomBlock {
     /// Extra 3D tilt in degrees, added on top of the base rotation while the block plays.
     #[serde(default)]
     pub rotation: Rotation3d,
-    /// How the effect moves in and out.
+    /// How the effect moves in and out, and between its keyframes.
     #[serde(default)]
     pub easing: Easing,
+    /// End keyframe. The fields above are the start keyframe; while the block plays it travels
+    /// from them to this. None holds the start keyframe for the whole block.
+    #[serde(default)]
+    pub to: Option<Keyframe>,
+}
+
+/// One end of a zoom effect: how far in, where it looks, and its extra pan and tilt.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub scale: f32,
+    /// Source-normalised focus; None follows the cursor.
+    pub focus: Option<(f32, f32)>,
+    pub position: (f32, f32),
+    pub rotation: Rotation3d,
+}
+
+impl Keyframe {
+    /// `self` blended toward `b` by `k`. A focus pinned on one side only is kept, so the
+    /// framing never jumps to the centre.
+    pub fn lerp(self, b: Keyframe, k: f32) -> Keyframe {
+        let l = |x: f32, y: f32| x + (y - x) * k;
+        Keyframe {
+            scale: l(self.scale, b.scale),
+            focus: match (self.focus, b.focus) {
+                (Some(fa), Some(fb)) => Some((l(fa.0, fb.0), l(fa.1, fb.1))),
+                (f, None) | (None, f) => f,
+            },
+            position: (
+                l(self.position.0, b.position.0),
+                l(self.position.1, b.position.1),
+            ),
+            rotation: Rotation3d {
+                x: l(self.rotation.x, b.rotation.x),
+                y: l(self.rotation.y, b.rotation.y),
+                z: l(self.rotation.z, b.rotation.z),
+            },
+        }
+    }
+}
+
+/// Which keyframe of a zoom effect is being looked at or edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyframeSide {
+    Start,
+    End,
+}
+
+impl ZoomBlock {
+    pub fn start_keyframe(&self) -> Keyframe {
+        Keyframe {
+            scale: self.scale,
+            focus: self.focus,
+            position: self.position,
+            rotation: self.rotation,
+        }
+    }
+
+    fn set_start_keyframe(&mut self, k: Keyframe) {
+        self.scale = k.scale;
+        self.focus = k.focus;
+        self.position = k.position;
+        self.rotation = k.rotation;
+    }
+
+    /// The keyframe on `side`. Without an end keyframe the end looks like the start.
+    pub fn keyframe(&self, side: KeyframeSide) -> Keyframe {
+        match side {
+            KeyframeSide::Start => self.start_keyframe(),
+            KeyframeSide::End => self.to.unwrap_or_else(|| self.start_keyframe()),
+        }
+    }
+
+    /// Change the keyframe on `side`. Editing the end of a held block creates its end keyframe
+    /// from the start, so only what `f` changes starts to animate.
+    pub fn edit_keyframe(&mut self, side: KeyframeSide, f: impl FnOnce(&mut Keyframe)) {
+        let mut k = self.keyframe(side);
+        f(&mut k);
+        match side {
+            KeyframeSide::Start => self.set_start_keyframe(k),
+            KeyframeSide::End => self.to = Some(k),
+        }
+    }
+
+    /// Play the effect backwards: the end becomes the start. A held block is unchanged.
+    pub fn swap_keyframes(&mut self) {
+        if let Some(end) = self.to {
+            self.to = Some(self.start_keyframe());
+            self.set_start_keyframe(end);
+        }
+    }
+
+    /// Largest scale either keyframe reaches.
+    pub fn peak_scale(&self) -> f32 {
+        self.to.map_or(self.scale, |k| self.scale.max(k.scale))
+    }
 }
 
 /// The curve an effect follows as it eases in (and, mirrored, out).
@@ -285,6 +380,7 @@ impl Default for ZoomBlock {
             position: (0.0, 0.0),
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
+            to: None,
         }
     }
 }
@@ -1151,6 +1247,30 @@ mod tests {
             serde_json::from_str(r#"{"start":1.0,"end":2.0,"scale":1.5,"focus":null}"#).unwrap();
         assert_eq!(b.easing, Easing::Smooth);
         assert_eq!(b.rotation, Rotation3d::ZERO);
+        assert_eq!(b.to, None);
+    }
+
+    #[test]
+    fn editing_the_end_keyframe_animates_only_what_changed() {
+        let mut b = ZoomBlock {
+            scale: 1.8,
+            focus: Some((0.2, 0.4)),
+            ..ZoomBlock::default()
+        };
+        assert_eq!(b.keyframe(KeyframeSide::End), b.start_keyframe());
+        b.edit_keyframe(KeyframeSide::End, |k| k.scale = 2.5);
+        let end = b.to.expect("end keyframe");
+        assert_eq!((end.scale, end.focus), (2.5, Some((0.2, 0.4))));
+        assert_eq!(b.scale, 1.8, "start untouched");
+        assert_eq!(b.peak_scale(), 2.5);
+
+        b.swap_keyframes();
+        assert_eq!(b.scale, 2.5);
+        assert_eq!(b.to.map(|k| k.scale), Some(1.8));
+
+        let mut held = ZoomBlock::default();
+        held.swap_keyframes();
+        assert_eq!(held, ZoomBlock::default());
     }
 
     #[test]
