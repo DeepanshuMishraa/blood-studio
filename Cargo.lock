@@ -5366,6 +5366,7 @@ name = "rec"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
  "dirs 7.0.0",
@@ -5385,6 +5386,7 @@ dependencies = [
  "raw-window-handle",
  "rayon",
  "rmcp",
+ "schemars",
  "serde",
  "serde_json",
  "tiny-skia 0.12.0",

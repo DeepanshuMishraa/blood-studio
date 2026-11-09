@@ -17,11 +17,18 @@ enum Filter {
     Oldest,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Captures,
+    Agents,
+}
+
 pub struct Library {
     captures: Vec<Capture>,
     search: Entity<InputState>,
     query: String,
     filter: Filter,
+    page: Page,
     menu_for: Option<usize>,
     menu_pos: Point<Pixels>,
     confirm_delete: Option<usize>,
@@ -49,6 +56,7 @@ impl Library {
             search,
             query: String::new(),
             filter: Filter::Recent,
+            page: Page::Captures,
             menu_for: None,
             menu_pos: point(px(0.), px(0.)),
             confirm_delete: None,
@@ -354,13 +362,15 @@ impl Library {
         )
     }
 
-    fn sidebar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let page = self.page;
         let nav = |id: &'static str,
                    ic: &'static str,
                    label: &'static str,
-                   count: usize,
-                   on: bool,
+                   count: Option<usize>,
+                   target: Page,
                    color: u32| {
+            let on = page == target;
             h_flex()
                 .id(id)
                 .h(px(46.))
@@ -371,27 +381,33 @@ impl Library {
                 .rounded(px(12.))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = target;
+                    this.menu_for = None;
+                    this.confirm_delete = None;
+                    cx.notify();
+                }))
                 .child(veil(12., Hover::Raise).selected(on, STACK))
                 .child(
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(icon(ic, 20.0, color))
+                        .child(icon(ic, 20.0, if on { color } else { MUTED }))
                         .child(
                             div()
                                 .text_size(px(T_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(TEXT))
+                                .text_color(c(if on { TEXT } else { MUTED }))
                                 .child(label),
                         ),
                 )
-                .child(
+                .children(count.map(|count| {
                     div()
                         .text_size(px(T_LABEL))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(MUTED))
-                        .child(format!("{count}")),
-                )
+                        .child(format!("{count}"))
+                }))
         };
         v_flex()
             .w(px(240.))
@@ -414,8 +430,16 @@ impl Library {
                 "nav-all",
                 "images",
                 "All captures",
-                self.captures.len(),
-                true,
+                Some(self.captures.len()),
+                Page::Captures,
+                ACCENT,
+            ))
+            .child(nav(
+                "nav-agents",
+                "bot",
+                "Agents",
+                None,
+                Page::Agents,
                 ACCENT,
             ))
             .child(div().flex_1())
@@ -438,6 +462,189 @@ impl Library {
                             .child("Settings"),
                     )
                     .on_click(|_, _, cx| super::settings::open_settings(cx)),
+            )
+    }
+
+    fn agents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (url, live) = match crate::mcp::url() {
+            Some(url) => (url, true),
+            None => (
+                format!("http://127.0.0.1:{}/mcp", crate::mcp::DEFAULT_PORT),
+                false,
+            ),
+        };
+        let url_copy = url.clone();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pt(px(18.))
+            .pr(px(24.))
+            .gap_4()
+            .child(
+                v_flex().gap_1().child(
+                    div()
+                        .text_size(px(T_HEADING))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Agents"),
+                ).child(
+                    div()
+                        .text_size(px(T_BODY))
+                        .text_color(c(MUTED))
+                        .child("Add the server URL. No token, no extra install."),
+                ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(46.))
+                            .px_4()
+                            .items_center()
+                            .rounded(px(14.))
+                            .sunken()
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(T_LABEL))
+                                    .text_color(c(TEXT))
+                                    .child(url.clone()),
+                            ),
+                    )
+                    .child(self.copy_button("copy-url", "Copy URL", url_copy, cx)),
+            )
+            .when(!live, |this| {
+                this.child(
+                    div()
+                        .text_size(px(T_BODY))
+                        .text_color(c(ORANGE))
+                        .child("The MCP server isn't running in this session. The snippets use the usual port."),
+                )
+            })
+            .child(
+                div()
+                    .id("agents")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb_6()
+                    .child(
+                        v_flex().gap_3().children(crate::mcp::clients::configs().iter().map(|config| {
+                            let snippet = (config.render)(&url);
+                            self.agent_card(config.id, config.name, config.place, snippet, cx)
+                        })),
+                    ),
+            )
+    }
+
+    fn copy_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .id(id)
+            .h(px(40.))
+            .px_4()
+            .gap_2()
+            .flex_none()
+            .items_center()
+            .rounded(px(10.))
+            .raised()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(10., Hover::Ink))
+            .child(icon("copy", 15.0, TEXT))
+            .child(
+                div()
+                    .text_size(px(T_LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT))
+                    .child(label),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| match crate::clipboard::copy_string(&text) {
+                Ok(()) => super::toast::success("Copied", cx),
+                Err(e) => {
+                    eprintln!("copy failed: {e}");
+                    super::toast::error("Couldn't copy that", cx);
+                }
+            }))
+    }
+
+    fn agent_card(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        place: &'static str,
+        snippet: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let lines: Vec<String> = snippet.lines().map(str::to_string).collect();
+        let copy_id = match id {
+            "claude-code" => "copy-claude-code",
+            "opencode" => "copy-opencode",
+            "cursor" => "copy-cursor",
+            "codex" => "copy-codex",
+            "vscode" => "copy-vscode",
+            "gemini" => "copy-gemini",
+            "claude-desktop" => "copy-claude-desktop",
+            _ => "copy-agent",
+        };
+        v_flex()
+            .id(id)
+            .p_4()
+            .gap_3()
+            .rounded(px(16.))
+            .bg(c(PANEL))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(T_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(T_BODY))
+                                    .text_color(c(MUTED))
+                                    .child(place),
+                            ),
+                    )
+                    .child(self.copy_button(copy_id, "Copy", snippet, cx)),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .gap_1()
+                    .rounded(px(12.))
+                    .sunken()
+                    .children(lines.into_iter().map(|line| {
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(T_SMALL))
+                            .text_color(c(TEXT))
+                            .child(if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line
+                            })
+                    })),
             )
     }
 }
@@ -479,7 +686,9 @@ impl Render for Library {
                 }
             }))
             .child(self.sidebar(cx))
-            .child(
+            .child(if self.page == Page::Agents {
+                self.agents(cx).into_any_element()
+            } else {
                 v_flex()
                     .flex_1()
                     .min_w_0()
@@ -544,8 +753,9 @@ impl Render for Library {
                         } else {
                             grid.into_any_element()
                         }),
-                    ),
-            )
+                    )
+            .into_any_element()
+            })
             .children(self.card_menu(cx))
             .children(delete_name.map(|name| {
                 motion::dialog_in("del-scrim", div().absolute().size_full().flex().items_center().justify_center().bg(ca(0x000000a0)).child(

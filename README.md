@@ -6,6 +6,7 @@ Screenshot and screen-recording app with an editor. GPUI Kit UI, ScreenCaptureKi
 - `scripts/bundle.sh` builds `target/Rec.app`.
 - Needs `ffmpeg` (`brew install ffmpeg`) for preview, export and GIF. Needs Screen Recording permission; camera and microphone are optional.
 - Captures live in `~/Movies/Rec` (override with `REC_LIBRARY`).
+- The app hosts an MCP server on `http://127.0.0.1:47821/mcp` while it runs. No token. `REC_MCP=0` turns it off. The home screen's Agents tab has a copy-paste config for Claude Code, OpenCode, Cursor, Codex, and the others. See [docs/mcp.md](docs/mcp.md).
 
 ## Shortcuts (global)
 
