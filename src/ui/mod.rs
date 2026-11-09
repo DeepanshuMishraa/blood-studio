@@ -132,7 +132,7 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
         )
 }
 
-/// Lucide icon from the bundled asset set, e.g. `icon("scissors", 16.0, TEXT)`.
+/// Icon from the bundled `assets/icons` set (custom rounded-fill pack for every name the UI uses), e.g. `icon("scissors", 16.0, TEXT)`.
 pub fn icon(name: &str, size: f32, color: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))

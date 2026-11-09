@@ -46,6 +46,14 @@ impl Editor {
         )
     }
 
+    /// Output time a Cut-tool click at `pos` would split at: below the ruler and inside the clip.
+    fn cut_target(&self, pos: Point<Pixels>) -> Option<f64> {
+        let b = self.bounds_of(bkey("tl-area", 0))?;
+        let below_ruler = f32::from(pos.y) > f32::from(b.origin.y) + RULER_H + 4.0;
+        let t = self.t_of_x(pos.x)?;
+        (below_ruler && t > 0.0 && t < self.out_duration()).then_some(t)
+    }
+
     /// Pixels per second at which the whole clip exactly fills the visible track width.
     pub fn fit_pps(&self) -> Option<f32> {
         let b = self.bounds_of(bkey("tl-area", 0))?;
@@ -736,6 +744,9 @@ impl Editor {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
+                                    // Keep the body's seek/playhead drag from replacing the trim.
+                                    cx.stop_propagation();
+                                    haptic::tap();
                                     this.sel = Some(Sel::Segment(i));
                                     this.begin_tl(TlDrag::TrimSegment { idx: i, left: true }, cx);
                                 }),
@@ -757,6 +768,8 @@ impl Editor {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    haptic::tap();
                                     this.sel = Some(Sel::Segment(i));
                                     this.begin_tl(
                                         TlDrag::TrimSegment {
@@ -771,15 +784,9 @@ impl Editor {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            // Cut-tool clicks are taken by the tracks' capture handler.
                             this.sel = Some(Sel::Segment(i));
-                            if this.tl_tool == TlTool::Cut {
-                                if let Some(t) = this.t_of_x(e.position.x) {
-                                    let src = this.out_to_src(t);
-                                    this.edit(cx, |p| {
-                                        p.split_at(src);
-                                    });
-                                }
-                            } else if let Some(t) = this.t_of_x(e.position.x) {
+                            if let Some(t) = this.t_of_x(e.position.x) {
                                 this.seek(t, cx);
                                 this.begin_tl(TlDrag::Playhead, cx);
                             }
@@ -800,28 +807,31 @@ impl Editor {
         }
 
         // Preview of the zoom block a click would add, shown while hovering empty effects track.
-        let ghost = self.tl_hover.and_then(|t| {
-            let src = self.out_to_src(t);
-            let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
-            let overlaps = self
-                .project
-                .zoom
-                .blocks
-                .iter()
-                .any(|b| self.src_to_out(b.start) < end && self.src_to_out(b.end) > t);
-            (end - t > 0.3 && !overlaps).then(|| {
-                div()
-                    .absolute()
-                    .left(px(self.x_of(t)))
-                    .top(px(2.))
-                    .bottom(px(2.))
-                    .w(px((end - t) as f32 * pps))
-                    .rounded(px(10.))
-                    .opacity(0.6)
-                    .bg(clip_sweep(SWEEP_ZOOM))
-                    .shadow_sm()
-            })
-        });
+        let ghost = self
+            .tl_hover
+            .filter(|_| self.tl_tool == TlTool::Select)
+            .and_then(|t| {
+                let src = self.out_to_src(t);
+                let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
+                let overlaps = self
+                    .project
+                    .zoom
+                    .blocks
+                    .iter()
+                    .any(|b| self.src_to_out(b.start) < end && self.src_to_out(b.end) > t);
+                (end - t > 0.3 && !overlaps).then(|| {
+                    div()
+                        .absolute()
+                        .left(px(self.x_of(t)))
+                        .top(px(2.))
+                        .bottom(px(2.))
+                        .w(px((end - t) as f32 * pps))
+                        .rounded(px(10.))
+                        .opacity(0.6)
+                        .bg(clip_sweep(SWEEP_ZOOM))
+                        .shadow_sm()
+                })
+            });
 
         let has_texts = self.project.annotations.iter().any(|a| a.time.is_some());
         let has_clips = !self.project.camera.clips.is_empty();
@@ -855,6 +865,10 @@ impl Editor {
                 )
         };
         let ph_x = self.x_of(self.playhead);
+        let cut_x = self
+            .cut_hover
+            .filter(|_| self.tl_tool == TlTool::Cut && self.drag.is_none())
+            .map(|t| self.x_of(t));
         let tracks = v_flex()
             .id("tl-tracks")
             .relative()
@@ -863,6 +877,37 @@ impl Editor {
             .pt(px(4.))
             .pb(px(14.))
             .gap(px(8.))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.cut_hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let t = (this.tl_tool == TlTool::Cut && this.drag.is_none())
+                    .then(|| this.cut_target(e.position))
+                    .flatten();
+                if this.cut_hover != t {
+                    this.cut_hover = t;
+                    cx.notify();
+                }
+            }))
+            // Cut tool: a click anywhere below the ruler splits the video there, before any
+            // track item underneath gets to start a move, resize or new effect.
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if e.button != MouseButton::Left || this.tl_tool != TlTool::Cut {
+                    return;
+                }
+                let Some(t) = this.cut_target(e.position) else {
+                    return;
+                };
+                cx.stop_propagation();
+                haptic::tap();
+                let src = this.out_to_src(t);
+                this.edit(cx, |p| {
+                    p.split_at(src);
+                });
+                cx.notify();
+            }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(16.));
                 let max = this.max_scroll();
@@ -1014,7 +1059,44 @@ impl Editor {
                                     .rounded(px(5.))
                                     .raised_on(BLUE),
                             ),
-                    ),
+                    )
+                    .children(cut_x.map(|x| {
+                        // Where a Cut click would split: red line + head like the playhead,
+                        // with a scissors badge riding on the video bar.
+                        div()
+                            .absolute()
+                            .left(px(x - 1.0))
+                            .top(px(4.))
+                            .bottom(px(14.))
+                            .w(px(2.))
+                            .bg(c(DANGER))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .left(px(-6.))
+                                    .w(px(14.))
+                                    .h(px(18.))
+                                    .rounded(px(5.))
+                                    .raised_on(DANGER),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(BAR_H / 2.0 - 13.0))
+                                    .left(px(-12.))
+                                    .size(px(26.))
+                                    .rounded_full()
+                                    .bg(c(0xffffff))
+                                    .border_2()
+                                    .border_color(c(DANGER))
+                                    .shadow(style::lift())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("scissors-fill", 14.0, 0x18181b)),
+                            )
+                    })),
             );
 
         // Its own card under the canvas, like the inspector beside it.
@@ -1099,7 +1181,12 @@ impl Editor {
                     .child(trim_grip())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| on_edge(this, true, cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            // Keep the body's move drag from replacing the resize.
+                            cx.stop_propagation();
+                            haptic::tap();
+                            on_edge(this, true, cx)
+                        }),
                     ),
             )
             .child(
@@ -1117,7 +1204,11 @@ impl Editor {
                     .child(trim_grip())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| on_edge_r(this, false, cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            haptic::tap();
+                            on_edge_r(this, false, cx)
+                        }),
                     ),
             )
             .on_mouse_down(

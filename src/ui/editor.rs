@@ -228,6 +228,8 @@ pub struct Editor {
     pub tl_scroll: f32,
     /// Output time under the mouse in the empty part of the effects track; drives the add-effect ghost.
     pub tl_hover: Option<f64>,
+    /// Output time under the mouse below the ruler while the Cut tool is active; drives the cut line.
+    pub cut_hover: Option<f64>,
     pub export_ui: ExportUi,
     pub export_settings: VideoSettings,
     pub export_res: Resolution,
@@ -407,6 +409,7 @@ impl Editor {
             tl_px_per_sec: 120.0,
             tl_scroll: 0.0,
             tl_hover: None,
+            cut_hover: None,
             export_ui: ExportUi::Closed,
             export_settings: VideoSettings::default(),
             export_res: Resolution::default(),
