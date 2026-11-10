@@ -39,7 +39,7 @@ impl Kind {
             Device::IPhone18ProMax => Kind::IPhone18ProMax,
             Device::GalaxyS26Ultra => Kind::GalaxyS26Ultra,
             Device::IPhoneDuo(_) => Kind::IPhoneDuo,
-            Device::MacBookPro14M4 => Kind::MacBookPro14M4,
+            Device::MacBookPro14M4(_) => Kind::MacBookPro14M4,
         }
     }
 
@@ -114,6 +114,19 @@ pub struct Rig {
     folded_t: f32,
     /// Turn applied when folded so the cover screen faces the viewer.
     folded_turn: Quat,
+    /// Lid swing for models with no authored hinge animation. None on the phones.
+    hinge: Option<Hinge>,
+}
+
+/// A lid (or any rigid subtree) rotating about a fixed axis as `fold` goes 0 → 1.
+struct Hinge {
+    /// Root of the swinging subtree.
+    root: usize,
+    /// Pivot in open-pose world space.
+    pivot: Vec3,
+    axis: Vec3,
+    /// Radians from open to closed, right-handed about `axis`.
+    closed: f32,
 }
 
 static RIGS: OnceLock<Mutex<HashMap<Kind, Arc<Rig>>>> = OnceLock::new();
@@ -196,6 +209,7 @@ impl Rig {
             open_t,
             folded_t,
             folded_turn: Quat::IDENTITY,
+            hinge: None,
         };
         // The open pose is the animation end whose first screen faces the viewer most.
         if rig.model.animation.is_some() {
@@ -246,9 +260,290 @@ impl Rig {
             // Flattened in prim order, matching `pose`.
             rig.screen_st[slot] = st_all.into_iter().flat_map(|(_, v)| v).collect();
         }
+        // A model with no hinge clip (the MacBook) still closes: the screen half swings
+        // about the axle where it meets the base.
+        rig.hinge = rig.detect_hinge();
         rig.open_box = rig.pose_bounds(0.0);
         rig.folded_box = rig.pose_bounds(1.0);
         Ok(rig)
+    }
+
+    /// Lid root: the screen's ancestor whose parent also holds the rest of the body.
+    fn lid_root(model: &Model, screens: &HashMap<(usize, usize), usize>) -> Option<usize> {
+        let mut parent = vec![None; model.nodes.len()];
+        for (i, n) in model.nodes.iter().enumerate() {
+            for &c in &n.children {
+                if c < parent.len() {
+                    parent[c] = Some(i);
+                }
+            }
+        }
+        let mut on_screen = vec![false; model.nodes.len()];
+        for (i, n) in model.nodes.iter().enumerate() {
+            let Some(mi) = n.mesh else { continue };
+            let Some(mesh) = model.meshes.get(mi) else {
+                continue;
+            };
+            if mesh
+                .prims
+                .iter()
+                .enumerate()
+                .any(|(pi, _)| screens.contains_key(&(mi, pi)))
+            {
+                let mut n = i;
+                loop {
+                    on_screen[n] = true;
+                    match parent[n] {
+                        Some(p) => n = p,
+                        None => break,
+                    }
+                }
+            }
+        }
+        let mut best: Option<usize> = None;
+        for (i, marked) in on_screen.iter().copied().enumerate() {
+            if !marked {
+                continue;
+            }
+            let Some(p) = parent[i] else { continue };
+            let splits = model.nodes[p]
+                .children
+                .iter()
+                .any(|&c| c < on_screen.len() && !on_screen[c]);
+            if !splits {
+                continue;
+            }
+            best = Some(match best {
+                Some(b) if ancestor(model, &parent, b, i) => b,
+                _ => i,
+            });
+        }
+        best
+    }
+
+    /// Swing the screen half shut. The phones already have a clip, so they stay None.
+    fn detect_hinge(&self) -> Option<Hinge> {
+        if self.model.animation.is_some() {
+            return None;
+        }
+        let root = Self::lid_root(&self.model, &self.screens)?;
+        let worlds = self.worlds(0.0, 0.0);
+        let lid = subtree(&self.model, root);
+        let mut lid_pts = Vec::new();
+        let mut body_pts = Vec::new();
+        for (i, node) in self.model.nodes.iter().enumerate() {
+            let Some(mi) = node.mesh else { continue };
+            let Some(mesh) = self.model.meshes.get(mi) else {
+                continue;
+            };
+            let into = if lid[i] {
+                &mut lid_pts
+            } else {
+                &mut body_pts
+            };
+            for prim in &mesh.prims {
+                let step = (prim.pos.len() / 800).max(1);
+                for p in prim.pos.iter().step_by(step) {
+                    into.push(worlds[i].transform_point3(*p));
+                }
+            }
+        }
+        if lid_pts.len() < 8 || body_pts.len() < 8 {
+            return None;
+        }
+        let bounds = |pts: &[Vec3]| {
+            let mut lo = Vec3::splat(f32::MAX);
+            let mut hi = Vec3::splat(f32::MIN);
+            for p in pts {
+                lo = lo.min(*p);
+                hi = hi.max(*p);
+            }
+            (lo, hi)
+        };
+        let centroid = |pts: &[Vec3]| pts.iter().copied().sum::<Vec3>() / pts.len() as f32;
+        let (blo, bhi) = bounds(&body_pts);
+        let body_c = centroid(&body_pts);
+        let lid_c = centroid(&lid_pts);
+        let ext = bhi - blo;
+        let thin = if ext.x <= ext.y && ext.x <= ext.z {
+            0
+        } else if ext.y <= ext.z {
+            1
+        } else {
+            2
+        };
+        let mut up = Vec3::ZERO;
+        up[thin] = if lid_c[thin] >= body_c[thin] { 1.0 } else { -1.0 };
+        let plane = body_c + up * (ext[thin] * 0.5);
+        let height = |p: Vec3| (p - plane).dot(up);
+        let mut near: Vec<Vec3> = lid_pts
+            .iter()
+            .copied()
+            .filter(|p| height(*p) < 0.012)
+            .collect();
+        if near.len() < 12 {
+            let mut order = lid_pts.clone();
+            order.sort_by(|a, b| height(*a).total_cmp(&height(*b)));
+            near = order.into_iter().take(lid_pts.len().clamp(12, 80)).collect();
+        }
+        let pivot = centroid(&near);
+        let mut axis = principal_axis(&near, pivot);
+        if axis.x < 0.0 {
+            axis = -axis;
+        }
+        if axis.length_squared() < 1e-8 {
+            return None;
+        }
+        let perp = |p: Vec3| {
+            let d = p - pivot;
+            d - axis * d.dot(axis)
+        };
+        let tip = lid_pts
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                perp(*a)
+                    .length_squared()
+                    .total_cmp(&perp(*b).length_squared())
+            })?;
+        let rel = perp(tip);
+        let mut toward = body_c - pivot;
+        toward -= axis * toward.dot(axis);
+        toward -= up * toward.dot(up);
+        if toward.length_squared() < 1e-10 || rel.length_squared() < 1e-10 {
+            return None;
+        }
+        // Lay the lid onto the keyboard. The barrel centroid sits inside the base,
+        // so rotating about it plants the shell in the keys.
+        let flat = toward.normalize();
+        let reach = rel.length();
+        let along = reach;
+        let target = flat * along;
+        let closed0 = axis.dot(rel.cross(target)).atan2(rel.dot(target));
+        if closed0.abs() < 0.2 {
+            return None;
+        }
+        let axle = pivot;
+        let over_deck = |pivot: Vec3, angle: f32| -> Option<(f32, f32)> {
+            let spin = spin_about(pivot, axis, angle);
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for p in &lid_pts {
+                let q = spin.transform_point3(*p);
+                if (q - axle).dot(flat) <= 0.025 {
+                    continue;
+                }
+                let h = (q - plane).dot(up);
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+            (hi > lo).then_some((lo, hi))
+        };
+        let mut closed = closed0;
+        let mut best_span = f32::MAX;
+        for i in -24..=24 {
+            let angle = closed0 + i as f32 * 0.25_f32.to_radians();
+            let Some((lo, hi)) = over_deck(axle, angle) else {
+                continue;
+            };
+            let span = hi - lo;
+            if span < best_span {
+                best_span = span;
+                closed = angle;
+            }
+        }
+        // Seat the shell on the chassis rim. Clearing the keycaps leaves the seam
+        // open, which is the gap around a shut lid.
+        let mut width = 0.0f32;
+        let mut front = f32::MIN;
+        for p in &body_pts {
+            width = width.max((p.x - axle.x).abs());
+            front = front.max((*p - axle).dot(flat));
+        }
+        let seat = |pivot: Vec3, angle: f32| -> Option<f32> {
+            let spin = spin_about(pivot, axis, angle);
+            let mut body_h = Vec::new();
+            let mut lid_h = Vec::new();
+            let on_rim = |q: Vec3| {
+                (q - axle).dot(flat) > front - 0.014 || (q.x - axle.x).abs() > width - 0.01
+            };
+            for p in &body_pts {
+                if on_rim(*p) {
+                    body_h.push(p.dot(up));
+                }
+            }
+            for p in &lid_pts {
+                let q = spin.transform_point3(*p);
+                if on_rim(q) {
+                    lid_h.push(q.dot(up));
+                }
+            }
+            if body_h.len() < 12 || lid_h.len() < 12 {
+                return None;
+            }
+            body_h.sort_by(|a, b| a.total_cmp(b));
+            lid_h.sort_by(|a, b| a.total_cmp(b));
+            // High rim of the base against the low lip of the lid.
+            let body_lip = body_h[body_h.len() * 9 / 10];
+            let lid_lip = lid_h[lid_h.len() / 12];
+            Some(lid_lip - body_lip)
+        };
+        let mut rise_lo = -0.012f32;
+        let mut rise_hi = 0.02f32;
+        for _ in 0..22 {
+            let mid = (rise_lo + rise_hi) * 0.5;
+            match seat(axle + up * mid, closed) {
+                // Still above the rim: try a lower axle.
+                Some(g) if g > -0.0002 => rise_hi = mid,
+                _ => rise_lo = mid,
+            }
+        }
+        let mut pivot = axle + up * rise_lo;
+        // Raising the axle also slides the shut lid back, so the front lip of the
+        // base (the notch) sticks out. Shift the pivot so the closed lid meets the base.
+        let spin = spin_about(pivot, axis, closed);
+        let extent = |pts: &[Vec3], spun: bool| {
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for p in pts {
+                let q = if spun {
+                    spin.transform_point3(*p)
+                } else {
+                    *p
+                };
+                let t = (q - pivot).dot(flat);
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+            (lo, hi)
+        };
+        let (lid_lo, lid_hi) = extent(&lid_pts, true);
+        let (body_lo, body_hi) = extent(&body_pts, false);
+        let slide = ((body_lo + body_hi) - (lid_lo + lid_hi)) * 0.5;
+        if slide.abs() > 1e-4 && slide.abs() < 0.04 {
+            let q = Quat::from_axis_angle(axis, closed);
+            let e1 = (up - axis * up.dot(axis)).normalize_or_zero();
+            let e2 = axis.cross(e1);
+            if e1.length_squared() > 0.5 && e2.length_squared() > 0.5 {
+                let col = |e: Vec3| e - q * e;
+                let (c1, c2) = (col(e1), col(e2));
+                let rhs = flat * slide;
+                let (m11, m21, m12, m22) = (c1.dot(e1), c1.dot(e2), c2.dot(e1), c2.dot(e2));
+                let det = m11 * m22 - m12 * m21;
+                if det.abs() > 1e-8 {
+                    let (r1, r2) = (rhs.dot(e1), rhs.dot(e2));
+                    let s1 = (r1 * m22 - r2 * m12) / det;
+                    let s2 = (m11 * r2 - m21 * r1) / det;
+                    pivot += e1 * s1 + e2 * s2;
+                }
+            }
+        }
+        Some(Hinge {
+            root,
+            pivot,
+            axis,
+            closed,
+        })
     }
 
     /// Average z of a screen slot's normals: +1 faces the viewer.
@@ -288,8 +583,8 @@ impl Rig {
         l
     }
 
-    /// World matrix of every node at time `t`.
-    fn worlds(&self, t: f32) -> Vec<Mat4> {
+    /// World matrix of every node at animation time `t`, with the lid swung by `fold`.
+    fn worlds(&self, t: f32, fold: f32) -> Vec<Mat4> {
         let locals = self.locals(t);
         let mut world = vec![Mat4::IDENTITY; self.model.nodes.len()];
         let mut stack: Vec<(usize, Mat4)> = self
@@ -298,8 +593,19 @@ impl Rig {
             .iter()
             .map(|&r| (r, Mat4::IDENTITY))
             .collect();
+        let swing = self.hinge.as_ref().map(|h| {
+            (
+                h.root,
+                spin_about(h.pivot, h.axis, h.closed * fold.clamp(0.0, 1.0)),
+            )
+        });
         while let Some((n, parent)) = stack.pop() {
-            let w = parent * locals[n].matrix();
+            let mut w = parent * locals[n].matrix();
+            if let Some((root, spin)) = swing {
+                if n == root {
+                    w = spin * w;
+                }
+            }
             world[n] = w;
             for &c in &self.model.nodes[n].children {
                 if c < world.len() {
@@ -310,10 +616,15 @@ impl Rig {
         world
     }
 
-    /// Every drawable prim in world space at time `t`: (key, positions, normals).
+    /// Every drawable prim in world space at time `t` and lid `fold`: (key, positions, normals).
     #[allow(clippy::type_complexity)]
     fn world_prims(&self, t: f32) -> Vec<((usize, usize), Vec<Vec3>, Vec<Vec3>)> {
-        let world = self.worlds(t);
+        self.posed_prims(t, 0.0)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn posed_prims(&self, t: f32, fold: f32) -> Vec<((usize, usize), Vec<Vec3>, Vec<Vec3>)> {
+        let world = self.worlds(t, fold);
         let mut out = vec![];
         let mut visit: Vec<usize> = self.model.roots.clone();
         let mut order = vec![];
@@ -373,7 +684,7 @@ impl Rig {
 
     /// Geometry at `fold` (0 open .. 1 folded), centred on the open pose's bounds.
     pub fn pose(&self, fold: f32) -> Posed {
-        let prims = self.world_prims(self.anim_time(fold));
+        let prims = self.posed_prims(self.anim_time(fold), fold);
         let turn = Quat::IDENTITY.slerp(self.folded_turn, fold.clamp(0.0, 1.0));
         let mut g = Posed {
             pos: vec![],
@@ -423,6 +734,14 @@ impl Rig {
             g.nrm.extend(nrm.iter().map(|v| turn * *v));
             g.uv.extend_from_slice(&p.uv);
             for t in p.idx.chunks_exact(3) {
+                // A shut lid faces the screen into the keyboard. Leave those triangles out
+                // so the recording does not glow through the seam.
+                if screen.is_some() && self.hinge.is_some() {
+                    let n = nrm[t[0] as usize] + nrm[t[1] as usize] + nrm[t[2] as usize];
+                    if n.y < -0.45 && n.z < 0.25 {
+                        continue;
+                    }
+                }
                 g.tris.push([base + t[0], base + t[1], base + t[2]]);
                 g.tri_surface.push(surface);
             }
@@ -434,6 +753,14 @@ impl Rig {
     /// so a fold neither zooms nor jumps.
     pub fn frame(&self, fold: f32) -> (Vec2, Vec2) {
         let k = fold.clamp(0.0, 1.0);
+        // The phones keep the open size so a fold does not zoom. The laptop's closed
+        // lid is a flat slab, so its frame eases down with it.
+        if self.hinge.is_some() {
+            return (
+                self.open_box.0.lerp(self.folded_box.0, k),
+                self.open_box.1.lerp(self.folded_box.1, k),
+            );
+        }
         let c = |b: (Vec2, Vec2)| (b.0 + b.1) * 0.5;
         let centre = c(self.open_box).lerp(c(self.folded_box), k);
         let half = (self.open_box.1 - self.open_box.0) * 0.5;
@@ -480,6 +807,67 @@ impl Rig {
     pub fn textures(&self) -> &[glb::Texture] {
         &self.model.textures
     }
+}
+
+fn ancestor(model: &Model, parent: &[Option<usize>], older: usize, younger: usize) -> bool {
+    let mut n = younger;
+    while let Some(p) = parent.get(n).copied().flatten() {
+        if p == older {
+            return true;
+        }
+        n = p;
+        if n >= model.nodes.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn subtree(model: &Model, root: usize) -> Vec<bool> {
+    let mut mark = vec![false; model.nodes.len()];
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n >= mark.len() || mark[n] {
+            continue;
+        }
+        mark[n] = true;
+        stack.extend(model.nodes[n].children.iter().copied());
+    }
+    mark
+}
+
+/// Largest-variance direction of `pts` about `origin`.
+fn principal_axis(pts: &[Vec3], origin: Vec3) -> Vec3 {
+    let (mut xx, mut xy, mut xz, mut yy, mut yz, mut zz) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in pts {
+        let d = *p - origin;
+        xx += d.x * d.x;
+        xy += d.x * d.y;
+        xz += d.x * d.z;
+        yy += d.y * d.y;
+        yz += d.y * d.z;
+        zz += d.z * d.z;
+    }
+    let mut v = Vec3::X;
+    for _ in 0..24 {
+        let n = Vec3::new(
+            xx * v.x + xy * v.y + xz * v.z,
+            xy * v.x + yy * v.y + yz * v.z,
+            xz * v.x + yz * v.y + zz * v.z,
+        );
+        if n.length_squared() < 1e-16 {
+            return Vec3::X;
+        }
+        v = n.normalize();
+    }
+    v
+}
+
+/// `T(pivot) * R(axis, angle) * T(-pivot)`.
+fn spin_about(pivot: Vec3, axis: Vec3, angle: f32) -> Mat4 {
+    Mat4::from_translation(pivot)
+        * Mat4::from_quat(Quat::from_axis_angle(axis, angle))
+        * Mat4::from_translation(-pivot)
 }
 
 /// Index of the keyframe at or before `t` and the blend toward the next one.
@@ -540,6 +928,67 @@ mod tests {
             "folded {folded_w} vs open {open_w}"
         );
         assert!(r.screen_facing(&r.world_prims(r.open_t), 0) > 0.5);
+    }
+
+    #[test]
+    fn macbook_lid_closes_onto_the_deck() {
+        let r = rig(&assets(), Kind::MacBookPro14M4).expect("loads");
+        let h = r.hinge.as_ref().expect("macbook has a lid hinge");
+        let (lo0, hi0) = r.pose_bounds(0.0);
+        let (lo1, hi1) = r.pose_bounds(1.0);
+        let open_h = hi0.y - lo0.y;
+        let shut_h = hi1.y - lo1.y;
+        let lid = subtree(&r.model, h.root);
+        let worlds = r.worlds(0.0, 1.0);
+        let mut lid_top = f32::MIN;
+        let mut body_top = f32::MIN;
+        for (i, node) in r.model.nodes.iter().enumerate() {
+            let Some(mi) = node.mesh else { continue };
+            let Some(mesh) = r.model.meshes.get(mi) else { continue };
+            for prim in &mesh.prims {
+                let step = (prim.pos.len() / 400).max(1);
+                for p in prim.pos.iter().step_by(step) {
+                    let y = worlds[i].transform_point3(*p).y;
+                    if lid[i] {
+                        lid_top = lid_top.max(y);
+                    } else {
+                        body_top = body_top.max(y);
+                    }
+                }
+            }
+        }
+        let mut lid_z = (f32::MAX, f32::MIN);
+        let mut body_z = (f32::MAX, f32::MIN);
+        for (i, node) in r.model.nodes.iter().enumerate() {
+            let Some(mi) = node.mesh else { continue };
+            let Some(mesh) = r.model.meshes.get(mi) else { continue };
+            for prim in &mesh.prims {
+                let step = (prim.pos.len() / 300).max(1);
+                for p in prim.pos.iter().step_by(step) {
+                    let z = worlds[i].transform_point3(*p).z;
+                    let slot = if lid[i] { &mut lid_z } else { &mut body_z };
+                    slot.0 = slot.0.min(z);
+                    slot.1 = slot.1.max(z);
+                }
+            }
+        }
+        let front_short = body_z.1 - lid_z.1;
+        assert!(
+            front_short.abs() < 0.002,
+            "closed lid should meet the base lip, short by {front_short}"
+        );
+        assert!(
+            lid_top > body_top + 0.003,
+            "closed lid should sit on the keyboard, not in it: lid {lid_top} deck {body_top}"
+        );
+        assert!(
+            shut_h < open_h * 0.45,
+            "closed lid should lie flat: {shut_h} vs open {open_h}"
+        );
+        assert!(
+            (hi1.x - lo1.x) > (hi0.x - lo0.x) * 0.9,
+            "width should hold"
+        );
     }
 
     fn checker(w: u32, h: u32) -> tiny_skia::Pixmap {
@@ -611,6 +1060,13 @@ mod tests {
             ("duo-half", Kind::IPhoneDuo, 0.5, (0.0, 0.0, 0.0)),
             ("duo-folded", Kind::IPhoneDuo, 1.0, (0.0, 0.0, 0.0)),
             ("macbook", Kind::MacBookPro14M4, 0.0, (0.0, 0.0, 0.0)),
+            ("macbook-half", Kind::MacBookPro14M4, 0.45, (0.0, 0.0, 0.0)),
+            ("macbook-closed", Kind::MacBookPro14M4, 1.0, (0.0, 0.0, 0.0)),
+            ("macbook-closed-top", Kind::MacBookPro14M4, 1.0, (-68.0, 26.0, 0.0)),
+            ("macbook-closed-above", Kind::MacBookPro14M4, 1.0, (-88.0, 6.0, 0.0)),
+            ("macbook-closed-front", Kind::MacBookPro14M4, 1.0, (-14.0, 0.0, 0.0)),
+            ("macbook-closed-side", Kind::MacBookPro14M4, 1.0, (-6.0, 86.0, 0.0)),
+            ("macbook-mid", Kind::MacBookPro14M4, 0.72, (-18.0, 32.0, 0.0)),
             ("macbook-tilt", Kind::MacBookPro14M4, 0.0, (8.0, -22.0, 0.0)),
         ];
         for (name, k, fold, tilt) in cases {

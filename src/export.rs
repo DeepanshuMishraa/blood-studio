@@ -984,6 +984,7 @@ mod tests {
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
             fold: None,
+            lid: None,
             to: None,
         }];
         assert_eq!(decode_width(&p, (1280, 720)), 2688);

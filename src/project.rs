@@ -214,6 +214,9 @@ pub struct ZoomBlock {
     /// Duo hinge at the start keyframe; None keeps its resting state.
     #[serde(default)]
     pub fold: Option<DuoFold>,
+    /// MacBook lid at the start keyframe; None keeps its resting state.
+    #[serde(default)]
+    pub lid: Option<Lid>,
     /// End keyframe. The fields above are the start keyframe; while the block plays it travels
     /// from them to this. None holds the start keyframe for the whole block.
     #[serde(default)]
@@ -231,6 +234,9 @@ pub struct Keyframe {
     /// Where the Duo's hinge goes at this keyframe; None keeps its resting state.
     #[serde(default)]
     pub fold: Option<DuoFold>,
+    /// Where the MacBook lid goes at this keyframe; None keeps its resting state.
+    #[serde(default)]
+    pub lid: Option<Lid>,
 }
 
 impl Keyframe {
@@ -255,6 +261,7 @@ impl Keyframe {
             },
             // The hinge animates on its own clock (`timeline::device_fold`).
             fold: if k < 0.5 { self.fold } else { b.fold },
+            lid: if k < 0.5 { self.lid } else { b.lid },
         }
     }
 }
@@ -274,6 +281,7 @@ impl ZoomBlock {
             position: self.position,
             rotation: self.rotation,
             fold: self.fold,
+            lid: self.lid,
         }
     }
 
@@ -283,6 +291,7 @@ impl ZoomBlock {
         self.position = k.position;
         self.rotation = k.rotation;
         self.fold = k.fold;
+        self.lid = k.lid;
     }
 
     /// The keyframe on `side`. Without an end keyframe the end looks like the start.
@@ -401,6 +410,7 @@ impl Default for ZoomBlock {
             rotation: Rotation3d::ZERO,
             easing: Easing::Smooth,
             fold: None,
+            lid: None,
             to: None,
         }
     }
@@ -823,13 +833,36 @@ pub struct Appearance {
     pub device: Option<Device>,
 }
 
-/// A device mockup. Only the Duo folds, so only it carries a fold.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A device mockup. The Duo's hinge and the MacBook's lid carry a resting state.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Device {
     IPhone18ProMax,
     GalaxyS26Ultra,
     IPhoneDuo(DuoFold),
-    MacBookPro14M4,
+    MacBookPro14M4(Lid),
+}
+
+// The first cut stored the MacBook as a unit variant. Keep reading that as open.
+impl<'de> Deserialize<'de> for Device {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        if raw.as_str() == Some("MacBookPro14M4") {
+            return Ok(Device::MacBookPro14M4(Lid::Open));
+        }
+        #[derive(Deserialize)]
+        enum Wire {
+            IPhone18ProMax,
+            GalaxyS26Ultra,
+            IPhoneDuo(DuoFold),
+            MacBookPro14M4(Lid),
+        }
+        match serde_json::from_value(raw).map_err(serde::de::Error::custom)? {
+            Wire::IPhone18ProMax => Ok(Device::IPhone18ProMax),
+            Wire::GalaxyS26Ultra => Ok(Device::GalaxyS26Ultra),
+            Wire::IPhoneDuo(f) => Ok(Device::IPhoneDuo(f)),
+            Wire::MacBookPro14M4(l) => Ok(Device::MacBookPro14M4(l)),
+        }
+    }
 }
 
 /// The Duo's hinge: its resting state, or a state an effect keyframe moves it to.
@@ -845,6 +878,23 @@ impl DuoFold {
         match self {
             DuoFold::Open => 0.0,
             DuoFold::Folded => 1.0,
+        }
+    }
+}
+
+/// The MacBook lid's resting state, or a state an effect keyframe moves it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lid {
+    Open,
+    Closed,
+}
+
+impl Lid {
+    /// 0 open .. 1 closed.
+    pub fn amount(self) -> f32 {
+        match self {
+            Lid::Open => 0.0,
+            Lid::Closed => 1.0,
         }
     }
 }
@@ -1385,6 +1435,19 @@ mod tests {
             peak(Easing::Spring)
         );
         assert!(peak(Easing::Bouncy) > peak(Easing::Spring));
+    }
+
+    #[test]
+    fn macbook_device_reads_the_old_unit_form() {
+        let open: Device = serde_json::from_str("\"MacBookPro14M4\"").unwrap();
+        assert_eq!(open, Device::MacBookPro14M4(Lid::Open));
+        let closed: Device = serde_json::from_str(r#"{"MacBookPro14M4":"Closed"}"#).unwrap();
+        assert_eq!(closed, Device::MacBookPro14M4(Lid::Closed));
+        let again = serde_json::to_string(&closed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Device>(&again).unwrap(),
+            Device::MacBookPro14M4(Lid::Closed)
+        );
     }
 
     #[test]

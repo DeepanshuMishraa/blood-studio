@@ -162,7 +162,8 @@ pub struct AppearanceArgs {
     /// {"x":0,"y":0,"w":1,"h":1}, or "none" to clear.
     #[serde(default)]
     pub crop: Option<Value>,
-    /// iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4, or "none".
+    /// iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded,
+    /// macbook-pro-14-m4, macbook-pro-14-m4-closed, or "none".
     #[serde(default)]
     pub device: Option<Value>,
 }
@@ -1307,6 +1308,7 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
             position: end_position,
             rotation: end_rotation,
             fold: None,
+            lid: None,
         });
         let new_id = p.zoom.blocks.len();
         p.zoom.blocks.push(ZoomBlock {
@@ -1319,6 +1321,7 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
             rotation,
             easing,
             fold: None,
+            lid: None,
             to,
         });
         // Stable by original index so a shared start time does not hide the block just inserted.
@@ -1507,12 +1510,14 @@ async fn still_to_motion(bridge: &Bridge, args: StillToMotion) -> Result<CallToo
             rotation: Rotation3d::ZERO,
             easing,
             fold: None,
+            lid: None,
             to: Some(Keyframe {
                 scale: end_scale,
                 focus,
                 position: (0.0, 0.0),
                 rotation: Rotation3d::ZERO,
                 fold: None,
+                lid: None,
             }),
         }];
         Ok(())
@@ -1942,9 +1947,14 @@ fn parse_device(v: &Value) -> Result<Option<Device>, String> {
             "galaxys26ultra" => Ok(Some(Device::GalaxyS26Ultra)),
             "iphoneduo" => Ok(Some(Device::IPhoneDuo(DuoFold::Open))),
             "iphoneduofolded" => Ok(Some(Device::IPhoneDuo(DuoFold::Folded))),
-            "macbookpro14m4" | "macbookpro14inchm4" => Ok(Some(Device::MacBookPro14M4)),
+            "macbookpro14m4" | "macbookpro14inchm4" | "macbookpro14m4open" => {
+                Ok(Some(Device::MacBookPro14M4(Lid::Open)))
+            }
+            "macbookpro14m4closed" | "macbookpro14inchm4closed" => {
+                Ok(Some(Device::MacBookPro14M4(Lid::Closed)))
+            }
             _ => Err(format!(
-                "Unknown device `{s}`. Use iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4 or none."
+                "Unknown device `{s}`. Use iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4, macbook-pro-14-m4-closed or none."
             )),
         };
     }

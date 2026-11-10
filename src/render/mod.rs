@@ -60,7 +60,7 @@ pub struct Scene {
     pub camera_layout: CameraLayout,
     /// Index into `camera_layout.variants()`.
     pub camera_variant: u8,
-    /// Duo hinge (0 open .. 1 folded) from effects; None uses the device's resting state.
+    /// Duo hinge or MacBook lid (0 open .. 1 shut) from effects; None uses the resting state.
     pub fold: Option<f32>,
 }
 
@@ -645,6 +645,7 @@ impl Renderer {
         let s = wf.min(hf) / 1080.0;
         let fold = match device {
             Device::IPhoneDuo(rest) => scene.fold.unwrap_or(rest.amount()),
+            Device::MacBookPro14M4(rest) => scene.fold.unwrap_or(rest.amount()),
             _ => 0.0,
         };
         let (lo, hi) = rig.frame(fold);

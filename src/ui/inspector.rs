@@ -147,34 +147,74 @@ impl Editor {
             _ => None,
         };
         let keyframes = selected.map(|(i, b)| self.keyframes(i, b, cx));
+        let macbook = matches!(
+            self.project.appearance.device,
+            Some(Device::MacBookPro14M4(_))
+        );
         let fold = selected
-            .filter(|_| matches!(self.project.appearance.device, Some(Device::IPhoneDuo(_))))
+            .filter(|_| {
+                matches!(self.project.appearance.device, Some(Device::IPhoneDuo(_))) || macbook
+            })
             .map(|(i, b)| {
                 let side = self.keyframe_side(i);
-                let f = b.keyframe(side).fold;
-                let pick = self.segmented_gated(
-                    "kf-fold",
-                    [
-                        ("Resting", f.is_none()),
-                        ("Open", f == Some(DuoFold::Open)),
-                        ("Folded", f == Some(DuoFold::Folded)),
-                    ],
-                    [false; 3],
-                    cx,
-                    move |this, k, cx| {
-                        let v = [None, Some(DuoFold::Open), Some(DuoFold::Folded)][k];
-                        this.edit(cx, |p| {
-                            if let Some(b) = p.zoom.blocks.get_mut(i) {
-                                b.edit_keyframe(side, |kf| kf.fold = v);
-                            }
-                        })
-                    },
-                );
+                let (title, id, pick, note) = if macbook {
+                    let f = b.keyframe(side).lid;
+                    let pick = self.segmented_gated(
+                        "kf-lid",
+                        [
+                            ("Resting", f.is_none()),
+                            ("Open", f == Some(Lid::Open)),
+                            ("Closed", f == Some(Lid::Closed)),
+                        ],
+                        [false; 3],
+                        cx,
+                        move |this, k, cx| {
+                            let v = [None, Some(Lid::Open), Some(Lid::Closed)][k];
+                            this.edit(cx, |p| {
+                                if let Some(b) = p.zoom.blocks.get_mut(i) {
+                                    b.edit_keyframe(side, |kf| kf.lid = v);
+                                }
+                            })
+                        },
+                    );
+                    (
+                        "Lid",
+                        "lid",
+                        pick,
+                        "Where the lid is at this keyframe. The start is reached as the effect begins, the end as it finishes.",
+                    )
+                } else {
+                    let f = b.keyframe(side).fold;
+                    let pick = self.segmented_gated(
+                        "kf-fold",
+                        [
+                            ("Resting", f.is_none()),
+                            ("Open", f == Some(DuoFold::Open)),
+                            ("Folded", f == Some(DuoFold::Folded)),
+                        ],
+                        [false; 3],
+                        cx,
+                        move |this, k, cx| {
+                            let v = [None, Some(DuoFold::Open), Some(DuoFold::Folded)][k];
+                            this.edit(cx, |p| {
+                                if let Some(b) = p.zoom.blocks.get_mut(i) {
+                                    b.edit_keyframe(side, |kf| kf.fold = v);
+                                }
+                            })
+                        },
+                    );
+                    (
+                        "Fold",
+                        "fold",
+                        pick,
+                        "Where the Duo's hinge is at this keyframe. The start is reached as the effect begins, the end as it finishes.",
+                    )
+                };
                 let note = div()
                     .text_size(px(T_MICRO))
                     .text_color(c(FAINT))
-                    .child("Where the Duo's hinge is at this keyframe. The start is reached as the effect begins, the end as it finishes.");
-                self.section("fold", "Fold", v_flex().gap_2().child(pick).child(note), cx)
+                    .child(note);
+                self.section(id, title, v_flex().gap_2().child(pick).child(note), cx)
             });
         let focus = selected.map(|(i, b)| {
             let picker = self.zoom_focus_picker(i, b, cx);
@@ -970,7 +1010,7 @@ impl Editor {
                         Kind::IPhone18ProMax => Device::IPhone18ProMax,
                         Kind::GalaxyS26Ultra => Device::GalaxyS26Ultra,
                         Kind::IPhoneDuo => Device::IPhoneDuo(DuoFold::Open),
-                        Kind::MacBookPro14M4 => Device::MacBookPro14M4,
+                        Kind::MacBookPro14M4 => Device::MacBookPro14M4(Lid::Open),
                     };
                     this.edit(cx, |p| p.appearance.device = Some(d))
                 }))
@@ -1002,6 +1042,28 @@ impl Editor {
                             .text_size(px(T_MICRO))
                             .text_color(c(FAINT))
                             .child("Resting state. Set Fold on an effect's keyframes to fold or unfold over time."),
+                    ),
+            ),
+            Some(Device::MacBookPro14M4(lid)) => Some(
+                v_flex()
+                    .gap_2()
+                    .child(self.segmented_gated(
+                        "lid-rest",
+                        [("Open", lid == Lid::Open), ("Closed", lid == Lid::Closed)],
+                        [false; 2],
+                        cx,
+                        |this, i, cx| {
+                            let lid = if i == 0 { Lid::Open } else { Lid::Closed };
+                            this.edit(cx, |p| {
+                                p.appearance.device = Some(Device::MacBookPro14M4(lid))
+                            })
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(T_MICRO))
+                            .text_color(c(FAINT))
+                            .child("Resting state. Set Lid on an effect's keyframes to close or open over time."),
                     ),
             ),
             _ => None,

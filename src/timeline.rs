@@ -190,26 +190,32 @@ fn blur_poses(shutter: f64, t: f64, pose: impl Fn(f64) -> Option<CursorPose>) ->
     if still { vec![] } else { poses }
 }
 
-/// The Duo's hinge (0 open .. 1 folded) at source time `t`, or None without a Duo.
+/// The Duo's hinge or the MacBook's lid (0 open .. 1 shut) at source time `t`.
+/// None when the device has no hinge.
 ///
-/// Outside effects it rests in the device's chosen state. An effect with a fold keyframe
+/// Outside effects it rests in the device's chosen state. An effect with a hinge keyframe
 /// moves to its start state over its first `FOLD_SECS`, holds, reaches its end state by its
 /// end, and returns to rest after it if the end state differs.
 pub fn device_fold(p: &Project, t: f64) -> Option<f32> {
     use crate::device::{FOLD_SECS, ease};
-    let Some(Device::IPhoneDuo(rest)) = p.appearance.device else {
-        return None;
+    let base = match p.appearance.device {
+        Some(Device::IPhoneDuo(rest)) => rest.amount(),
+        Some(Device::MacBookPro14M4(rest)) => rest.amount(),
+        _ => return None,
     };
-    let base = rest.amount();
     if p.zoom.mode == ZoomMode::None {
         return Some(base);
     }
+    let pose = |fold: Option<DuoFold>, lid: Option<Lid>| match p.appearance.device {
+        Some(Device::MacBookPro14M4(_)) => lid.map_or(base, Lid::amount),
+        _ => fold.map_or(base, DuoFold::amount),
+    };
     let lerp = |a: f32, b: f32, k: f64| a + (b - a) * ease(k as f32);
     let mut v = base;
     for b in p.zoom.blocks.iter().filter(|b| !b.disabled) {
-        let s = b.fold.map_or(base, DuoFold::amount);
+        let s = pose(b.fold, b.lid);
         let e = match b.to {
-            Some(k) => k.fold.map_or(base, DuoFold::amount),
+            Some(k) => pose(k.fold, k.lid),
             None => s,
         };
         if s == base && e == base {
@@ -432,6 +438,7 @@ mod tests {
                 z: 0.0,
             },
             fold: None,
+            lid: None,
         });
         let t = Tracks::default();
         let b = p.zoom.blocks[0];
@@ -598,6 +605,27 @@ mod tests {
         assert_eq!(at(9.0), 1.0, "folded after");
         p.appearance.device = Some(Device::IPhone18ProMax);
         assert_eq!(device_fold(&p, 5.0), None);
+    }
+
+    #[test]
+    fn macbook_effect_opens_at_the_start_and_closes_at_the_end() {
+        let mut p = rec();
+        p.appearance.device = Some(Device::MacBookPro14M4(Lid::Closed));
+        p.zoom.mode = ZoomMode::Manual;
+        let mut b = ZoomBlock {
+            start: 2.0,
+            end: 8.0,
+            lid: Some(Lid::Open),
+            ..ZoomBlock::default()
+        };
+        b.edit_keyframe(KeyframeSide::End, |k| k.lid = Some(Lid::Closed));
+        p.zoom.blocks.push(b);
+        let at = |t| device_fold(&p, t).expect("macbook");
+        assert_eq!(at(1.0), 1.0, "rests closed before");
+        assert!(at(2.6) > 0.0 && at(2.6) < 1.0, "opening");
+        assert_eq!(at(5.0), 0.0, "open mid-effect");
+        assert!(at(7.5) > 0.0 && at(7.5) < 1.0, "closing");
+        assert_eq!(at(9.0), 1.0, "closed after");
     }
 
     fn moving_cursor(p: &Project) -> Tracks {
