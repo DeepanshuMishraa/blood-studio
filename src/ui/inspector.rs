@@ -970,6 +970,7 @@ impl Editor {
                         Kind::IPhone18ProMax => Device::IPhone18ProMax,
                         Kind::GalaxyS26Ultra => Device::GalaxyS26Ultra,
                         Kind::IPhoneDuo => Device::IPhoneDuo(DuoFold::Open),
+                        Kind::MacBookPro14M4 => Device::MacBookPro14M4,
                     };
                     this.edit(cx, |p| p.appearance.device = Some(d))
                 }))
@@ -980,7 +981,7 @@ impl Editor {
                 "{}. Border and browser frame don't apply on a device.",
                 Kind::of(d).name()
             ),
-            None => "The recording plays inside a 3D phone. Zoom and tilt move the phone.".into(),
+            None => "The recording plays inside a 3D device. Zoom and tilt move the device.".into(),
         };
         let fold = match cur {
             Some(Device::IPhoneDuo(f)) => Some(
@@ -1020,6 +1021,7 @@ impl Editor {
 
     fn window_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let a = &self.project.appearance;
+        let show_browser = a.device.is_none();
         let off = (a.shadow.offset.0 / 2.0 + 0.5, a.shadow.offset.1 / 2.0 + 0.5);
         let shadow = v_flex()
             .gap_2()
@@ -1187,7 +1189,9 @@ impl Editor {
             .gap_4()
             .child(self.section("device", "Device", self.device_section(cx), cx))
             .child(self.section("shadow", "Shadow", shadow, cx))
-            .child(self.section("browser", "Browser", browser, cx))
+            .when(show_browser, |panel| {
+                panel.child(self.section("browser", "Browser", browser, cx))
+            })
             .child(self.section("scene-shadows", "Scene shadows", scene, cx))
     }
 

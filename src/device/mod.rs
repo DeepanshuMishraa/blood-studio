@@ -1,4 +1,4 @@
-//! 3D device mockups: loads the bundled .glb phones, poses them (the Duo's hinge animation),
+//! 3D device mockups: loads the bundled .glb models, poses them (the Duo's hinge animation),
 //! rasterises them on the CPU and maps the recording onto their screens.
 //!
 //! A render is split so the per-frame cost stays tiny: the device body and a per-pixel screen
@@ -23,16 +23,23 @@ pub enum Kind {
     IPhone18ProMax,
     GalaxyS26Ultra,
     IPhoneDuo,
+    MacBookPro14M4,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::IPhone18ProMax, Kind::GalaxyS26Ultra, Kind::IPhoneDuo];
+    pub const ALL: [Kind; 4] = [
+        Kind::IPhone18ProMax,
+        Kind::GalaxyS26Ultra,
+        Kind::IPhoneDuo,
+        Kind::MacBookPro14M4,
+    ];
 
     pub fn of(d: Device) -> Kind {
         match d {
             Device::IPhone18ProMax => Kind::IPhone18ProMax,
             Device::GalaxyS26Ultra => Kind::GalaxyS26Ultra,
             Device::IPhoneDuo(_) => Kind::IPhoneDuo,
+            Device::MacBookPro14M4 => Kind::MacBookPro14M4,
         }
     }
 
@@ -41,6 +48,7 @@ impl Kind {
             Kind::IPhone18ProMax => "iPhone 18 Pro Max",
             Kind::GalaxyS26Ultra => "Galaxy S26 Ultra",
             Kind::IPhoneDuo => "iPhone Duo",
+            Kind::MacBookPro14M4 => "MacBook Pro 14-inch M4",
         }
     }
 
@@ -49,6 +57,8 @@ impl Kind {
             Kind::IPhone18ProMax => "devices/iphone-18-pro-max.glb",
             Kind::GalaxyS26Ultra => "devices/galaxy-s26-ultra.glb",
             Kind::IPhoneDuo => "devices/iphone-duo.glb",
+            // Sketchfab export is named for the M5 chassis. Same body as the 14-inch M4.
+            Kind::MacBookPro14M4 => "devices/macbook_pro_14-inch_m5.glb",
         }
     }
 
@@ -57,6 +67,8 @@ impl Kind {
         match self {
             Kind::IPhone18ProMax | Kind::GalaxyS26Ultra => &["Screen"],
             Kind::IPhoneDuo => &["C_NS_Screen_Inner", "C_NS_Screen_Outer"],
+            // Sketchfab hashed the display material. It is the only emissive surface.
+            Kind::MacBookPro14M4 => &["HlQwFCAPWzetDQy"],
         }
     }
 }
@@ -67,6 +79,7 @@ pub fn thumb_rel(k: Kind) -> &'static str {
         Kind::IPhone18ProMax => "ui/device-iphone-18-pro-max.png",
         Kind::GalaxyS26Ultra => "ui/device-galaxy-s26-ultra.png",
         Kind::IPhoneDuo => "ui/device-iphone-duo.png",
+        Kind::MacBookPro14M4 => "ui/device-macbook-pro-14-m4.png",
     }
 }
 
@@ -597,6 +610,8 @@ mod tests {
             ("duo-open", Kind::IPhoneDuo, 0.0, (0.0, 0.0, 0.0)),
             ("duo-half", Kind::IPhoneDuo, 0.5, (0.0, 0.0, 0.0)),
             ("duo-folded", Kind::IPhoneDuo, 1.0, (0.0, 0.0, 0.0)),
+            ("macbook", Kind::MacBookPro14M4, 0.0, (0.0, 0.0, 0.0)),
+            ("macbook-tilt", Kind::MacBookPro14M4, 0.0, (8.0, -22.0, 0.0)),
         ];
         for (name, k, fold, tilt) in cases {
             let t = std::time::Instant::now();
@@ -621,11 +636,18 @@ mod tests {
             let r = rig(&assets(), k).expect("loads");
             let (lo, hi) = r.frame(0.0);
             let canvas = (600, 600);
+            // Phones fill the square. The laptop is wide, so it sits in a shorter band
+            // with a milder turn or the deck and lid get clipped.
+            let (frame, tilt) = if k == Kind::MacBookPro14M4 {
+                ((24.0, 145.0, 552.0, 310.0), (8.0, -8.0, 0.0))
+            } else {
+                ((50.0, 36.0, 500.0, 512.0), (4.0, -18.0, 0.0))
+            };
             let view = raster::View {
                 canvas,
-                frame: (50.0, 36.0, 500.0, 512.0),
+                frame,
                 bounds: (lo, hi),
-                tilt: (4.0, -18.0, 0.0),
+                tilt,
             };
             let shadow = raster::ShadowSpec {
                 opacity: 0.28,

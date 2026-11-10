@@ -818,7 +818,7 @@ pub struct Appearance {
     pub aspect: AspectRatio,
     pub scene_shadow: Option<SceneShadow>,
     pub crop: Option<CropRect>,
-    /// 3D phone the recording plays inside. None draws the plain rounded frame.
+    /// 3D device the recording plays inside. None draws the plain rounded frame.
     #[serde(default)]
     pub device: Option<Device>,
 }
@@ -829,6 +829,7 @@ pub enum Device {
     IPhone18ProMax,
     GalaxyS26Ultra,
     IPhoneDuo(DuoFold),
+    MacBookPro14M4,
 }
 
 /// The Duo's hinge: its resting state, or a state an effect keyframe moves it to.

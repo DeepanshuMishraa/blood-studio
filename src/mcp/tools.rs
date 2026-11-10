@@ -162,7 +162,7 @@ pub struct AppearanceArgs {
     /// {"x":0,"y":0,"w":1,"h":1}, or "none" to clear.
     #[serde(default)]
     pub crop: Option<Value>,
-    /// iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, or "none".
+    /// iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4, or "none".
     #[serde(default)]
     pub device: Option<Value>,
 }
@@ -1942,8 +1942,9 @@ fn parse_device(v: &Value) -> Result<Option<Device>, String> {
             "galaxys26ultra" => Ok(Some(Device::GalaxyS26Ultra)),
             "iphoneduo" => Ok(Some(Device::IPhoneDuo(DuoFold::Open))),
             "iphoneduofolded" => Ok(Some(Device::IPhoneDuo(DuoFold::Folded))),
+            "macbookpro14m4" | "macbookpro14inchm4" => Ok(Some(Device::MacBookPro14M4)),
             _ => Err(format!(
-                "Unknown device `{s}`. Use iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded or none."
+                "Unknown device `{s}`. Use iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4 or none."
             )),
         };
     }
