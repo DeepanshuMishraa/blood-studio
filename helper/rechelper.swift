@@ -3,6 +3,8 @@
 //   list
 //   serve   (warm screenshot service; see runServe)
 //   screenshot --target display:ID|window:ID|area:ID:x:y:w:h --out FILE.png
+//   ocr --target display:ID|window:ID|area:ID:x:y:w:h
+//          (Apple Vision text recognition; {"event":"ocr","text":"..."})
 //   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--fps N]
 //          (stop by writing "stop\n" to stdin or sending SIGINT)
 //   segment --in CAMERA.mp4 --out MASK.bin
@@ -19,12 +21,31 @@ import ScreenCaptureKit
 import Vision
 import WebKit
 
+/// Diagnostic breadcrumbs for OCR, intentionally excluding recognized text.
+func logOcr(_ message: String) {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/Rec", isDirectory: true)
+    let file = dir.appendingPathComponent("ocr-debug.log")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    if !FileManager.default.fileExists(atPath: file.path) {
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+    }
+    guard let handle = try? FileHandle(forWritingTo: file) else { return }
+    defer { try? handle.close() }
+    try? handle.seekToEnd()
+    let ms = Int(Date().timeIntervalSince1970 * 1000)
+    let line = "\(ms) helper: \(message)\n"
+    try? handle.write(contentsOf: Data(line.utf8))
+}
+
 
 func emit(_ obj: [String: Any]) {
     if let d = try? JSONSerialization.data(withJSONObject: obj, options: []),
         let s = String(data: d, encoding: .utf8)
     {
-        print(s)
+        // This helper's long-lived `serve` mode talks to Rec over a pipe. `print` may buffer
+        // when stdout isn't a terminal, leaving the app blocked in read_line waiting for replies.
+        FileHandle.standardOutput.write(Data((s + "\n").utf8))
     }
 }
 
@@ -308,9 +329,13 @@ func runScreenshot() async {
     }
 }
 
-func shoot(_ t: Target, to out: String) async throws -> (Int, Int) {
-    let img = try await SCScreenshotManager.captureImage(
+func captureCGImage(_ t: Target) async throws -> CGImage {
+    try await SCScreenshotManager.captureImage(
         contentFilter: t.filter, configuration: streamConfig(t, fps: 1))
+}
+
+func shoot(_ t: Target, to out: String) async throws -> (Int, Int) {
+    let img = try await captureCGImage(t)
     let url = URL(fileURLWithPath: out) as CFURL
     guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
         throw HelperError(message: "Could not create \(out).")
@@ -318,6 +343,195 @@ func shoot(_ t: Target, to out: String) async throws -> (Int, Int) {
     CGImageDestinationAddImage(dest, img, nil)
     guard CGImageDestinationFinalize(dest) else { throw HelperError(message: "Could not write \(out).") }
     return (img.width, img.height)
+}
+
+/// Scale a small crop so Vision has enough pixels. Large regions are left alone.
+func upscaleForOCR(_ img: CGImage) -> CGImage {
+    let minSide = min(img.width, img.height)
+    guard minSide > 0, minSide < 96 else { return img }
+    let scale = min(3, Int((96.0 / Double(minSide)).rounded(.up)))
+    guard scale > 1 else { return img }
+    let w = img.width * scale
+    let h = img.height * scale
+    let cs = img.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return img }
+    ctx.interpolationQuality = .high
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage() ?? img
+}
+
+/// Vision boxes are normalized with a bottom-left origin. Group fragments on one line, then
+/// stack lines top to bottom.
+func orderedText(_ observations: [VNRecognizedTextObservation]) -> String {
+    struct Piece { let text: String; let box: CGRect }
+    let pieces: [Piece] = observations.compactMap { obs in
+        guard let raw = obs.topCandidates(1).first?.string else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        return Piece(text: s, box: obs.boundingBox)
+    }
+    guard !pieces.isEmpty else { return "" }
+    let heights = pieces.map(\.box.height).sorted()
+    let median = heights[heights.count / 2]
+    let tol = max(median * 0.6, 0.004)
+    let sorted = pieces.sorted { a, b in
+        if abs(a.box.midY - b.box.midY) > tol { return a.box.midY > b.box.midY }
+        return a.box.minX < b.box.minX
+    }
+    var rows: [[Piece]] = []
+    for p in sorted {
+        if let i = rows.indices.last, let anchor = rows[i].first, abs(anchor.box.midY - p.box.midY) <= tol {
+            rows[i].append(p)
+        } else {
+            rows.append([p])
+        }
+    }
+    return rows.map { row in
+        row.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ")
+    }.joined(separator: "\n")
+}
+
+func recognizeText(in img: CGImage, level: VNRequestTextRecognitionLevel = .accurate) throws -> String {
+    logOcr("Vision \(level == .fast ? "fast" : "accurate") request configured for image \(img.width)x\(img.height)")
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = level
+    request.usesLanguageCorrection = false
+    // Name the languages instead of letting Vision detect them: detection adds a pass over the
+    // image and can mislabel short crops.
+    request.recognitionLanguages = ocrLanguages
+    let handler = VNImageRequestHandler(cgImage: upscaleForOCR(img), options: [:])
+    logOcr("Vision handler perform started")
+    try handler.perform([request])
+    let observations = request.results ?? []
+    logOcr("Vision handler perform returned with \(observations.count) observations")
+    let text = orderedText(observations)
+    logOcr("Vision text ordering completed with \(text.utf8.count) bytes")
+    return text
+}
+
+/// The user's languages that Vision can read, so a French or German Mac still works.
+let ocrLanguages: [String] = {
+    let probe = VNRecognizeTextRequest()
+    probe.recognitionLevel = .accurate
+    let supported = (try? probe.supportedRecognitionLanguages()) ?? []
+    guard !supported.isEmpty else { return ["en-US"] }
+    var picked: [String] = []
+    for language in Locale.preferredLanguages {
+        if supported.contains(language) {
+            picked.append(language)
+        } else if let base = language.split(separator: "-").first,
+            // "en-IN" isn't listed but "en-US" is; take the same language when it is.
+            let sameLanguage = supported.first(where: { $0.hasPrefix(base + "-") })
+        {
+            picked.append(sameLanguage)
+        }
+    }
+    return picked.isEmpty ? ["en-US"] : Array(picked.prefix(3))
+}()
+
+
+/// A blank image: enough for Vision to load its whole text pipeline.
+func blankImage() -> CGImage? {
+    let side = 16
+    let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    return CGContext(
+        data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+}
+
+/// `rec-helper warm-vision`: load the `.accurate` text model, then exit.
+func runWarmVision() {
+    if let img = blankImage() { _ = try? recognizeText(in: img) }
+}
+
+/// Run `rec-helper warm-vision` and wait for it to exit.
+func warmVisionInChild() async {
+    guard let exe = Bundle.main.executableURL else { return }
+    let p = Process()
+    p.executableURL = exe
+    p.arguments = ["warm-vision"]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        p.terminationHandler = { _ in cont.resume() }
+        do { try p.run() } catch {
+            logOcr("could not start warm-vision child: \(error.localizedDescription)")
+            p.terminationHandler = nil
+            cont.resume()
+        }
+    }
+}
+
+/// How often the service touches the accurate model so macOS doesn't evict it. Eviction was
+/// measured at one to two idle minutes.
+let visionKeepAliveSeconds: UInt64 = 30
+
+/// macOS loads the `.accurate` text model lazily and evicts it after a minute or two idle;
+/// reloading takes 30 s or more, then requests take tens of milliseconds. While it loads, every
+/// other Vision request in the same process (`.fast` included) waits behind it, but other processes
+/// don't. So a child process pays for the load; until it's done the service reads with `.fast`.
+/// Once the model is cached system-wide, the service loads it itself (quick) and keeps it warm.
+func warmVision(_ reader: TextReader) async {
+    guard let img = blankImage() else { return }
+    let t0 = now()
+    logOcr("Vision warm-up started in child process")
+    await warmVisionInChild()
+    logOcr(String(format: "Vision child warm-up finished in %.2fs", now() - t0))
+    while true {
+        let t = now()
+        _ = try? await reader.read(img, level: .accurate)
+        let took = now() - t
+        if took > 1 { logOcr(String(format: "Vision accurate model reload took %.2fs", took)) }
+        await reader.markAccurateReady()
+        try? await Task.sleep(nanoseconds: visionKeepAliveSeconds * 1_000_000_000)
+    }
+}
+
+/// Serialize Vision calls because overlapping requests can fail with CRImageReaderError and
+/// poison later requests in the process.
+actor TextReader {
+    private var accurateReady = false
+
+    func markAccurateReady() {
+        if !accurateReady { logOcr("Vision accurate model ready") }
+        accurateReady = true
+    }
+
+    /// Accurate once the model is loaded, fast before that.
+    func readBest(_ img: CGImage) throws -> String {
+        try read(img, level: accurateReady ? .accurate : .fast)
+    }
+
+    func read(_ img: CGImage, level: VNRequestTextRecognitionLevel) throws -> String {
+        logOcr("Vision actor entered read")
+        return try recognizeText(in: img, level: level)
+    }
+}
+/// Vision reports failures as CoreRecognition errors whose descriptions are just a domain and a
+/// number. Say what it means and what to do instead.
+func textFailure(_ error: Error) -> String {
+    if (error as NSError).domain.contains("CRImageReaderError") {
+        return "Text recognition failed. macOS's text engine stopped responding; try the capture again."
+    }
+    return "Text recognition failed: \(error.localizedDescription)"
+}
+
+func runOcr() async {
+    guard let spec = arg("--target") else { fail("ocr needs --target") }
+    let t = await resolveTarget(spec)
+    do {
+        let img = try await captureCGImage(t)
+        // A fresh process almost always finds the accurate model evicted (30 s+ to reload).
+        let text = try recognizeText(in: img, level: .fast)
+        emit(["event": "ocr", "text": text])
+    } catch let e as HelperError {
+        fail(e.message)
+    } catch {
+        fail(textFailure(error))
+    }
 }
 
 // MARK: - serve
@@ -349,11 +563,29 @@ actor ContentCache {
 /// Long-lived screenshot service. stdin: one JSON request per line,
 ///   {"cmd":"warm"}                                   refresh the cached content (no reply)
 ///   {"id":N,"cmd":"screenshot","target":SPEC,"out":FILE}
-/// stdout: {"id":N,"event":"screenshot","width":W,"height":H} or {"id":N,"event":"error","message":M}.
+///   {"id":N,"cmd":"ocr","target":SPEC}
+/// stdout: {"id":N,"event":"screenshot","width":W,"height":H}
+///      or {"id":N,"event":"ocr","text":"..."}
+///      or {"id":N,"event":"error","message":M}.
 /// Exits when stdin closes (Rec quit).
+func cachedTarget(_ spec: String, cache: ContentCache) async throws -> Target {
+    if let c = await cache.get(maxAge: 30),
+        let hit = try? makeTarget(spec, content: c, ours: [], excludeParent: false)
+    {
+        return hit
+    }
+    guard let c = await cache.refresh() else {
+        throw HelperError(message: "Screen Recording permission missing. Grant it to Rec in System Settings > Privacy & Security.")
+    }
+    return try makeTarget(spec, content: c, ours: [], excludeParent: false)
+}
+
 func runServe() async {
+    logOcr("service started")
     let cache = ContentCache()
+    let reader = TextReader()
     Task { _ = await cache.refresh() }
+    Task { await warmVision(reader) }
     do {
         for try await line in FileHandle.standardInput.bytes.lines {
             guard let data = line.data(using: .utf8),
@@ -369,24 +601,35 @@ func runServe() async {
                     continue
                 }
                 do {
-                    let t: Target
-                    if let c = await cache.get(maxAge: 30),
-                        let hit = try? makeTarget(spec, content: c, ours: [], excludeParent: false)
-                    {
-                        t = hit
-                    } else {
-                        // A window opened since the last refresh, or the cache is cold.
-                        guard let c = await cache.refresh() else {
-                            throw HelperError(message: "Screen Recording permission missing. Grant it to Rec in System Settings > Privacy & Security.")
-                        }
-                        t = try makeTarget(spec, content: c, ours: [], excludeParent: false)
-                    }
+                    let t = try await cachedTarget(spec, cache: cache)
                     let (w, h) = try await shoot(t, to: out)
                     emit(["id": id, "event": "screenshot", "path": out, "width": w, "height": h])
                 } catch let e as HelperError {
                     emit(["id": id, "event": "error", "message": e.message])
                 } catch {
                     emit(["id": id, "event": "error", "message": "Screenshot failed: \(error.localizedDescription)"])
+                }
+            case "ocr":
+                logOcr("received OCR request id=\(id)")
+                guard let spec = req["target"] as? String else {
+                    emit(["id": id, "event": "error", "message": "ocr needs target"])
+                    continue
+                }
+                do {
+                    logOcr("resolving OCR target")
+                    let t = try await cachedTarget(spec, cache: cache)
+                    logOcr("OCR target resolved; capturing image")
+                    let img = try await captureCGImage(t)
+                    logOcr("screen image captured \(img.width)x\(img.height); starting Vision")
+                    let text = try await reader.readBest(img)
+                    logOcr("Vision completed with \(text.utf8.count) bytes")
+                    emit(["id": id, "event": "ocr", "text": text])
+                } catch let e as HelperError {
+                    logOcr("OCR helper error: \(e.message)")
+                    emit(["id": id, "event": "error", "message": e.message])
+                } catch {
+                    logOcr("OCR Vision/capture error: \(error.localizedDescription)")
+                    emit(["id": id, "event": "error", "message": textFailure(error)])
                 }
             default:
                 emit(["id": id, "event": "error", "message": "Unknown request."])
@@ -1306,12 +1549,14 @@ struct Main {
         switch CommandLine.arguments.dropFirst().first {
         case "list": await runList()
         case "screenshot": await runScreenshot()
+        case "ocr": await runOcr()
         case "record": await runRecord()
         case "segment": await runSegment()
         case "camera-preview": await runCameraStill()
         case "camera-stream": await runCameraStream()
         case "webshot": await runWebshot()
         case "serve": await runServe()
+        case "warm-vision": runWarmVision()
         default: fail("Usage: rec-helper list|screenshot|record|segment|camera-preview")
         }
     }

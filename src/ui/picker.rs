@@ -18,12 +18,20 @@ pub enum PickKind {
     Area,
 }
 
+/// What the picked region is for. Text reads it with Vision instead of saving a screenshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickPurpose {
+    Capture,
+    Text,
+}
+
 /// What runs once a target is picked.
 #[derive(Clone, Debug)]
 pub struct PickJob {
     pub mode: CaptureMode,
     pub opts: RecordOptions,
     pub countdown: u32,
+    pub purpose: PickPurpose,
 }
 
 // Overlay tokens: fixed, not theme-mapped. The overlay sits on arbitrary screen content.
@@ -139,6 +147,9 @@ impl Session {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.job.purpose == PickPurpose::Text {
+            crate::media::log_ocr_event("picker: cancelled");
+        }
         let release = self.job.mode == CaptureMode::Video && self.job.opts.camera.is_some();
         self.close(cx, move |cx| {
             if release {
@@ -148,6 +159,9 @@ impl Session {
     }
 
     fn pick(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.job.purpose == PickPurpose::Text {
+            crate::media::log_ocr_event("picker: dispatching text target");
+        }
         let job = self.job.clone();
         self.close(cx, move |cx| super::capture_bar::capture(target, job, cx));
     }
@@ -311,10 +325,16 @@ impl Overlay {
         self.session.update(cx, |s, cx| {
             let Some(d) = s.drag.take() else { return };
             let Some(screen) = s.screens.get(d.screen) else {
+                if s.job.purpose == PickPurpose::Text {
+                    crate::media::log_ocr_event("picker: release ignored; source display missing");
+                }
                 return;
             };
             let r = d.rect(screen);
             if r.w < MIN_AREA || r.h < MIN_AREA {
+                if s.job.purpose == PickPurpose::Text {
+                    crate::media::log_ocr_event("picker: release ignored; selection smaller than minimum");
+                }
                 cx.notify();
                 return;
             }
@@ -325,6 +345,9 @@ impl Overlay {
                 w: r.w,
                 h: r.h,
             };
+            if s.job.purpose == PickPurpose::Text {
+                crate::media::log_ocr_event("picker: area selected; closing picker");
+            }
             s.pick(target, cx);
         });
     }
@@ -513,6 +536,7 @@ impl Render for Overlay {
         );
         let kind = s.kind;
         let dragging = s.drag.is_some();
+        let capturing_text = s.job.purpose == PickPurpose::Text;
 
         let mut root = div()
             .id("picker")
@@ -635,7 +659,11 @@ impl Render for Overlay {
             .items_end()
             .gap(px(8.))
             .when(kind == PickKind::Area && !dragging, |d| {
-                d.child(hint("square-dashed", "Drag to draw area"))
+                d.child(if capturing_text {
+                    hint("scan-text", "Drag to capture text")
+                } else {
+                    hint("square-dashed", "Drag to draw area")
+                })
             })
             .child(
                 hint("rotate-ccw", "Esc to exit")

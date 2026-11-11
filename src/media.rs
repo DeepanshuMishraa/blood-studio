@@ -3,9 +3,32 @@
 use crate::render::Mask8;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Duration;
 use tiny_skia::Pixmap;
+
+/// Append OCR diagnostics without recording recognized text. Kept in the user's log folder so
+/// failures are inspectable even when the GUI has no console attached.
+pub(crate) fn log_ocr_event(event: &str) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dir = PathBuf::from(home).join("Library/Logs/Rec");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("ocr-debug.log");
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let _ = writeln!(file, "{unix_ms} {event}");
+}
 
 #[derive(Debug)]
 pub enum MediaError {
@@ -18,6 +41,15 @@ pub enum MediaError {
     Helper(String),
     Probe(String),
     Io(std::io::Error),
+    /// The helper accepted the request but never answered, so it is unusable.
+    Timeout { what: &'static str, secs: u64 },
+}
+
+impl MediaError {
+    /// Whether the shared helper can't be trusted for later requests after this error.
+    fn retires_service(&self) -> bool {
+        matches!(self, MediaError::Io(_) | MediaError::Timeout { .. })
+    }
 }
 
 impl std::fmt::Display for MediaError {
@@ -36,6 +68,10 @@ impl std::fmt::Display for MediaError {
             MediaError::Helper(m) => write!(f, "{m}"),
             MediaError::Probe(m) => write!(f, "Could not read the video file: {m}"),
             MediaError::Io(e) => write!(f, "File error: {e}"),
+            MediaError::Timeout { what, secs } => write!(
+                f,
+                "The capture helper stopped answering {secs}s into {what}. Nothing was captured; try again."
+            ),
         }
     }
 }
@@ -187,7 +223,9 @@ pub fn list_devices() -> Result<Devices, MediaError> {
 struct ShotService {
     _child: Child,
     stdin: ChildStdin,
-    out: BufReader<std::process::ChildStdout>,
+    /// One line per helper reply, fed by a reader thread so a silent helper can't block a capture
+    /// forever: every request waits with a deadline instead.
+    replies: std::sync::mpsc::Receiver<String>,
     next_id: u64,
 }
 
@@ -211,10 +249,32 @@ impl ShotService {
                 "The screenshot service started without its pipes.".into(),
             ));
         };
+        let (tx, replies) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("rec-helper-replies".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(out);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if tx.send(line.trim_end().to_string()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|source| MediaError::Spawn {
+                tool: "rec-helper reply reader",
+                source,
+            })?;
         Ok(ShotService {
             _child: child,
             stdin,
-            out: BufReader::new(out),
+            replies,
             next_id: 1,
         })
     }
@@ -224,30 +284,59 @@ impl ShotService {
         self.stdin.flush()
     }
 
-    /// `Err(Io)` means the service is gone; the caller drops it.
-    fn screenshot(&mut self, target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
+    /// One request, one matching reply. `Err(Io | Timeout)` means the service is unusable.
+    fn exchange(
+        &mut self,
+        mut req: serde_json::Value,
+        timeout: Duration,
+        what: &'static str,
+    ) -> Result<serde_json::Value, MediaError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&serde_json::json!({
-            "id": id,
-            "cmd": "screenshot",
-            "target": target.spec(),
-            "out": out.to_string_lossy(),
-        }))?;
-        let mut line = String::new();
+        let is_ocr = req["cmd"] == "ocr";
+        req["id"] = serde_json::json!(id);
+        if is_ocr {
+            log_ocr_event(&format!("media: sending OCR request id={id}"));
+        }
+        self.send(&req)?;
+        let deadline = std::time::Instant::now() + timeout;
         loop {
-            line.clear();
-            if self.out.read_line(&mut line)? == 0 {
-                return Err(MediaError::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "screenshot service exited",
-                )));
-            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = match self.replies.recv_timeout(left) {
+                Ok(line) => line,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if is_ocr {
+                        log_ocr_event("media: helper did not answer the OCR request in time");
+                    }
+                    return Err(MediaError::Timeout {
+                        what,
+                        secs: timeout.as_secs(),
+                    });
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if is_ocr {
+                        log_ocr_event("media: helper pipe closed before OCR response");
+                    }
+                    return Err(MediaError::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "screenshot service exited",
+                    )));
+                }
+            };
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                if is_ocr {
+                    log_ocr_event("media: ignored non-JSON helper output during OCR");
+                }
                 continue;
             };
             if v["id"].as_u64() != Some(id) {
                 continue;
+            }
+            if is_ocr {
+                log_ocr_event(&format!(
+                    "media: received OCR helper response event={}",
+                    v["event"].as_str().unwrap_or("unknown")
+                ));
             }
             if v["event"] == "error" {
                 return Err(MediaError::Helper(
@@ -257,13 +346,45 @@ impl ShotService {
                         .to_string(),
                 ));
             }
-            return Ok((
-                v["width"].as_u64().unwrap_or(0) as u32,
-                v["height"].as_u64().unwrap_or(0) as u32,
-            ));
+            return Ok(v);
         }
     }
+
+    /// `Err(Io | Timeout)` means the service is gone; the caller drops it.
+    fn screenshot(&mut self, target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
+        let v = self.exchange(
+            serde_json::json!({
+                "cmd": "screenshot",
+                "target": target.spec(),
+                "out": out.to_string_lossy(),
+            }),
+            SCREENSHOT_TIMEOUT,
+            "a screenshot",
+        )?;
+        Ok((
+            v["width"].as_u64().unwrap_or(0) as u32,
+            v["height"].as_u64().unwrap_or(0) as u32,
+        ))
+    }
+
+    fn recognize(&mut self, target: &Target) -> Result<String, MediaError> {
+        let v = self.exchange(
+            serde_json::json!({
+                "cmd": "ocr",
+                "target": target.spec(),
+            }),
+            OCR_TIMEOUT,
+            "text recognition",
+        )?;
+        Ok(v["text"].as_str().unwrap_or("").to_string())
+    }
 }
+
+/// Screenshots answer in well under a second; this only catches a wedged helper.
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Text recognition is quick once macOS's Vision engine is loaded, but the helper's first request
+/// can wait behind a cold-engine warm-up. Long enough for that, short enough to never hang.
+const OCR_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Start the screenshot service if needed and have it refresh its window list. Never blocks on
 /// a capture in progress (that one already has fresh content). Call off the main thread when
@@ -291,12 +412,64 @@ pub fn screenshot(target: &Target, out: &Path) -> Result<(u32, u32), MediaError>
     }
     if let Some(service) = slot.as_mut() {
         match service.screenshot(target, out) {
-            Err(MediaError::Io(_)) => *slot = None,
+            Err(e) if e.retires_service() => *slot = None,
             done => return done,
         }
     }
     drop(slot);
     screenshot_once(target, out)
+}
+
+/// Read the text in `target` with the helper's Vision request. Empty when nothing was recognized.
+///
+/// A helper that dies or stops answering is retired and retried once in a fresh process. An empty
+/// result is a real answer (the selection held no text) and is returned as-is: starting a fresh
+/// helper for it would pay the Vision engine's cold-start cost for nothing.
+pub fn recognize_text(target: &Target) -> Result<String, MediaError> {
+    log_ocr_event("media: OCR requested");
+    let mut slot = SHOT_SERVICE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        log_ocr_event("media: starting shared helper");
+        *slot = ShotService::spawn().ok();
+    }
+    if let Some(service) = slot.as_mut() {
+        match service.recognize(target) {
+            Ok(text) => {
+                log_ocr_event(&format!("media: shared helper returned {} bytes", text.len()));
+                return Ok(text);
+            }
+            Err(e) if e.retires_service() => {
+                log_ocr_event(&format!("media: shared helper error: {e}; retrying fresh"));
+                *slot = None;
+            }
+            Err(e) => {
+                log_ocr_event(&format!("media: shared helper error: {e}"));
+                return Err(e);
+            }
+        }
+    } else {
+        log_ocr_event("media: shared helper could not start; retrying fresh");
+    }
+    drop(slot);
+    recognize_text_once(target)
+}
+
+fn recognize_text_once(target: &Target) -> Result<String, MediaError> {
+    log_ocr_event("media: starting one-shot OCR helper");
+    let o = helper_cmd()?
+        .args(["ocr", "--target", &target.spec()])
+        .output()
+        .map_err(|source| MediaError::Spawn {
+            tool: "rec-helper",
+            source,
+        })?;
+    let v = last_event(&String::from_utf8_lossy(&o.stdout)).map_err(|e| {
+        log_ocr_event(&format!("media: one-shot helper error: {e}"));
+        e
+    })?;
+    let text = v["text"].as_str().unwrap_or("").to_string();
+    log_ocr_event(&format!("media: one-shot helper returned {} bytes", text.len()));
+    Ok(text)
 }
 
 /// One-shot fallback: a fresh helper process for a single capture.

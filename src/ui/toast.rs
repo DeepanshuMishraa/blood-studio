@@ -14,6 +14,8 @@ const MARGIN: f32 = 14.0;
 pub enum ToastKind {
     Success,
     Error,
+    /// Work in progress: stays until something replaces it.
+    Busy,
 }
 
 pub struct Toast {
@@ -27,6 +29,11 @@ pub fn success(msg: impl Into<SharedString>, cx: &mut App) {
 
 pub fn error(msg: impl Into<SharedString>, cx: &mut App) {
     show(ToastKind::Error, msg.into(), cx);
+}
+
+/// Announce work that may take a moment. The next toast replaces it; it never times out.
+pub fn busy(msg: impl Into<SharedString>, cx: &mut App) {
+    show(ToastKind::Busy, msg.into(), cx);
 }
 
 fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
@@ -64,10 +71,11 @@ fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
         })
     });
     let Ok(handle) = opened else { return };
-    // Errors stay a little longer so they can be read.
+    // Errors stay a little longer so they can be read. Busy toasts stay until replaced.
     let linger = match kind {
         ToastKind::Success => SHOW_FOR,
         ToastKind::Error => SHOW_FOR * 2,
+        ToastKind::Busy => return,
     };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(linger).await;
@@ -81,6 +89,7 @@ impl Render for Toast {
         let (badge, glyph) = match self.kind {
             ToastKind::Success => (0x3f9142, "check"),
             ToastKind::Error => (DANGER, "x"),
+            ToastKind::Busy => (0x3f3f46, "scan-text"),
         };
         div()
             .size_full()

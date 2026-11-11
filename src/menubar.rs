@@ -44,6 +44,7 @@ const ENTRIES: &[Entry] = {
         Item("Capture Web Page", M::Bar(CaptureMode::Web)),
         Sep,
         Item("Capture Area", M::Global(G::ScreenshotArea)),
+        Item("Capture Text", M::Global(G::CaptureText)),
         Item("Capture Display", M::Global(G::ScreenshotDisplay)),
         Item("Capture Window", M::Global(G::ScreenshotWindow)),
         Sep,

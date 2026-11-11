@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub enum GlobalAction {
     ShowBar,
     ScreenshotArea,
+    /// Drag an area, read the text with Vision, and copy it.
+    CaptureText,
     ScreenshotDisplay,
     ScreenshotWindow,
     RecordDisplay,
@@ -17,9 +19,10 @@ pub enum GlobalAction {
 }
 
 impl GlobalAction {
-    pub const ALL: [GlobalAction; 7] = [
+    pub const ALL: [GlobalAction; 8] = [
         GlobalAction::ShowBar,
         GlobalAction::ScreenshotArea,
+        GlobalAction::CaptureText,
         GlobalAction::ScreenshotDisplay,
         GlobalAction::ScreenshotWindow,
         GlobalAction::RecordArea,
@@ -31,6 +34,7 @@ impl GlobalAction {
         match self {
             GlobalAction::ShowBar => "Open capture bar",
             GlobalAction::ScreenshotArea => "Screenshot area",
+            GlobalAction::CaptureText => "Capture text",
             GlobalAction::ScreenshotDisplay => "Screenshot display",
             GlobalAction::ScreenshotWindow => "Screenshot window",
             GlobalAction::RecordDisplay => "Record display",
@@ -44,6 +48,7 @@ impl GlobalAction {
         match self {
             GlobalAction::ShowBar => cs("Space"),
             GlobalAction::ScreenshotArea => cs("A"),
+            GlobalAction::CaptureText => Shortcut::new(Mods::CMD_SHIFT, "T"),
             GlobalAction::ScreenshotDisplay => cs("F"),
             GlobalAction::ScreenshotWindow => cs("W"),
             GlobalAction::RecordDisplay => cs("D"),

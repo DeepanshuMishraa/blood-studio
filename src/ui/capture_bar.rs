@@ -1,6 +1,6 @@
 //! Floating capture bar, countdown and recording HUD. Target pickers live in `picker`.
 
-use super::picker::{self, PickJob, PickKind};
+use super::picker::{self, PickJob, PickKind, PickPurpose};
 use super::*;
 use crate::app::AppState;
 use crate::media::{self, Devices, RecordOptions, Recording, Target};
@@ -138,6 +138,7 @@ impl CaptureBar {
             mode: self.mode,
             opts: self.opts(),
             countdown: self.timer,
+            purpose: PickPurpose::Capture,
         };
         // The camera keeps running for a recording that is about to use it.
         let keep_camera = job.mode == CaptureMode::Video && job.opts.camera.is_some();
@@ -1038,12 +1039,64 @@ pub(super) fn capture(target: Target, job: PickJob, cx: &mut App) {
         mode,
         opts,
         countdown,
+        purpose,
     } = job;
+    if purpose == PickPurpose::Text {
+        crate::media::log_ocr_event("capture: text job dispatched");
+        start_after_countdown(countdown, cx, move |cx| run_text(target, cx));
+        return;
+    }
     start_after_countdown(countdown, cx, move |cx| match mode {
         CaptureMode::Screenshot => run_screenshot(target, cx),
         CaptureMode::Video => run_recording(target, opts, cx),
         CaptureMode::Web => {}
     });
+}
+
+/// Capture the region, read it with Apple's Vision OCR, and copy the text.
+fn run_text(target: Target, cx: &mut App) {
+    crate::media::log_ocr_event("capture: OCR worker started");
+    // Vision answers in tens of milliseconds once its engine is warm, but the first scan after a
+    // cold start can take much longer. Say so instead of leaving the screen silent.
+    super::toast::busy("Reading text…", cx);
+    cx.spawn(async move |cx| {
+        let res = cx
+            .background_spawn(async move { media::recognize_text(&target) })
+            .await;
+        match res {
+            Ok(text) => {
+                crate::media::log_ocr_event(&format!("capture: OCR completed with {} bytes", text.len()));
+                crate::media::log_ocr_event("capture: dispatching clipboard callback to UI");
+                cx.update(|cx| {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        crate::media::log_ocr_event("capture: OCR returned no text");
+                        super::toast::error(
+                            "No text recognized in that selection. Try a larger area.",
+                            cx,
+                        );
+                        return;
+                    }
+                    match crate::clipboard::copy_string(text) {
+                        Ok(()) => {
+                            crate::media::log_ocr_event("capture: clipboard write succeeded");
+                            crate::sound::play(SoundEvent::Copied, cx);
+                            super::toast::success("Copied to clipboard", cx);
+                        }
+                        Err(e) => {
+                            crate::media::log_ocr_event(&format!("capture: clipboard write failed: {e}"));
+                            show_error(format!("Could not copy recognized text: {e}"), cx)
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                crate::media::log_ocr_event(&format!("capture: OCR failed: {e}"));
+                notify_error(&format!("Text recognition failed: {e}"), &cx);
+            }
+        }
+    })
+    .detach();
 }
 
 fn run_screenshot(target: Target, cx: &mut App) {
@@ -1122,22 +1175,24 @@ fn run_web(url: String, opt: media::WebOptions, cx: &mut App) {
 
 pub fn notify_error(msg: &str, cx: &AsyncApp) {
     let msg = msg.to_string();
-    let _ = cx.update(|cx| {
-        let opts = WindowOptions {
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            window_background: WindowBackgroundAppearance::Transparent,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(480.), px(180.)),
-                cx,
-            ))),
-            ..Default::default()
-        };
-        let _ = cx.open_window(opts, move |window, cx| {
-            native::frameless(window);
-            cx.new(|_| ErrorBox { msg: msg.clone() })
-        });
+    let _ = cx.update(|cx| show_error(msg, cx));
+}
+
+fn show_error(msg: String, cx: &mut App) {
+    let opts = WindowOptions {
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(480.), px(180.)),
+            cx,
+        ))),
+        ..Default::default()
+    };
+    let _ = cx.open_window(opts, move |window, cx| {
+        native::frameless(window);
+        cx.new(|_| ErrorBox { msg: msg.clone() })
     });
 }
 
@@ -1881,10 +1936,16 @@ pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
             ..Default::default()
         },
         countdown: 0,
+        purpose: PickPurpose::Capture,
     };
     match action {
         A::ShowBar => open_capture_bar(cx),
         A::StopRecording => stop_recording(cx),
+        A::CaptureText => {
+            let mut job = job(CaptureMode::Screenshot);
+            job.purpose = PickPurpose::Text;
+            picker::open(PickKind::Area, job, cx);
+        }
         // No picker: the display under the pointer, right away.
         A::ScreenshotDisplay | A::RecordDisplay => {
             let Some(screen) = crate::screens::Screen::under_pointer() else {

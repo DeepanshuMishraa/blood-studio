@@ -34,7 +34,9 @@ if [ -z "$IDENTITY" ]; then
   echo "Create one in Xcode (Settings > Accounts > Manage Certificates) or set REC_SIGN_IDENTITY." >&2
   exit 1
 fi
-codesign --force --timestamp=none --identifier dev.dipxsy.rec.helper --sign "$IDENTITY" "$APP/Contents/MacOS/rec-helper"
+# Screen Recording permission is granted to Rec. Give its capture helper the same code
+# identity so ScreenCaptureKit requests inherit the grant instead of prompting for a second app.
+codesign --force --timestamp=none --identifier dev.dipxsy.rec --sign "$IDENTITY" "$APP/Contents/MacOS/rec-helper"
 codesign --force --timestamp=none --identifier dev.dipxsy.rec --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP signed by \"$IDENTITY\" (needs ffmpeg: brew install ffmpeg)"
