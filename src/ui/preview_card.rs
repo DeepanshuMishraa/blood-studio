@@ -1,15 +1,18 @@
 //! Floating preview of the last capture in the bottom-left corner of the screen. At rest it is
 //! just the picture; hover reveals Copy / Delete and the corner actions. Clicking the preview
 //! opens the editor. After LINGER without the pointer on it (and not pinned) it slides down and
-//! closes.
+//! closes. A recording plays its first PLAY_MAX with every edit applied, under a progress bar
+//! along the top, and the card stays up while it plays.
 
 use super::*;
+use crate::app::AppState;
 use crate::export;
-use crate::media;
-use crate::project::SourceKind;
+use crate::preview::{Previewer, Request};
+use crate::project::{Project, SourceKind};
 use crate::store;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 248.0;
@@ -17,12 +20,40 @@ const MARGIN: f32 = 18.0;
 const LINGER: Duration = Duration::from_secs(3);
 /// Length of the slide-down exit.
 const EXIT: Duration = Duration::from_millis(380);
+/// How much of a recording the card plays.
+const PLAY_MAX: f64 = 30.0;
+/// Decode width for the card. Plenty for a 248pt card at 2x with some zoom.
+const DECODE_MAX_W: u32 = 1280;
+/// How often the card checks the pointer and advances playback.
+const TICK: Duration = Duration::from_millis(33);
+
+/// A recording playing in the card through its own background renderer.
+struct Playback {
+    previewer: Previewer,
+    project: Project,
+    /// Pixel size frames are rendered at.
+    size: (u32, u32),
+    /// Output seconds played.
+    len: f64,
+    /// Set by the first frame, so decoder start-up does not eat into the preview.
+    started: Option<Instant>,
+    req_id: u64,
+    in_flight: bool,
+}
 
 pub struct PreviewCard {
     dir: PathBuf,
     kind: SourceKind,
-    /// None until the still has been written.
+    /// The screenshot. None for a recording, which shows `frame` instead.
     still: Option<PathBuf>,
+    /// None once the recording has played through, or when it could not be played.
+    playback: Option<Playback>,
+    /// Newest rendered recording frame; the last one stays up after playback ends.
+    frame: Option<Arc<RenderImage>>,
+    /// 0..1 through the played span.
+    progress: f32,
+    /// Why the recording could not be previewed.
+    preview_error: Option<String>,
     hovered: bool,
     pinned: bool,
     /// Delete was pressed once; the next press deletes. Reset when the pointer leaves.
@@ -52,10 +83,17 @@ pub fn show(dir: PathBuf, cx: &mut App) {
     let Some(display) = cx.primary_display() else {
         return crate::open_editor(dir, cx);
     };
-    let (sw, sh) = (
-        project.source.width.max(1) as f32,
-        project.source.height.max(1) as f32,
-    );
+    // A recording shows the rendered canvas (background, device and all); a screenshot the capture.
+    let (sw, sh) = match project.source.kind {
+        SourceKind::Recording => {
+            let a = project.canvas_aspect();
+            (a.w.max(1) as f32, a.h.max(1) as f32)
+        }
+        SourceKind::Screenshot => (
+            project.source.width.max(1) as f32,
+            project.source.height.max(1) as f32,
+        ),
+    };
     let height = (WIDTH * sh / sw).clamp(132.0, 220.0);
     let b = display.bounds();
     let origin = point(
@@ -75,14 +113,30 @@ pub fn show(dir: PathBuf, cx: &mut App) {
         ..Default::default()
     };
     let kind = project.source.kind;
-    let first = project.segments.first().map(|s| s.start).unwrap_or(0.0);
-    let (w, h) = (project.source.width, project.source.height);
+    let renderer = cx.global::<AppState>().renderer.clone();
     let opened = cx.open_window(opts, move |window, cx| {
         super::native::frameless(window);
+        let scale = window.scale_factor().min(2.0);
+        let playback = (kind == SourceKind::Recording).then(|| Playback {
+            previewer: Previewer::spawn(renderer),
+            size: (
+                ((WIDTH * scale).round() as u32).max(2) & !1,
+                ((height * scale).round() as u32).max(2) & !1,
+            ),
+            len: project.out_duration().min(PLAY_MAX),
+            project,
+            started: None,
+            req_id: 0,
+            in_flight: false,
+        });
         cx.new(|_| PreviewCard {
             dir: dir.clone(),
             kind,
             still: (kind == SourceKind::Screenshot).then(|| store::screenshot_file(&dir)),
+            playback,
+            frame: None,
+            progress: 0.0,
+            preview_error: None,
             hovered: false,
             pinned: false,
             confirm_delete: false,
@@ -93,37 +147,13 @@ pub fn show(dir: PathBuf, cx: &mut App) {
         })
     });
     let Ok(handle) = opened else { return };
-    let Ok(card) = handle.entity(cx) else { return };
-    if kind == SourceKind::Recording {
-        let dir = card.read(cx).dir.clone();
-        let weak = card.downgrade();
-        cx.spawn(async move |cx| {
-            let out = still_path(&dir);
-            let o2 = out.clone();
-            let ok = cx
-                .background_spawn(async move {
-                    let scale = (640.0 / w.max(1) as f32).min(1.0);
-                    let (tw, th) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
-                    media::frame_at(&store::screen_video(&dir), first, tw.max(2), th.max(2))
-                        .is_some_and(|pm| pm.save_png(&o2).is_ok())
-                })
-                .await;
-            let _ = weak.update(cx, |card, cx| {
-                if ok {
-                    card.still = Some(out);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    // Track hover from the real pointer position, and close after LINGER of inactivity.
+    // Track hover from the real pointer position, advance playback, and close after LINGER of
+    // inactivity.
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(50))
-                .await;
+            cx.background_executor().timer(TICK).await;
             let done = handle.update(cx, |card, window, cx| {
+                card.tick(window, cx);
                 let inside = super::native::pointer_inside(window);
                 if inside != card.hovered {
                     card.hovered = inside;
@@ -159,15 +189,68 @@ pub fn show(dir: PathBuf, cx: &mut App) {
     .detach();
 }
 
-fn still_path(dir: &std::path::Path) -> PathBuf {
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "capture".into());
-    std::env::temp_dir().join(format!("rec-card-{name}.png"))
-}
-
 impl PreviewCard {
+    /// Take the newest rendered frame and ask for the next one at the wall-clock time. Frames
+    /// that fall behind are skipped rather than queued, so playback keeps real speed.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(play) = self.playback.as_mut() else {
+            return;
+        };
+        let mut newest = None;
+        while let Ok(f) = play.previewer.rx.try_recv() {
+            newest = Some(f);
+        }
+        if let Some(f) = newest {
+            play.in_flight = false;
+            match f.error {
+                None => {
+                    if let Some(buf) = image::RgbaImage::from_raw(f.w, f.h, f.bgra) {
+                        let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                        if let Some(old) = self.frame.replace(img) {
+                            window.drop_image(old).ok();
+                        }
+                        play.started.get_or_insert_with(Instant::now);
+                    }
+                }
+                // Nothing to show at all: stop and say why. A single bad frame mid-play is
+                // skipped; the last good one stays up.
+                Some(e) if self.frame.is_none() => {
+                    self.playback = None;
+                    self.preview_error = Some(e);
+                    cx.notify();
+                    return;
+                }
+                Some(_) => {}
+            }
+            cx.notify();
+        }
+        let t = play.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
+        if t >= play.len {
+            // Dropping the previewer ends its render thread and decoder.
+            self.playback = None;
+            self.progress = 1.0;
+            cx.notify();
+            return;
+        }
+        self.progress = (t / play.len) as f32;
+        // The card stays up while it plays; LINGER counts from the end.
+        self.last_active = Instant::now();
+        if !play.in_flight {
+            play.req_id += 1;
+            play.in_flight = true;
+            play.previewer.request(Request {
+                id: play.req_id,
+                dir: self.dir.clone(),
+                project: play.project.clone(),
+                t,
+                size: play.size,
+                mask_rev: 0,
+                decode_max_w: DECODE_MAX_W,
+            });
+        }
+        cx.notify();
+    }
+
     fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.remove_window();
         crate::open_editor(self.dir.clone(), cx);
@@ -202,11 +285,6 @@ impl PreviewCard {
         }
         match store::delete(&self.dir) {
             Ok(()) => {
-                if let Some(p) = &self.still {
-                    if p.starts_with(std::env::temp_dir()) {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
                 window.remove_window();
                 super::toast::success("Capture deleted", cx);
             }
@@ -301,7 +379,16 @@ impl Render for PreviewCard {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .when(self.still.is_none(), |d| {
+            .when_some(self.frame.clone(), |d, f| {
+                d.child(
+                    img(f)
+                        .absolute()
+                        .size_full()
+                        .rounded(px(14.))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .when(self.still.is_none() && self.frame.is_none(), |d| {
                 d.child(
                     div()
                         .absolute()
@@ -309,9 +396,34 @@ impl Render for PreviewCard {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .px(px(14.))
+                        .text_center()
                         .text_size(px(T_BODY))
                         .text_color(c(MUTED))
-                        .child("Preparing preview…"),
+                        .child(match &self.preview_error {
+                            Some(e) => format!("No preview: {e}"),
+                            None => "Preparing preview…".to_string(),
+                        }),
+                )
+            })
+            .when(self.playback.is_some() && self.frame.is_some(), |d| {
+                // Inset by the corner radius so the bar never crosses a rounded corner.
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .left(px(14.))
+                        .right(px(14.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(ca(0xffffff38))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(self.progress))
+                                .rounded_full()
+                                .bg(c(0xffffff)),
+                        ),
                 )
             })
             .when(show_controls, |d| {

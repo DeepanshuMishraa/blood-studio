@@ -165,6 +165,17 @@ pub fn output_size(p: &Project, scale: f32) -> (u32, u32) {
 
 // ------------------------------------------------------------------ stills
 
+/// The source shrunk, never grown, to fit inside `max`, keeping its shape. Clamping each side
+/// on its own squashed portrait phone frames into landscape stills.
+fn still_decode_size(src: (u32, u32), max: (u32, u32)) -> (u32, u32) {
+    let (sw, sh) = (src.0.max(1) as f32, src.1.max(1) as f32);
+    let s = (max.0 as f32 / sw).min(max.1 as f32 / sh).min(1.0);
+    (
+        ((sw * s).round() as u32).max(2) & !1,
+        ((sh * s).round() as u32).max(2) & !1,
+    )
+}
+
 pub fn render_still(
     renderer: &Renderer,
     dir: &Path,
@@ -178,9 +189,9 @@ pub fn render_still(
             .ok_or(ExportError::Compose("screenshot file missing"))?,
         SourceKind::Recording => {
             let t = p.segments.first().map(|s| s.start).unwrap_or(0.0);
-            let (w, h) = (
-                p.source.width.min(size.0 * 2),
-                p.source.height.min(size.1 * 2),
+            let (w, h) = still_decode_size(
+                (p.source.width, p.source.height),
+                (size.0 * 2, size.1 * 2),
             );
             Arc::new(
                 media::frame_at(&store::screen_video(dir), t, w, h)
@@ -925,6 +936,14 @@ mod tests {
         assert_eq!(output_size(&p, 1.0), (1920, 1080));
         p.appearance.aspect = AspectRatio { w: 1080, h: 1350 };
         assert_eq!(output_size(&p, 0.5), (540, 674)); // 675 rounds down to an even height
+    }
+
+    /// A portrait phone frame shrunk to fit a landscape still keeps its shape.
+    #[test]
+    fn still_decode_keeps_the_source_shape() {
+        assert_eq!(still_decode_size((1206, 2622), (1280, 800)), (368, 800));
+        assert_eq!(still_decode_size((2940, 1912), (1280, 800)), (1230, 800));
+        assert_eq!(still_decode_size((640, 400), (1280, 800)), (640, 400));
     }
 
     #[test]

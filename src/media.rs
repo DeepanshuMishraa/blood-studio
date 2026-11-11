@@ -157,13 +157,13 @@ pub enum Target {
 }
 
 impl Target {
-    /// A whole display opens edge to edge; a window, area or phone opens on a background.
+    /// A whole display opens edge to edge; a window or area opens on a background, and a
+    /// phone inside the iPhone mockup.
     pub fn framing(&self) -> crate::project::Framing {
         match self {
             Target::Display(_) => crate::project::Framing::Bare,
-            Target::Window(_) | Target::Area { .. } | Target::Phone(_) => {
-                crate::project::Framing::Framed
-            }
+            Target::Window(_) | Target::Area { .. } => crate::project::Framing::Framed,
+            Target::Phone(_) => crate::project::Framing::Phone,
         }
     }
 

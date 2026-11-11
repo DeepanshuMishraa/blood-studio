@@ -1262,6 +1262,9 @@ pub(super) fn capture(target: Target, job: PickJob, cx: &mut App) {
         countdown,
         purpose,
     } = job;
+    if let Target::Window(id) = &target {
+        crate::screens::raise_owner(*id);
+    }
     if purpose == PickPurpose::Text {
         crate::media::log_ocr_event("capture: text job dispatched");
         start_after_countdown(countdown, cx, move |cx| run_text(target, cx));
@@ -2016,7 +2019,8 @@ pub fn open_capture_bar_with(mode: CaptureMode, cx: &mut App) {
         }
         bar
     });
-    cx.activate(true);
+    // The bar is a non-activating panel that takes keys on its own. Activating the app would
+    // raise the library and editor over the app about to be recorded.
 }
 
 #[allow(dead_code)]
@@ -2075,7 +2079,7 @@ pub fn confirm_stop_recording(cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|_| StopConfirm { focus })
     });
-    cx.activate(true);
+    // A non-activating panel, like the bar: keep Rec's other windows where they are.
 }
 
 struct StopConfirm {

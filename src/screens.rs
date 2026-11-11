@@ -187,6 +187,18 @@ pub fn window_at(list: &[WindowInfo], p: (f32, f32)) -> Option<&WindowInfo> {
     list.iter().find(|w| w.frame.contains(p))
 }
 
+/// Bring the app that owns `window_id` to the front, so Rec's own windows do not cover a window
+/// about to be recorded. Does nothing when the window is gone. Main thread only.
+pub fn raise_owner(window_id: u32) {
+    let Some(pid) = windows().into_iter().find(|w| w.id == window_id).map(|w| w.pid) else {
+        return;
+    };
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        #[allow(deprecated)]
+        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+    }
+}
+
 /// The app's icon as a `side`×`side`-point PNG at 2x. Main thread only.
 pub fn app_icon_png(pid: i32, side: f64) -> Option<Vec<u8>> {
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;

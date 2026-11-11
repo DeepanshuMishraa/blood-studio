@@ -939,6 +939,23 @@ pub enum Framing {
     Bare,
     /// A window or an area: on the default wallpaper with padding.
     Framed,
+    /// A phone screen: framed, inside the iPhone mockup.
+    Phone,
+}
+
+impl Framing {
+    /// Uploads carry no capture target, so a phone screen is told by its shape: portrait and
+    /// as tall as a full-screen phone (about 19.5:9), or exactly an older 16:9 iPhone's screen.
+    /// 16:9 is otherwise left alone, since portrait camera clips share it.
+    pub fn for_upload(w: u32, h: u32) -> Framing {
+        const OLD_IPHONES: [(u32, u32); 3] = [(640, 1136), (750, 1334), (1242, 2208)];
+        let tall = w > 0 && (2.0..=2.4).contains(&(h as f32 / w as f32));
+        if tall || OLD_IPHONES.contains(&(w, h)) {
+            Framing::Phone
+        } else {
+            Framing::Framed
+        }
+    }
 }
 
 impl Appearance {
@@ -946,6 +963,10 @@ impl Appearance {
         let framed = Appearance::default();
         match framing {
             Framing::Framed => framed,
+            Framing::Phone => Appearance {
+                device: Some(Device::IPhone18ProMax),
+                ..framed
+            },
             Framing::Bare => Appearance {
                 background: Background {
                     fill: Fill::None,
@@ -1534,6 +1555,27 @@ mod tests {
         assert!(matches!(a.background.fill, Fill::Wallpaper(_)));
         assert!(a.background.padding > 0.0);
         assert_eq!(a, Appearance::default());
+    }
+
+    #[test]
+    fn phone_framing_opens_inside_the_iphone() {
+        let a = Appearance::for_framing(Framing::Phone);
+        assert_eq!(a.device, Some(Device::IPhone18ProMax));
+        assert_eq!(Appearance { device: None, ..a }, Appearance::default());
+    }
+
+    #[test]
+    fn uploads_shaped_like_a_phone_screen_open_inside_the_iphone() {
+        // iPhone 17/16 Pro, 15 Pro Max, SE, 8 Plus, a Pixel and a Galaxy: portrait screen sizes.
+        for (w, h) in [(1206, 2622), (1179, 2556), (1290, 2796), (750, 1334), (1242, 2208), (1080, 2400), (1440, 3088)] {
+            assert_eq!(Framing::for_upload(w, h), Framing::Phone, "{w}x{h}");
+        }
+        // Scaled-down phone recordings keep the shape.
+        assert_eq!(Framing::for_upload(590, 1278), Framing::Phone);
+        // Landscape screens, a square, an iPad, a portrait camera clip and a tall web page do not.
+        for (w, h) in [(2940, 1912), (1920, 1080), (2556, 1179), (800, 800), (2048, 2732), (1080, 1920), (1440, 9000)] {
+            assert_eq!(Framing::for_upload(w, h), Framing::Framed, "{w}x{h}");
+        }
     }
 
     #[test]

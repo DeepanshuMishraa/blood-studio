@@ -942,6 +942,7 @@ impl Editor {
             t: self.playhead.min(self.out_duration()),
             size,
             mask_rev: self.mask_rev,
+            decode_max_w: crate::preview::PREVIEW_DECODE_MAX_W,
         });
     }
 

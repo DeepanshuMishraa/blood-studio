@@ -258,7 +258,7 @@ pub fn import_phone_recording(dir: &Path) -> Result<Project, MediaError> {
     let tracks = media::audio_stream_count(&screen_video(dir));
     let has_device = asked.device && tracks >= 1;
     let has_mic = asked.mic && tracks > has_device as usize;
-    let mut p = import_recording(dir, has_device, has_mic, Framing::Framed)?;
+    let mut p = import_recording(dir, has_device, has_mic, Framing::Phone)?;
     p.cursor.visible = false;
     // Turning the pointer on shows touches as a dot rather than a mouse arrow.
     p.cursor.style = CursorShape::Circle;

@@ -189,11 +189,20 @@ fn main() {
             })
             .detach();
             match arg.as_deref() {
+                // The bar takes keys without activating Rec, so the app in front stays there.
                 Some("--capture-bar") => ui::capture_bar::open_capture_bar(cx),
-                Some("--settings") => ui::settings::open_settings(cx),
-                Some(dir) => open_editor(std::path::PathBuf::from(dir), cx),
-                None => open_library(cx),
+                Some("--settings") => {
+                    ui::settings::open_settings(cx);
+                    cx.activate(true);
+                }
+                Some(dir) => {
+                    open_editor(std::path::PathBuf::from(dir), cx);
+                    cx.activate(true);
+                }
+                None => {
+                    open_library(cx);
+                    cx.activate(true);
+                }
             }
-            cx.activate(true);
         });
 }

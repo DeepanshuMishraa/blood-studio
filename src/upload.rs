@@ -151,7 +151,8 @@ fn import_image(path: &Path, dir: &Path) -> Result<(), UploadError> {
         path: path.to_path_buf(),
         detail: e.to_string(),
     })?;
-    let mut p = store::import_screenshot(dir, w, h, Framing::Framed).map_err(UploadError::Project)?;
+    let mut p =
+        store::import_screenshot(dir, w, h, Framing::for_upload(w, h)).map_err(UploadError::Project)?;
     if let Some(t) = title(path) {
         p.name = t;
         store::save(dir, &p).map_err(UploadError::Project)?;
@@ -191,8 +192,10 @@ fn import_video(path: &Path, dir: &Path) -> Result<(), UploadError> {
         )?;
     }
     let has_audio = media::audio_stream_count(&out) > 0;
+    let size = media::probe(&out).map_err(UploadError::Media)?;
+    let framing = Framing::for_upload(size.width, size.height);
     let mut p =
-        store::import_recording(dir, has_audio, false, Framing::Framed).map_err(UploadError::Media)?;
+        store::import_recording(dir, has_audio, false, framing).map_err(UploadError::Media)?;
     // Auto zoom follows recorded clicks; an upload has none.
     p.zoom.mode = ZoomMode::Manual;
     if let Some(t) = title(path) {
@@ -267,6 +270,16 @@ mod tests {
         assert_eq!(p.name, "Home screen");
         assert_eq!((p.source.kind, p.source.width, p.source.height), (SourceKind::Screenshot, 64, 48));
         assert!(store::screenshot_file(&dir).exists());
+        assert_eq!(p.appearance.device, None);
+        store::delete(&dir).unwrap();
+
+        let shot = tmp.join("Phone.png");
+        image::RgbImage::from_pixel(393, 852, image::Rgb([40, 40, 200]))
+            .save(&shot)
+            .unwrap();
+        let dir = Upload::import(&shot).unwrap();
+        let p = store::load(&dir).unwrap();
+        assert_eq!(p.appearance.device, Some(crate::project::Device::IPhone18ProMax));
         store::delete(&dir).unwrap();
 
         let mov = tmp.join("demo.mov");

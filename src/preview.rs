@@ -15,7 +15,7 @@ use tiny_skia::Pixmap;
 
 /// Decode at native resolution (up to 4K) so zooms and Retina previews stay sharp. Full-size
 /// 3K HEVC decodes at ~400 fps here, far above playback needs.
-const PREVIEW_DECODE_MAX_W: u32 = 3840;
+pub const PREVIEW_DECODE_MAX_W: u32 = 3840;
 
 pub struct Request {
     pub id: u64,
@@ -26,6 +26,8 @@ pub struct Request {
     pub size: (u32, u32),
     /// Bumped by the UI when the mask file appears or changes.
     pub mask_rev: u64,
+    /// Widest the screen video is decoded at. Small previews pass less to save work.
+    pub decode_max_w: u32,
 }
 
 pub struct Frame {
@@ -74,6 +76,7 @@ pub fn render_frame(
         t,
         size,
         mask_rev: 0,
+        decode_max_w: PREVIEW_DECODE_MAX_W,
     };
     let mut session = None;
     let frame = render_one(renderer, &mut session, &req);
@@ -215,7 +218,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
             }
             // Fixed decode width (not tied to the preview size) so switching between playback
             // and paused resolution never restarts the decoder.
-            let dec_w = p.source.width.min(PREVIEW_DECODE_MAX_W).max(2);
+            let dec_w = p.source.width.min(req.decode_max_w).max(2);
             if s.screen.is_none() || s.dec_w != dec_w {
                 let dec_h =
                     (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
