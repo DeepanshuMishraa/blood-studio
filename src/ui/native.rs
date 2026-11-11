@@ -44,7 +44,7 @@ pub fn frameless(window: &Window) {
         }
         let _: () = msg_send![win, setHasShadow: false];
         // NSWindowSharingNone: overlays (HUD, camera bubble, countdown, toasts) stay out of
-        // screen captures. Recordings also exclude Rec's app as a whole; this is the backstop.
+        // screen captures. Recordings also exclude Cue's app as a whole; this is the backstop.
         let _: () = msg_send![win, setSharingType: 0usize];
     }
 }

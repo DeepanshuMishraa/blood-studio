@@ -530,7 +530,7 @@ impl Settings {
     pub fn path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("rec")
+            .join("cue")
             .join("settings.json")
     }
 
@@ -586,7 +586,7 @@ impl Settings {
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&path, json).map_err(|e| {
             format!(
-                "Could not save settings to {}: {e}. The change applies until Rec quits.",
+                "Could not save settings to {}: {e}. The change applies until Cue quits.",
                 path.display()
             )
         })

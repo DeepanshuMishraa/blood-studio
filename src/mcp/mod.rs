@@ -37,10 +37,10 @@ pub fn url() -> Option<String> {
 pub const DEFAULT_PORT: u16 = 47821;
 
 /// Start the MCP server and its GPUI command pump. Safe to call once at startup.
-/// `REC_MCP=0` (also `false`, `off`, or `no`) leaves the server off.
+/// `CUE_MCP=0` (also `false`, `off`, or `no`) leaves the server off.
 pub fn start(cx: &mut App) {
     if mcp_disabled() {
-        println!("MCP server disabled (REC_MCP)");
+        println!("MCP server disabled (CUE_MCP)");
         return;
     }
     let renderer = cx.global::<AppState>().renderer.clone();
@@ -71,7 +71,7 @@ pub fn start(cx: &mut App) {
 
     let bridge = bridge.clone();
     let spawned = std::thread::Builder::new()
-        .name("rec-mcp".into())
+        .name("cue-mcp".into())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -92,7 +92,7 @@ pub fn start(cx: &mut App) {
 
 fn mcp_disabled() -> bool {
     matches!(
-        std::env::var("REC_MCP")
+        std::env::var("CUE_MCP")
             .ok()
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase())

@@ -35,7 +35,7 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Tool {
 pub fn tool_list() -> Vec<Tool> {
     vec![
         tool::<Empty>("app_status", "Version, library root, open editors, MCP port and whether a recording is live."),
-        tool::<CapturesListArgs>("captures_list", "List capture folders in the Rec library, newest first."),
+        tool::<CapturesListArgs>("captures_list", "List capture folders in the Cue library, newest first."),
         tool::<DirOnly>("capture_open", "Open a capture folder in the editor window."),
         tool::<DeleteArgs>("capture_delete", "Delete a capture folder and everything in it. Requires confirm: true."),
         tool::<Empty>("displays_list", "Connected displays with their global frames, scale and pixel size."),
@@ -2513,7 +2513,7 @@ fn bgra_to_png(bgra: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 fn write_preview_png(bytes: &[u8]) -> Result<PathBuf, String> {
     let dir = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("rec")
+        .join("cue")
         .join("mcp");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the preview folder: {e}"))?;
     let path = dir.join(format!("preview-{}.png", uuid::Uuid::new_v4().simple()));

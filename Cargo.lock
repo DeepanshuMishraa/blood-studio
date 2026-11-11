@@ -1217,6 +1217,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cue"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "dirs 7.0.0",
+ "fontdue",
+ "futures-channel",
+ "futures-core",
+ "glam",
+ "global-hotkey",
+ "gpui-kit",
+ "gpui-motion-kit",
+ "image",
+ "meshopt",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
+ "raw-window-handle",
+ "rayon",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tiny-skia 0.12.0",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5360,39 +5393,6 @@ name = "reborrow"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
-
-[[package]]
-name = "rec"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "block2 0.6.2",
- "chrono",
- "dirs 7.0.0",
- "fontdue",
- "futures-channel",
- "futures-core",
- "glam",
- "global-hotkey",
- "gpui-kit",
- "gpui-motion-kit",
- "image",
- "meshopt",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-uniform-type-identifiers",
- "raw-window-handle",
- "rayon",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "tiny-skia 0.12.0",
- "tokio",
- "uuid",
-]
 
 [[package]]
 name = "redox_syscall"

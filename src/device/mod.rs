@@ -1046,12 +1046,12 @@ mod tests {
         assert_eq!(px(2, 2), [225, 228, 235]);
     }
 
-    /// `REC_DEVICE_PNG=<dir> cargo test --bin rec device::tests::render_pngs -- --ignored`
+    /// `CUE_DEVICE_PNG=<dir> cargo test --bin cue device::tests::render_pngs -- --ignored`
     #[test]
     #[ignore]
     fn render_pngs() {
         let dir =
-            std::path::PathBuf::from(std::env::var("REC_DEVICE_PNG").expect("REC_DEVICE_PNG"));
+            std::path::PathBuf::from(std::env::var("CUE_DEVICE_PNG").expect("CUE_DEVICE_PNG"));
         let cases: &[(&str, Kind, f32, (f32, f32, f32))] = &[
             ("iphone", Kind::IPhone18ProMax, 0.0, (0.0, 0.0, 0.0)),
             ("iphone-tilt", Kind::IPhone18ProMax, 0.0, (8.0, -22.0, 0.0)),
@@ -1077,7 +1077,7 @@ mod tests {
         }
     }
 
-    /// Regenerates the inspector tiles: `cargo test --bin rec device::tests::thumbnails -- --ignored`
+    /// Regenerates the inspector tiles: `cargo test --bin cue device::tests::thumbnails -- --ignored`
     #[test]
     #[ignore]
     fn thumbnails() {

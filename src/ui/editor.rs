@@ -1269,7 +1269,7 @@ impl Editor {
             .chars()
             .map(|c| if c == '/' || c == ':' { '-' } else { c })
             .collect();
-        let dir = std::env::temp_dir().join("rec-clipboard");
+        let dir = std::env::temp_dir().join("cue-clipboard");
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.export_ui = ExportUi::Failed(format!(
                 "Could not create {} for the clipboard copy: {e}. Your project is unchanged.",
@@ -1384,7 +1384,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        let tmp = std::env::temp_dir().join("rec-clipboard.png");
+        let tmp = std::env::temp_dir().join("cue-clipboard.png");
         match export::export_image(
             &self.app.renderer,
             &self.dir,

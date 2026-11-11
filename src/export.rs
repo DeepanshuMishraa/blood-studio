@@ -1138,14 +1138,14 @@ mod e2e {
     #[test]
     #[ignore]
     fn record_import_export_round_trip() {
-        let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/rec-helper");
-        unsafe { std::env::set_var("REC_HELPER", &helper) };
-        let lib = std::env::var("REC_LIBRARY")
+        let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/cue-helper");
+        unsafe { std::env::set_var("CUE_HELPER", &helper) };
+        let lib = std::env::var("CUE_LIBRARY")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
-                std::env::temp_dir().join(format!("rec-e2e-{}", std::process::id()))
+                std::env::temp_dir().join(format!("cue-e2e-{}", std::process::id()))
             });
-        unsafe { std::env::set_var("REC_LIBRARY", &lib) };
+        unsafe { std::env::set_var("CUE_LIBRARY", &lib) };
 
         let devices = media::list_devices().expect("list devices");
         let display = devices.displays.first().expect("a display").id;
@@ -1209,7 +1209,7 @@ mod e2e {
             std::fs::metadata(&out).unwrap().len(),
             probed.duration
         );
-        if std::env::var("REC_KEEP").is_err() {
+        if std::env::var("CUE_KEEP").is_err() {
             let _ = std::fs::remove_dir_all(lib);
         }
     }
@@ -1220,27 +1220,27 @@ mod bench {
     use super::*;
 
     /// Export timing on a real capture:
-    /// `REC_BENCH_DIR=~/Movies/Rec/rec-… cargo test --release bench -- --ignored --nocapture`.
-    /// Optional `REC_BENCH_RES=720|1080|2160`, `REC_BENCH_FPS`, and `REC_BENCH_KEEP=out.mp4`.
+    /// `CUE_BENCH_DIR=~/Movies/Cue/rec-… cargo test --release bench -- --ignored --nocapture`.
+    /// Optional `CUE_BENCH_RES=720|1080|2160`, `CUE_BENCH_FPS`, and `CUE_BENCH_KEEP=out.mp4`.
     #[test]
     #[ignore]
     fn export_speed() {
-        let Ok(dir) = std::env::var("REC_BENCH_DIR") else {
+        let Ok(dir) = std::env::var("CUE_BENCH_DIR") else {
             return;
         };
         let dir = PathBuf::from(dir);
         let p = store::load(&dir).expect("load project");
-        let res = match std::env::var("REC_BENCH_RES").as_deref() {
+        let res = match std::env::var("CUE_BENCH_RES").as_deref() {
             Ok("720") => Resolution::P720,
             Ok("2160") => Resolution::P2160,
             _ => Resolution::P1080,
         };
-        let fps = std::env::var("REC_BENCH_FPS")
+        let fps = std::env::var("CUE_BENCH_FPS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
         let renderer = Renderer::new(Arc::new(Resources::new()));
-        let out = std::env::temp_dir().join(format!("rec-bench-{}.mp4", std::process::id()));
+        let out = std::env::temp_dir().join(format!("cue-bench-{}.mp4", std::process::id()));
         let started = Instant::now();
         let mut last = None;
         export_video(
@@ -1269,7 +1269,7 @@ mod bench {
             p.out_duration() / el,
             probed.duration
         );
-        match std::env::var("REC_BENCH_KEEP") {
+        match std::env::var("CUE_BENCH_KEEP") {
             Ok(keep) => std::fs::rename(&out, &keep).expect("keep the export"),
             Err(_) => {
                 let _ = std::fs::remove_file(out);
@@ -1282,13 +1282,13 @@ mod bench {
 mod samples {
     use super::*;
 
-    /// Visual check: `REC_SAMPLE_SRC=shot.png REC_SAMPLE_OUT=dir cargo test samples -- --ignored`.
+    /// Visual check: `CUE_SAMPLE_SRC=shot.png CUE_SAMPLE_OUT=dir cargo test samples -- --ignored`.
     #[test]
     #[ignore]
     fn render_sample_stills() {
         let (Ok(src), Ok(out)) = (
-            std::env::var("REC_SAMPLE_SRC"),
-            std::env::var("REC_SAMPLE_OUT"),
+            std::env::var("CUE_SAMPLE_SRC"),
+            std::env::var("CUE_SAMPLE_OUT"),
         ) else {
             return;
         };
@@ -1339,7 +1339,7 @@ mod samples {
                 h: 0.1,
             },
             kind: AnnotationKind::Text {
-                text: "Hello rec".into(),
+                text: "Hello cue".into(),
                 size: 54.0,
                 color: Rgb::WHITE,
                 style: TextFace::Bold,

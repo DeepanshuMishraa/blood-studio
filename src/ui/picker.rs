@@ -255,7 +255,7 @@ pub fn open(kind: PickKind, job: PickJob, cx: &mut App) {
     }
     session.update(cx, |s, _| s.overlays = overlays);
     cx.set_global(ActivePicker(Some(session.downgrade())));
-    // Overlays that aren't key may get no mouse-move events while Rec is in the background,
+    // Overlays that aren't key may get no mouse-move events while Cue is in the background,
     // so follow the pointer every frame as well.
     let weak = session.downgrade();
     cx.spawn(async move |cx| {

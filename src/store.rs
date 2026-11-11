@@ -1,4 +1,4 @@
-//! On-disk capture library: one folder per capture under ~/Movies/Rec.
+//! On-disk capture library: one folder per capture under ~/Movies/Cue.
 
 use crate::cursor::CursorTrack;
 use crate::media::{self, MediaError};
@@ -17,13 +17,13 @@ pub struct Capture {
 }
 
 pub fn root() -> PathBuf {
-    std::env::var("REC_LIBRARY")
+    std::env::var("CUE_LIBRARY")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             dirs::video_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Rec")
+                .join("Cue")
         })
 }
 
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn project_round_trips_through_disk() {
-        let dir = std::env::temp_dir().join(format!("rec-store-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-store-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = import_screenshot(&dir, 800, 600, Framing::Bare).unwrap();
         let back = load(&dir).unwrap();
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn corrupt_project_error_names_file_and_reassures() {
-        let dir = std::env::temp_dir().join(format!("rec-store-bad-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-store-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(project_path(&dir), b"{nope").unwrap();
         let e = load(&dir).unwrap_err();
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn phone_activity_becomes_pointer_events() {
-        let dir = std::env::temp_dir().join(format!("rec-store-phone-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-store-phone-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = serde_json::json!({
             "meta": { "points_w": 400.0, "points_h": 800.0, "has_system_audio": true },

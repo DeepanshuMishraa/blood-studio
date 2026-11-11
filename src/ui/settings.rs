@@ -509,7 +509,7 @@ impl SettingsView {
             .gap_6()
             .child(Self::group(
                 "Global",
-                "Work from any app while Rec is running.",
+                "Work from any app while Cue is running.",
                 global_rows,
             ))
             .child(Self::group(
@@ -732,7 +732,7 @@ impl SettingsView {
         }
         v_flex().gap_6().child(Self::group(
             "Sounds",
-            "Choose what Rec plays for each event.",
+            "Choose what Cue plays for each event.",
             rows,
         ))
     }
@@ -932,7 +932,7 @@ impl SettingsView {
             .into_any_element();
         v_flex()
             .gap_6()
-            .child(Self::group("Appearance", "How Rec looks.", vec![theme_row]))
+            .child(Self::group("Appearance", "How Cue looks.", vec![theme_row]))
             .child(Self::group(
                 "Capture",
                 "Defaults for new captures.",

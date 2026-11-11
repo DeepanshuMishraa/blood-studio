@@ -11,7 +11,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 
 const INSTRUCTIONS: &str = "\
-Rec is a macOS screenshot and screen-recording studio. This server drives the running app.
+Cue is a macOS screenshot and screen-recording studio. This server drives the running app.
 
 Typical flow:
 1. `app_status` to confirm the app is up.

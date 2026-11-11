@@ -15,7 +15,7 @@ pub(crate) fn log_ocr_event(event: &str) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let dir = PathBuf::from(home).join("Library/Logs/Rec");
+    let dir = PathBuf::from(home).join("Library/Logs/Cue");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -104,13 +104,13 @@ fn ffprobe_path() -> Option<PathBuf> {
 }
 
 pub fn helper_path() -> PathBuf {
-    if let Ok(p) = std::env::var("REC_HELPER") {
+    if let Ok(p) = std::env::var("CUE_HELPER") {
         return PathBuf::from(p);
     }
     std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|d| d.join("rec-helper")))
-        .unwrap_or_else(|| PathBuf::from("rec-helper"))
+        .and_then(|e| e.parent().map(|d| d.join("cue-helper")))
+        .unwrap_or_else(|| PathBuf::from("cue-helper"))
 }
 
 // ------------------------------------------------------------------ helper
@@ -214,7 +214,7 @@ pub fn list_devices() -> Result<Devices, MediaError> {
         .arg("list")
         .output()
         .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
+            tool: "cue-helper",
             source,
         })?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -223,7 +223,7 @@ pub fn list_devices() -> Result<Devices, MediaError> {
         .map_err(|e| MediaError::Helper(format!("Unexpected helper output: {e}")))
 }
 
-/// The warm `rec-helper serve` process: screenshots skip a process launch and the window-server
+/// The warm `cue-helper serve` process: screenshots skip a process launch and the window-server
 /// enumeration. Started lazily, restarted after it dies.
 struct ShotService {
     _child: Child,
@@ -245,7 +245,7 @@ impl ShotService {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|source| MediaError::Spawn {
-                tool: "rec-helper",
+                tool: "cue-helper",
                 source,
             })?;
         let (Some(stdin), Some(out)) = (child.stdin.take(), child.stdout.take()) else {
@@ -256,7 +256,7 @@ impl ShotService {
         };
         let (tx, replies) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("rec-helper-replies".into())
+            .name("cue-helper-replies".into())
             .spawn(move || {
                 let mut reader = BufReader::new(out);
                 let mut line = String::new();
@@ -273,7 +273,7 @@ impl ShotService {
                 }
             })
             .map_err(|source| MediaError::Spawn {
-                tool: "rec-helper reply reader",
+                tool: "cue-helper reply reader",
                 source,
             })?;
         Ok(ShotService {
@@ -469,7 +469,7 @@ fn recognize_text_once(target: &Target) -> Result<String, MediaError> {
         .args(["ocr", "--target", &target.spec()])
         .output()
         .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
+            tool: "cue-helper",
             source,
         })?;
     let v = last_event(&String::from_utf8_lossy(&o.stdout)).map_err(|e| {
@@ -488,7 +488,7 @@ fn screenshot_once(target: &Target, out: &Path) -> Result<(u32, u32), MediaError
         .arg(out)
         .output()
         .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
+            tool: "cue-helper",
             source,
         })?;
     let v = last_event(&String::from_utf8_lossy(&o.stdout))?;
@@ -537,7 +537,7 @@ impl Recording {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|source| MediaError::Spawn {
-                tool: "rec-helper",
+                tool: "cue-helper",
                 source,
             })?;
         let stdin = child.stdin.take();
@@ -561,7 +561,7 @@ impl Recording {
                     Some("started") => {
                         if v["excluded_apps"].as_u64() == Some(0) {
                             eprintln!(
-                                "rec-helper could not find Rec among running apps; its HUD may appear in this recording."
+                                "cue-helper could not find Cue among running apps; its HUD may appear in this recording."
                             );
                         }
                         break;
@@ -656,7 +656,7 @@ pub fn webshot(url: &str, out: &Path, opt: &WebOptions) -> Result<(u32, u32), Me
         cmd.arg("--hide-cookies");
     }
     let o = cmd.output().map_err(|source| MediaError::Spawn {
-        tool: "rec-helper",
+        tool: "cue-helper",
         source,
     })?;
     let v = last_event(&String::from_utf8_lossy(&o.stdout))?;
@@ -675,7 +675,7 @@ pub fn segment(camera: &Path, out: &Path) -> Result<(), MediaError> {
         .arg(out)
         .output()
         .map_err(|source| MediaError::Spawn {
-            tool: "rec-helper",
+            tool: "cue-helper",
             source,
         })?;
     last_event(&String::from_utf8_lossy(&o.stdout)).map(|_| ())
@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn yuv_transport_matches_ffmpeg_rgba() {
         let Some(ff) = ffmpeg_path() else { return };
-        let dir = std::env::temp_dir().join(format!("rec-yuv-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-yuv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, tags) in [
             (
@@ -1298,7 +1298,7 @@ mod tests {
 
     #[test]
     fn mask_track_round_trips_header() {
-        let dir = std::env::temp_dir().join("rec-mask-test.bin");
+        let dir = std::env::temp_dir().join("cue-mask-test.bin");
         let mut b = vec![];
         for v in [2u32, 2, 2, 30] {
             b.extend_from_slice(&v.to_le_bytes());

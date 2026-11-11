@@ -53,10 +53,10 @@ const ENTRIES: &[Entry] = {
         Item("Record Display", M::Global(G::RecordDisplay)),
         Item("Stop Recording", M::Global(G::StopRecording)),
         Sep,
-        Item("About Rec…", M::About),
+        Item("About Cue…", M::About),
         Item("Settings…", M::Settings),
         Sep,
-        Item("Quit Rec", M::Quit),
+        Item("Quit Cue", M::Quit),
     ]
 };
 
@@ -115,14 +115,14 @@ pub fn install() {
     if let Some(button) = item.button(mtm) {
         let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("record.circle"),
-            Some(&NSString::from_str("Rec")),
+            Some(&NSString::from_str("Cue")),
         );
         match img {
             Some(img) => {
                 img.setTemplate(true);
                 button.setImage(Some(&img));
             }
-            None => button.setTitle(&NSString::from_str("Rec")),
+            None => button.setTitle(&NSString::from_str("Cue")),
         }
     }
     BAR.with(|b| {

@@ -49,7 +49,7 @@ impl Previewer {
         let (tx, req_rx) = channel::<Request>();
         let (frame_tx, rx) = channel::<Frame>();
         std::thread::Builder::new()
-            .name("rec-preview".into())
+            .name("cue-preview".into())
             .spawn(move || worker(renderer, req_rx, frame_tx))
             .expect("spawn preview thread");
         Previewer { tx, rx }

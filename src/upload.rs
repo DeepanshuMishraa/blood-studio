@@ -41,7 +41,7 @@ impl std::fmt::Display for UploadError {
         match self {
             UploadError::Unsupported(p) => write!(
                 f,
-                "{} is not an image or video Rec can open. Use PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV.",
+                "{} is not an image or video Cue can open. Use PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV.",
                 name(p)
             ),
             UploadError::Folder(e) => write!(
@@ -258,7 +258,7 @@ mod tests {
         let Some(ff) = crate::media::ffmpeg_path() else {
             return;
         };
-        let tmp = std::env::temp_dir().join(format!("rec-upload-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("cue-upload-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
 
         let jpg = tmp.join("Home screen.jpg");

@@ -1304,7 +1304,7 @@ impl Editor {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "capture".into());
-        let out = std::env::temp_dir().join(format!("rec-crop-{name}.png"));
+        let out = std::env::temp_dir().join(format!("cue-crop-{name}.png"));
         cx.spawn(async move |this, cx| {
             let o2 = out.clone();
             let ok = cx

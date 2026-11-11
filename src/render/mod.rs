@@ -9,7 +9,7 @@ use gfx::*;
 use std::sync::{Arc, Mutex};
 use tiny_skia::*;
 
-/// A single-channel person mask (0..255), as written by `rec-helper segment`.
+/// A single-channel person mask (0..255), as written by `cue-helper segment`.
 pub struct Mask8 {
     pub w: u32,
     pub h: u32,

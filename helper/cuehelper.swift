@@ -1,4 +1,4 @@
-// rec-helper: native macOS capture + vision services for the rec app.
+// cue-helper: native macOS capture + vision services for the Cue app.
 // Commands (JSON on stdout, one object per line):
 //   list
 //   serve   (warm screenshot service; see runServe)
@@ -27,7 +27,7 @@ import WebKit
 /// Diagnostic breadcrumbs for OCR, intentionally excluding recognized text.
 func logOcr(_ message: String) {
     let dir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Rec", isDirectory: true)
+        .appendingPathComponent("Library/Logs/Cue", isDirectory: true)
     let file = dir.appendingPathComponent("ocr-debug.log")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     if !FileManager.default.fileExists(atPath: file.path) {
@@ -46,7 +46,7 @@ func emit(_ obj: [String: Any]) {
     if let d = try? JSONSerialization.data(withJSONObject: obj, options: []),
         let s = String(data: d, encoding: .utf8)
     {
-        // This helper's long-lived `serve` mode talks to Rec over a pipe. `print` may buffer
+        // This helper's long-lived `serve` mode talks to Cue over a pipe. `print` may buffer
         // when stdout isn't a terminal, leaving the app blocked in read_line waiting for replies.
         FileHandle.standardOutput.write(Data((s + "\n").utf8))
     }
@@ -105,7 +105,7 @@ func runList() async {
 
 struct Target {
     var filter: SCContentFilter
-    /// Apps left out of the capture (Rec itself when recording).
+    /// Apps left out of the capture (Cue itself when recording).
     var excludedApps: Int = 0
     var width: Int
     var height: Int
@@ -122,8 +122,8 @@ struct Target {
     var masksSharingPill = false
 }
 
-/// The app that launched us (Rec). Recordings exclude its windows: HUD, camera bubble, countdown.
-/// Looked up among all apps: when recording starts Rec may have no window on screen yet, and
+/// The app that launched us (Cue). Recordings exclude its windows: HUD, camera bubble, countdown.
+/// Looked up among all apps: when recording starts Cue may have no window on screen yet, and
 /// an on-screen-only query would then leave it out (and its HUD would end up in the video).
 func parentApp() async -> [SCRunningApplication] {
     let ppid = getppid()
@@ -192,9 +192,9 @@ func makeTarget(
             displayId: display.displayID, scale: s, origin: w.frame.origin, sizePoints: w.frame.size)
         if excludeParent {
             // Recording: the window's own surface, so it stays in frame and alone however it
-            // is covered or moved (other windows, Mission Control, Rec's HUD). macOS draws a
+            // is covered or moved (other windows, Mission Control, Cue's HUD). macOS draws a
             // purple "sharing" pill into a captured window's title bar; frames get it painted
-            // out. Audio comes from all apps but Rec on its own stream; the window filter
+            // out. Audio comes from all apps but Cue on its own stream; the window filter
             // alone would limit it to the window's app.
             t.excludedApps = ours.count
             t.audioFilter = SCContentFilter(display: display, excludingApplications: ours, exceptingWindows: [])
@@ -215,7 +215,7 @@ func makeTarget(
 }
 
 /// A region of display `d` in display-local points. `ours`, when set, are apps left out of
-/// the capture (Rec itself while recording).
+/// the capture (Cue itself while recording).
 func areaTarget(
     _ d: SCDisplay, x: Double, y: Double, w: Double, h: Double, scale s: CGFloat,
     ours: [SCRunningApplication]?
@@ -441,12 +441,12 @@ func blankImage() -> CGImage? {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
 }
 
-/// `rec-helper warm-vision`: load the `.accurate` text model, then exit.
+/// `cue-helper warm-vision`: load the `.accurate` text model, then exit.
 func runWarmVision() {
     if let img = blankImage() { _ = try? recognizeText(in: img) }
 }
 
-/// Run `rec-helper warm-vision` and wait for it to exit.
+/// Run `cue-helper warm-vision` and wait for it to exit.
 func warmVisionInChild() async {
     guard let exe = Bundle.main.executableURL else { return }
     let p = Process()
@@ -566,7 +566,7 @@ actor ContentCache {
 /// stdout: {"id":N,"event":"screenshot","width":W,"height":H}
 ///      or {"id":N,"event":"ocr","text":"..."}
 ///      or {"id":N,"event":"error","message":M}.
-/// Exits when stdin closes (Rec quit).
+/// Exits when stdin closes (Cue quit).
 func cachedTarget(_ spec: String, cache: ContentCache) async throws -> Target {
     if let c = await cache.get(maxAge: 30),
         let hit = try? makeTarget(spec, content: c, ours: [], excludeParent: false)
@@ -574,7 +574,7 @@ func cachedTarget(_ spec: String, cache: ContentCache) async throws -> Target {
         return hit
     }
     guard let c = await cache.refresh() else {
-        throw HelperError(message: "Screen Recording permission missing. Grant it to Rec in System Settings > Privacy & Security.")
+        throw HelperError(message: "Screen Recording permission missing. Grant it to Cue in System Settings > Privacy & Security.")
     }
     return try makeTarget(spec, content: c, ours: [], excludeParent: false)
 }
@@ -1316,12 +1316,12 @@ final class WebShot: NSObject, WKNavigationDelegate {
     document.querySelectorAll('body *').forEach(el => {
       const cs = getComputedStyle(el);
       if (cs.position === 'fixed') {
-        el.setAttribute('data-rec-hidden', el.style.visibility || '');
+        el.setAttribute('data-cue-hidden', el.style.visibility || '');
         el.style.setProperty('visibility', 'hidden', 'important');
       } else if (cs.position === 'sticky') {
         const top = parseFloat(cs.top);
         if (isFinite(top) && Math.abs(el.getBoundingClientRect().top - top) < 1.5) {
-          el.setAttribute('data-rec-hidden', el.style.visibility || '');
+          el.setAttribute('data-cue-hidden', el.style.visibility || '');
           el.style.setProperty('visibility', 'hidden', 'important');
         }
       }
@@ -1330,10 +1330,10 @@ final class WebShot: NSObject, WKNavigationDelegate {
     """
 
     static let restoreFloatingJS = """
-    document.querySelectorAll('[data-rec-hidden]').forEach(el => {
-      const v = el.getAttribute('data-rec-hidden');
+    document.querySelectorAll('[data-cue-hidden]').forEach(el => {
+      const v = el.getAttribute('data-cue-hidden');
       el.style.visibility = v;
-      el.removeAttribute('data-rec-hidden');
+      el.removeAttribute('data-cue-hidden');
     });
     return true;
     """
@@ -1368,7 +1368,7 @@ final class WebShot: NSObject, WKNavigationDelegate {
     // MARK: flow
 
     func trace(_ s: String) {
-        if ProcessInfo.processInfo.environment["REC_TRACE"] != nil {
+        if ProcessInfo.processInfo.environment["CUE_TRACE"] != nil {
             FileHandle.standardError.write("[webshot \(String(format: "%.2f", now()))] \(s)\n".data(using: .utf8) ?? Data())
         }
     }
@@ -1555,7 +1555,7 @@ let phoneMissing =
 /// macOS files an iPhone's screen under Camera access.
 func requirePhoneAccess() async {
     if await !AVCaptureDevice.requestAccess(for: .video) {
-        fail("Rec needs Camera access to read the iPhone's screen. Allow Rec in System Settings > Privacy & Security > Camera, then try again.")
+        fail("Cue needs Camera access to read the iPhone's screen. Allow Cue in System Settings > Privacy & Security > Camera, then try again.")
     }
 }
 
@@ -1671,7 +1671,7 @@ func runPhoneScreenshot(_ id: String, out: String) async {
 }
 
 /// Records an iOS device's screen (and optionally its audio and a Mac microphone) to screen.mp4.
-/// The cable carries no touch data, so each frame's changed region is logged instead; Rec infers
+/// The cable carries no touch data, so each frame's changed region is logged instead; Cue infers
 /// taps from that for auto zoom.
 final class PhoneRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate
@@ -2064,7 +2064,7 @@ struct Main {
         case "serve": await runServe()
         case "phone-watch": await runPhoneWatch()
         case "warm-vision": runWarmVision()
-        default: fail("Usage: rec-helper list|screenshot|record|segment|camera-preview")
+        default: fail("Usage: cue-helper list|screenshot|record|segment|camera-preview")
         }
     }
 }

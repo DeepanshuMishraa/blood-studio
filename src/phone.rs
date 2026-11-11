@@ -148,7 +148,7 @@ impl PhoneWatch {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|source| MediaError::Spawn {
-                tool: "rec-helper",
+                tool: "cue-helper",
                 source,
             })?;
         let Some(stdout) = child.stdout.take() else {

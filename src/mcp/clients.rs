@@ -18,7 +18,7 @@ pub fn configs() -> &'static [AgentConfig] {
             name: "Claude Code",
             icon: "agents/claude-code.svg",
             via: "Terminal",
-            place: "Run once in your terminal. Rec is added for every project.",
+            place: "Run once in your terminal. Cue is added for every project.",
             render: claude_code,
         },
         AgentConfig {
@@ -60,18 +60,18 @@ pub fn configs() -> &'static [AgentConfig] {
 }
 
 fn claude_code(url: &str) -> String {
-    format!("claude mcp add --transport http --scope user rec {url}")
+    format!("claude mcp add --transport http --scope user cue {url}")
 }
 
 fn codex(url: &str) -> String {
-    format!("codex mcp add rec --url {url}")
+    format!("codex mcp add cue --url {url}")
 }
 
 fn cursor(url: &str) -> String {
     format!(
         r#"{{
   "mcpServers": {{
-    "rec": {{
+    "cue": {{
       "url": "{url}"
     }}
   }}
@@ -84,7 +84,7 @@ fn opencode(url: &str) -> String {
         r#"{{
   "$schema": "https://opencode.ai/config.json",
   "mcp": {{
-    "rec": {{
+    "cue": {{
       "type": "remote",
       "url": "{url}",
       "enabled": true
@@ -95,14 +95,14 @@ fn opencode(url: &str) -> String {
 }
 
 fn grok(url: &str) -> String {
-    format!("grok mcp add --transport http rec {url}")
+    format!("grok mcp add --transport http cue {url}")
 }
 
 fn antigravity(url: &str) -> String {
     format!(
         r#"{{
   "mcpServers": {{
-    "rec": {{
+    "cue": {{
       "serverUrl": "{url}"
     }}
   }}

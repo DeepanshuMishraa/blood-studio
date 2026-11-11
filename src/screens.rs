@@ -130,7 +130,7 @@ unsafe extern "C" {
 const ON_SCREEN_ONLY: u32 = 1 << 0;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
 
-/// On-screen app windows, front to back, excluding Rec's own and tiny or invisible ones.
+/// On-screen app windows, front to back, excluding Cue's own and tiny or invisible ones.
 pub fn windows() -> Vec<WindowInfo> {
     // SAFETY: returns a +1 CFArrayRef of CFDictionaryRefs (or null); CFArray and NSArray are
     // toll-free bridged, and `Retained::from_raw` takes over that +1 reference.
@@ -187,7 +187,7 @@ pub fn window_at(list: &[WindowInfo], p: (f32, f32)) -> Option<&WindowInfo> {
     list.iter().find(|w| w.frame.contains(p))
 }
 
-/// Bring the app that owns `window_id` to the front, so Rec's own windows do not cover a window
+/// Bring the app that owns `window_id` to the front, so Cue's own windows do not cover a window
 /// about to be recorded. Does nothing when the window is gone. Main thread only.
 pub fn raise_owner(window_id: u32) {
     let Some(pid) = windows().into_iter().find(|w| w.id == window_id).map(|w| w.pid) else {

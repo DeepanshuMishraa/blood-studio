@@ -2079,7 +2079,7 @@ pub fn confirm_stop_recording(cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|_| StopConfirm { focus })
     });
-    // A non-activating panel, like the bar: keep Rec's other windows where they are.
+    // A non-activating panel, like the bar: keep Cue's other windows where they are.
 }
 
 struct StopConfirm {

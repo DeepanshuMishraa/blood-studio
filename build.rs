@@ -1,9 +1,9 @@
-//! Compiles the Swift capture helper next to the final binary (target/<profile>/rec-helper).
+//! Compiles the Swift capture helper next to the final binary (target/<profile>/cue-helper).
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=helper/rechelper.swift");
+    println!("cargo:rerun-if-changed=helper/cuehelper.swift");
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -14,14 +14,14 @@ fn main() {
         .nth(3)
         .expect("profile dir")
         .to_path_buf();
-    let bin = profile_dir.join("rec-helper");
+    let bin = profile_dir.join("cue-helper");
     let status = Command::new("swiftc")
         .args([
             "-O",
             "-swift-version",
             "5",
             "-parse-as-library",
-            "helper/rechelper.swift",
+            "helper/cuehelper.swift",
             "-o",
         ])
         .arg(&bin)
@@ -29,7 +29,7 @@ fn main() {
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => println!(
-            "cargo:warning=rec-helper failed to compile (swiftc exit {s}); capture will be unavailable"
+            "cargo:warning=cue-helper failed to compile (swiftc exit {s}); capture will be unavailable"
         ),
         Err(e) => println!("cargo:warning=swiftc not found ({e}); capture will be unavailable"),
     }

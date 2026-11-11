@@ -27,7 +27,7 @@ impl AppState {
 pub fn thumb_dir() -> std::path::PathBuf {
     let d = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("rec")
+        .join("cue")
         .join("thumbs");
     let _ = std::fs::create_dir_all(&d);
     d

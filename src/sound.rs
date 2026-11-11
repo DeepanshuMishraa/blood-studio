@@ -1,6 +1,6 @@
 //! Fire-and-forget UI sounds, honouring user settings.
 //!
-//! Played in-process with NSSound rather than via `afplay`: recordings leave Rec's own audio
+//! Played in-process with NSSound rather than via `afplay`: recordings leave Cue's own audio
 //! out, but a separate `afplay` process would be captured as system audio.
 
 use crate::resources::Resources;

@@ -1,6 +1,6 @@
-# Rec MCP
+# Cue MCP
 
-Rec starts a Streamable HTTP MCP server inside the app process. It binds to loopback and drives the same project model as the editor. There is no token. Add the URL and the client is connected.
+Cue starts a Streamable HTTP MCP server inside the app process. It binds to loopback and drives the same project model as the editor. There is no token. Add the URL and the client is connected.
 
 ## Connect
 
@@ -10,13 +10,13 @@ http://127.0.0.1:47821/mcp
 
 The home screen's Agents tab copies a ready config for Claude Code, OpenCode, Cursor, Codex, VS Code, Gemini CLI, and Claude Desktop. Those snippets use the port this process actually bound.
 
-If `47821` is taken, Rec binds an ephemeral port and the Agents tab shows that URL. The same URL is written to `~/Library/Application Support/rec/mcp.json`. Requests whose `Host` or `Origin` is not loopback are rejected.
+If `47821` is taken, Cue binds an ephemeral port and the Agents tab shows that URL. The same URL is written to `~/Library/Application Support/cue/mcp.json`. Requests whose `Host` or `Origin` is not loopback are rejected.
 
-`REC_MCP=0` (also `false`, `off`, or `no`) skips the server. The discovery file is removed when the app quits.
+`CUE_MCP=0` (also `false`, `off`, or `no`) skips the server. The discovery file is removed when the app quits.
 
 ## How edits land
 
-Pass `dir` (a capture folder from `captures_list`) to choose a project. Omit it only when an editor is the front window. Rec does not guess among other open editors.
+Pass `dir` (a capture folder from `captures_list`) to choose a project. Omit it only when an editor is the front window. Cue does not guess among other open editors.
 
 - An open editor is updated live, and the change is one undo step.
 - Otherwise the project is loaded, changed, validated, and saved.

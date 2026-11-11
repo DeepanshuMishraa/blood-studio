@@ -7,7 +7,7 @@ pub fn path() -> PathBuf {
     dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("rec")
+        .join("cue")
         .join("mcp.json")
 }
 
@@ -23,7 +23,7 @@ fn write_at(path: &std::path::Path, port: u16) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let body = serde_json::json!({
-        "name": "rec",
+        "name": "cue",
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "url": format!("http://127.0.0.1:{port}/mcp"),
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn discovery_file_is_a_url_without_a_token() {
-        let dir = std::env::temp_dir().join(format!("rec-mcp-discovery-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-mcp-discovery-{}", std::process::id()));
         let path = dir.join("mcp.json");
         let _ = std::fs::remove_dir_all(&dir);
         write_at(&path, 47821).unwrap();
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn remove_keeps_another_process_discovery_file() {
-        let dir = std::env::temp_dir().join(format!("rec-mcp-remove-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cue-mcp-remove-{}", std::process::id()));
         let path = dir.join("mcp.json");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

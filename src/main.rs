@@ -6,6 +6,7 @@ mod device;
 mod export;
 mod fetch;
 mod hotkeys;
+mod legacy;
 mod mcp;
 mod media;
 mod menubar;
@@ -24,7 +25,7 @@ mod upload;
 
 use gpui_kit::*;
 
-actions!(rec, [Quit]);
+actions!(cue, [Quit]);
 
 pub fn open_editor(dir: std::path::PathBuf, cx: &mut App) {
     let project = match store::load(&dir) {
@@ -108,18 +109,19 @@ fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
 }
 
 fn main() {
+    legacy::migrate();
     let arg = std::env::args().nth(1);
     application()
         .with_assets(app::AppAssets::new())
         .run(move |cx| {
             init(cx);
             ui::style::install_fonts(cx);
-            // ⌘Q quits from any Rec window, and from the app menu when Rec is frontmost.
+            // ⌘Q quits from any Cue window, and from the app menu when Cue is frontmost.
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
             cx.set_menus(vec![Menu {
-                name: "Rec".into(),
-                items: vec![MenuItem::action("Quit Rec", Quit)],
+                name: "Cue".into(),
+                items: vec![MenuItem::action("Quit Cue", Quit)],
                 disabled: false,
             }]);
             cx.set_global(app::AppState::new());
@@ -189,7 +191,7 @@ fn main() {
             })
             .detach();
             match arg.as_deref() {
-                // The bar takes keys without activating Rec, so the app in front stays there.
+                // The bar takes keys without activating Cue, so the app in front stays there.
                 Some("--capture-bar") => ui::capture_bar::open_capture_bar(cx),
                 Some("--settings") => {
                     ui::settings::open_settings(cx);

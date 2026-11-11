@@ -23,10 +23,10 @@ pub struct CursorImage {
 }
 
 impl Resources {
-    /// `REC_ASSETS`, then `assets/` (or the bundle's `Resources/assets`) near the executable,
+    /// `CUE_ASSETS`, then `assets/` (or the bundle's `Resources/assets`) near the executable,
     /// then the source tree.
     pub fn dir() -> PathBuf {
-        if let Ok(d) = std::env::var("REC_ASSETS") {
+        if let Ok(d) = std::env::var("CUE_ASSETS") {
             return PathBuf::from(d);
         }
         if let Ok(exe) = std::env::current_exe() {

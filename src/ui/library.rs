@@ -755,7 +755,7 @@ impl Library {
                     .text_size(px(T_HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(0x71717a))
-                    .child("Rec"),
+                    .child("Cue"),
             )
             .child(nav(
                 "nav-all",
@@ -1058,7 +1058,7 @@ impl Library {
                                         div()
                                             .text_size(px(T_SMALL))
                                             .text_color(c(FAINT))
-                                            .child("Agents edit your captures through Rec's local server. No token needed."),
+                                            .child("Agents edit your captures through Cue's local server. No token needed."),
                                     ),
                             )
                             .child(

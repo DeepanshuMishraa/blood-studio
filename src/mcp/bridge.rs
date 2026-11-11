@@ -196,9 +196,9 @@ impl Bridge {
         let (reply, rx) = oneshot::channel();
         self.tx
             .unbounded_send(make(reply))
-            .map_err(|_| "The Rec app is shutting down.".to_string())?;
+            .map_err(|_| "The Cue app is shutting down.".to_string())?;
         rx.await
-            .map_err(|_| "The Rec app did not answer the request.".to_string())?
+            .map_err(|_| "The Cue app did not answer the request.".to_string())?
     }
 
     pub async fn read(&self, dir: Option<PathBuf>) -> Result<ProjectView, String> {
