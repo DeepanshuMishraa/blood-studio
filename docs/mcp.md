@@ -35,15 +35,20 @@ The words match the inspector:
 - `side: "start"` or `"end"` chooses which keyframe a framing edit applies to. Editing the end of a global block creates the end keyframe from the start.
 - `focus: "auto"` follows the recorded cursor. `"manual"` pins the centre. `[x, y]` is a manual point in `0..1` source coordinates.
 - Easing: `smooth`, `linear`, `ease_in`, `ease_out`, `ease_in_out`, `spring`, `bouncy`.
+- `hinge: "open" | "closed" | "rest"` on `keyframe_set` moves the MacBook lid or the iPhone Duo fold at that keyframe. `rest` keeps the mockup's resting state.
 - `still_to_motion` turns a screenshot into a short motion clip with a keyframed push-in.
+
+## iPhone and iPad
+
+`phones_list` returns devices connected by cable. Pass `{"kind": "phone", "id": "..."}` as the `target` of `screenshot`, `recording_start` or `text_recognize`. Omit `id` to use the first connected device. Phone recordings get tap-driven auto zoom and open in the iPhone mockup, as they do from the capture bar.
 
 ## Tools
 
 | Family | Tools |
 | --- | --- |
 | App | `app_status` |
-| Library | `captures_list`, `capture_open`, `capture_delete` |
-| Capture | `displays_list`, `windows_list`, `devices_list`, `screenshot`, `recording_start`, `recording_status`, `recording_pause`, `recording_resume`, `recording_stop` |
+| Library | `captures_list`, `capture_open`, `capture_import`, `capture_delete` |
+| Capture | `displays_list`, `windows_list`, `devices_list`, `phones_list`, `screenshot`, `web_capture`, `text_recognize`, `recording_start`, `recording_status`, `recording_pause`, `recording_resume`, `recording_stop` |
 | Project | `project_get`, `project_patch`, `appearance_set`, `cursor_set`, `camera_set`, `zoom_set` |
 | Camera clips | `camera_clip_add`, `camera_clip_update`, `camera_clip_remove` |
 | Timeline | `timeline_get`, `timeline_edit` |

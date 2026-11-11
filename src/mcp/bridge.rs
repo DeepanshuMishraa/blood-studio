@@ -48,6 +48,9 @@ pub enum TargetRequest {
         w: f32,
         h: f32,
     },
+    /// An iPhone or iPad on a cable, by its id from `phones_list`. The first connected one when
+    /// `id` is omitted.
+    Phone { id: Option<String> },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -239,8 +242,14 @@ impl Bridge {
     }
 
     pub async fn resolve_target(&self, request: TargetRequest) -> Result<media::Target, String> {
-        self.send(|reply| Command::ResolveTarget { request, reply })
-            .await
+        match request {
+            // Listing phones runs the helper for up to seconds; keep it off the main thread.
+            TargetRequest::Phone { id } => resolve_phone(id).await,
+            request => {
+                self.send(|reply| Command::ResolveTarget { request, reply })
+                    .await
+            }
+        }
     }
 
     /// Register a job that a worker thread will drive, and return its id.
@@ -529,6 +538,27 @@ fn find_editor(cx: &App, dir: Option<&std::path::Path>) -> Option<WindowHandle<E
     active.read(cx).ok().map(|_| active)
 }
 
+async fn resolve_phone(id: Option<String>) -> Result<media::Target, String> {
+    let phones = tokio::task::spawn_blocking(crate::phone::connected)
+        .await
+        .map_err(|e| format!("The iPhone lookup stopped unexpectedly: {e}"))?
+        .map_err(|e| e.to_string())?;
+    let found = match &id {
+        Some(id) => phones.iter().find(|d| &d.id == id),
+        None => phones.first(),
+    };
+    match (found, id) {
+        (Some(d), _) => Ok(media::Target::Phone(d.id.clone())),
+        (None, Some(id)) => Err(format!(
+            "No connected iPhone or iPad has id `{id}`. Call phones_list for the current ids."
+        )),
+        (None, None) => Err(
+            "No iPhone or iPad is connected. Connect one with a cable, unlock it and tap Trust on its screen."
+                .to_string(),
+        ),
+    }
+}
+
 fn resolve_target(request: TargetRequest) -> Result<media::Target, String> {
     let screens = screens::Screen::all();
     let under_pointer = || {
@@ -574,5 +604,8 @@ fn resolve_target(request: TargetRequest) -> Result<media::Target, String> {
                 h,
             })
         }
+        TargetRequest::Phone { .. } => Err(
+            "Internal: a phone target reached the main-thread resolver. Bridge::resolve_target resolves phones; please report this.".to_string(),
+        ),
     }
 }

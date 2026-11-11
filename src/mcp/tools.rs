@@ -41,6 +41,8 @@ pub fn tool_list() -> Vec<Tool> {
         tool::<Empty>("displays_list", "Connected displays with their global frames, scale and pixel size."),
         tool::<Empty>("windows_list", "On-screen app windows that can be captured, front to back."),
         tool::<Empty>("devices_list", "Cameras and microphones available for recording."),
+        tool::<Empty>("phones_list", "iPhones and iPads connected by cable. Pass an id as {\"kind\":\"phone\",\"id\":...} to screenshot or recording_start."),
+        tool::<CaptureImport>("capture_import", "Import an image or video file into the library as a new capture. PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV."),
         tool::<DirOnly>("project_get", "Read the full project for the active editor or a capture folder."),
         tool::<PatchArgs>("project_patch", "Apply an RFC 7396 JSON merge patch to the project. The escape hatch for any field the typed tools do not expose."),
         tool::<AppearanceArgs>("appearance_set", "Set background fill, padding (clamped to 0..40), blur, noise, border, shadow, aspect, browser chrome, scene shadow, crop or device mockup."),
@@ -60,7 +62,7 @@ pub fn tool_list() -> Vec<Tool> {
         tool::<ZoomBlockUpdate>("zoom_block_update", "Change a zoom block's timing, easing, disabled flag, animation mode or a keyframe."),
         tool::<ZoomBlockRemove>("zoom_block_remove", "Remove a zoom effect block."),
         tool::<ZoomBlockAnimation>("zoom_block_animation", "Switch a zoom block between global and keyframes."),
-        tool::<KeyframeSet>("keyframe_set", "Set the start or end keyframe of a zoom block: scale, focus, position and rotation."),
+        tool::<KeyframeSet>("keyframe_set", "Set the start or end keyframe of a zoom block: scale, focus, position, rotation and the device hinge (MacBook lid or iPhone Duo fold)."),
         tool::<KeyframeSwap>("keyframe_swap", "Play a zoom block backwards by swapping its start and end keyframes."),
         tool::<KeyframeEasing>("keyframe_easing", "Set a zoom block's easing: smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy."),
         tool::<ZoomBlockEnabled>("zoom_block_enabled", "Keep a zoom block on the timeline but disable it, or re-enable it."),
@@ -71,8 +73,10 @@ pub fn tool_list() -> Vec<Tool> {
         tool::<ExportVideo>("export_video", "Start an MP4 or GIF export. Returns a job id for job_status."),
         tool::<JobStatusArgs>("job_status", "Progress, output path or error for an export job."),
         tool::<JobCancelArgs>("job_cancel", "Cancel a running export job."),
-        tool::<ScreenshotArgs>("screenshot", "Capture a display, window or area and create a new screenshot project."),
-        tool::<RecordingStart>("recording_start", "Start a screen recording and create its folder. Returns a recording id."),
+        tool::<ScreenshotArgs>("screenshot", "Capture a display, window, area or connected iPhone and create a new screenshot project."),
+        tool::<WebCapture>("web_capture", "Render a web page by URL with WebKit and create a new screenshot project."),
+        tool::<TextRecognize>("text_recognize", "Read the text in a display, window, area or iPhone screen with on-device OCR. Creates no capture."),
+        tool::<RecordingStart>("recording_start", "Start recording a display, window, area or connected iPhone and create its folder. Returns a recording id."),
         tool::<Empty>("recording_status", "Whether a recording is live, how long it has run and where it writes."),
         tool::<RecordingStop>("recording_stop", "Stop the live recording, import it and optionally open the editor."),
         tool::<Empty>("recording_pause", "Pause the live recording."),
@@ -470,6 +474,10 @@ pub struct KeyframeSet {
     pub position: Option<[f32; 2]>,
     #[serde(default)]
     pub rotation: Option<Value>,
+    /// Device hinge at this keyframe: "open", "closed" (MacBook lid shut, Duo folded) or "rest"
+    /// to keep the mockup's resting state. Only the MacBook and iPhone Duo mockups have one.
+    #[serde(default)]
+    pub hinge: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -579,9 +587,55 @@ pub struct JobCancelArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreenshotArgs {
-    /// {"kind":"display","id":1}, {"kind":"window","id":123} or {"kind":"area","display":1,"x":0,"y":0,"w":800,"h":600}. Omit for the display under the pointer.
+    /// {"kind":"display","id":1}, {"kind":"window","id":123}, {"kind":"area","display":1,"x":0,"y":0,"w":800,"h":600} or {"kind":"phone","id":"..."}. Omit for the display under the pointer.
     #[serde(default)]
     pub target: Option<TargetRequest>,
+    /// Open the new capture in the editor. Default true.
+    #[serde(default)]
+    pub open_editor: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TextRecognize {
+    /// Same shapes as screenshot's target. Omit for the display under the pointer.
+    #[serde(default)]
+    pub target: Option<TargetRequest>,
+    /// Also copy the text to the clipboard, as the app's Text capture does. Default false.
+    #[serde(default)]
+    pub copy: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WebCapture {
+    /// http or https URL of the page.
+    pub url: String,
+    /// Viewport width in points. Default 1920.
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Viewport height in points. Default 1080. Ignored height-wise when full_page is true.
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Capture the whole scrolling document. Default false.
+    #[serde(default)]
+    pub full_page: Option<bool>,
+    /// Ask the page for its dark appearance. Default false.
+    #[serde(default)]
+    pub dark: Option<bool>,
+    /// Hide chat widgets. Default false.
+    #[serde(default)]
+    pub hide_chat: Option<bool>,
+    /// Hide cookie banners. Default false.
+    #[serde(default)]
+    pub hide_cookies: Option<bool>,
+    /// Open the new capture in the editor. Default true.
+    #[serde(default)]
+    pub open_editor: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CaptureImport {
+    /// Absolute path of the image or video to import. The file is copied; the original is untouched.
+    pub path: String,
     /// Open the new capture in the editor. Default true.
     #[serde(default)]
     pub open_editor: Option<bool>,
@@ -621,6 +675,10 @@ pub async fn call(bridge: &Bridge, name: &str, args: Value) -> Result<CallToolRe
         "displays_list" => json_ok(bridge.displays().await?),
         "windows_list" => json_ok(bridge.windows().await?),
         "devices_list" => devices_list().await,
+        "phones_list" => phones_list().await,
+        "capture_import" => capture_import(bridge, parse(args)?).await,
+        "web_capture" => web_capture(bridge, parse(args)?).await,
+        "text_recognize" => text_recognize(bridge, parse(args)?).await,
         "project_get" => project_get(bridge, parse(args)?).await,
         "project_patch" => project_patch(bridge, parse(args)?).await,
         "appearance_set" => appearance_set(bridge, parse(args)?).await,
@@ -782,6 +840,34 @@ async fn devices_list() -> Result<CallToolResult, String> {
         "cameras": devices.cameras.iter().map(|d| json!({"id": d.id, "name": d.name})).collect::<Vec<_>>(),
         "mics": devices.mics.iter().map(|d| json!({"id": d.id, "name": d.name})).collect::<Vec<_>>(),
     }))
+}
+
+async fn phones_list() -> Result<CallToolResult, String> {
+    let phones = tokio::task::spawn_blocking(crate::phone::connected)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    json_ok(json!({
+        "phones": phones.iter().map(|d| json!({"id": d.id, "name": d.name})).collect::<Vec<_>>(),
+    }))
+}
+
+async fn capture_import(bridge: &Bridge, args: CaptureImport) -> Result<CallToolResult, String> {
+    let path = PathBuf::from(&args.path);
+    if !path.is_file() {
+        return Err(format!(
+            "No file at {}. Pass an absolute path to an existing image or video.",
+            path.display()
+        ));
+    }
+    let dir = tokio::task::spawn_blocking(move || crate::upload::Upload::import(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if args.open_editor.unwrap_or(true) {
+        bridge.open_editor(dir.clone()).await?;
+    }
+    json_ok(json!({ "ok": true, "dir": dir }))
 }
 
 // ---------------------------------------------------------------- project
@@ -1419,9 +1505,15 @@ async fn keyframe_set(bridge: &Bridge, args: KeyframeSet) -> Result<CallToolResu
     // Outer Some means the caller passed focus; inner None means "auto".
     let focus = args.focus.as_ref().map(parse_focus).transpose()?;
     let rotation = args.rotation.as_ref().map(parse_rotation).transpose()?;
+    let hinge = args.hinge.as_deref().map(parse_hinge).transpose()?;
     let view = mutate(bridge, args.dir, move |p| {
         let b = block_mut(p, args.block)?;
         b.edit_keyframe(side, |k| {
+            // The device decides which applies, so both follow and a device swap keeps the intent.
+            if let Some((fold, lid)) = hinge {
+                k.fold = fold;
+                k.lid = lid;
+            }
             if let Some(v) = args.scale {
                 k.scale = v;
             }
@@ -1713,6 +1805,56 @@ async fn screenshot(bridge: &Bridge, args: ScreenshotArgs) -> Result<CallToolRes
     }))
 }
 
+async fn web_capture(bridge: &Bridge, args: WebCapture) -> Result<CallToolResult, String> {
+    let url = args.url.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("`{url}` is not an http or https URL. Pass the full address, e.g. https://example.com."));
+    }
+    let opt = media::WebOptions {
+        width: args.width.unwrap_or(1920).max(1),
+        height: args.height.unwrap_or(1080).max(1),
+        full_page: args.full_page.unwrap_or(false),
+        dark: args.dark.unwrap_or(false),
+        hide_chat: args.hide_chat.unwrap_or(false),
+        hide_cookies: args.hide_cookies.unwrap_or(false),
+    };
+    let (dir, width, height) = tokio::task::spawn_blocking(move || {
+        let dir = store::new_capture_dir(SourceKind::Screenshot)
+            .map_err(|e| format!("Could not create the capture folder: {e}"))?;
+        let (w, h) = media::webshot(&url, &store::screenshot_file(&dir), &opt)
+            .map_err(|e| e.to_string())?;
+        store::import_screenshot(&dir, w, h, Framing::Framed)
+            .map_err(|e| format!("Saved the page but could not create its project: {e}"))?;
+        Ok::<_, String>((dir, w, h))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if args.open_editor.unwrap_or(true) {
+        bridge.open_editor(dir.clone()).await?;
+    }
+    json_ok(json!({ "ok": true, "dir": dir, "width": width, "height": height }))
+}
+
+async fn text_recognize(bridge: &Bridge, args: TextRecognize) -> Result<CallToolResult, String> {
+    let target = bridge
+        .resolve_target(args.target.unwrap_or(TargetRequest::Display { id: None }))
+        .await?;
+    let spec = target.spec();
+    let text = tokio::task::spawn_blocking(move || media::recognize_text(&target))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Text recognition failed: {e}"))?;
+    let text = text.trim().to_string();
+    let copied = if args.copy.unwrap_or(false) && !text.is_empty() {
+        crate::clipboard::copy_string(&text)
+            .map_err(|e| format!("Recognized the text but could not copy it: {e}"))?;
+        true
+    } else {
+        false
+    };
+    json_ok(json!({ "text": text, "target": spec, "copied": copied }))
+}
+
 async fn recording_start(bridge: &Bridge, args: RecordingStart) -> Result<CallToolResult, String> {
     if bridge.recording.lock().unwrap().is_some() {
         return Err("A recording is already running. Stop it before starting another.".to_string());
@@ -1810,8 +1952,10 @@ async fn recording_stop(bridge: &Bridge, args: RecordingStop) -> Result<CallTool
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let project = tokio::task::spawn_blocking(move || {
-        store::import_recording(&stopped_dir, system_audio, mic, framing)
+    let project = tokio::task::spawn_blocking(move || match framing {
+        // Phones carry no pointer; their taps are read from the activity log instead.
+        Framing::Phone => store::import_phone_recording(&stopped_dir),
+        _ => store::import_recording(&stopped_dir, system_audio, mic, framing),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1893,6 +2037,15 @@ fn parse_fill(v: &Value) -> Result<Fill, String> {
         return Ok(Fill::Image(PathBuf::from(p)));
     }
     serde_json::from_value(v.clone()).map_err(|e| format!("Invalid fill: {e}"))
+}
+
+fn parse_hinge(s: &str) -> Result<(Option<DuoFold>, Option<Lid>), String> {
+    match s.to_ascii_lowercase().as_str() {
+        "open" => Ok((Some(DuoFold::Open), Some(Lid::Open))),
+        "closed" | "close" | "folded" | "shut" => Ok((Some(DuoFold::Folded), Some(Lid::Closed))),
+        "rest" | "none" => Ok((None, None)),
+        _ => Err(format!("Unknown hinge `{s}`. Use open, closed or rest.")),
+    }
 }
 
 fn parse_browser_chrome(s: &str) -> Result<BrowserChrome, String> {
@@ -2372,3 +2525,28 @@ fn write_preview_png(bytes: &[u8]) -> Result<PathBuf, String> {
 const _: fn() = || {
     let _ = Ordering::Relaxed;
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hinge_words_set_both_the_duo_fold_and_the_macbook_lid() {
+        assert_eq!(parse_hinge("open"), Ok((Some(DuoFold::Open), Some(Lid::Open))));
+        assert_eq!(parse_hinge("Closed"), Ok((Some(DuoFold::Folded), Some(Lid::Closed))));
+        assert_eq!(parse_hinge("rest"), Ok((None, None)));
+        assert!(parse_hinge("ajar").is_err());
+    }
+
+    #[test]
+    fn every_listed_tool_is_dispatched() {
+        for t in tool_list() {
+            let name = t.name.to_string();
+            let src = include_str!("tools.rs");
+            assert!(
+                src.contains(&format!("\"{name}\" =>")),
+                "tool `{name}` is listed but has no dispatch arm"
+            );
+        }
+    }
+}

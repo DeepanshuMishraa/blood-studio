@@ -179,6 +179,23 @@ impl PhoneWatch {
     }
 }
 
+/// The iPhones and iPads connected right now. Blocks while the helper looks: it answers as soon
+/// as it sees a device, or with an empty list after about two seconds.
+pub fn connected() -> Result<Vec<DeviceInfo>, MediaError> {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+    let watch = PhoneWatch::start()?;
+    let started = std::time::Instant::now();
+    while started.elapsed() < WAIT {
+        if let Some(list) = watch.take() {
+            return Ok(list);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(MediaError::Helper(
+        "The device watcher did not report connected iPhones within 4 seconds. Try again; if it keeps failing, reconnect the cable.".into(),
+    ))
+}
+
 impl Drop for PhoneWatch {
     fn drop(&mut self) {
         // Closing stdin asks the helper to exit; kill covers a stuck one.
