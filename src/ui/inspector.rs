@@ -41,7 +41,9 @@ impl Editor {
     // ------------------------------------------------------------ zoom
 
     fn zoom_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let can_auto = self.project.source.kind == crate::project::SourceKind::Recording;
+        // Auto zoom follows the recorded pointer: screenshots and uploaded videos have none.
+        let can_auto = self.has_pointer
+            && self.project.source.kind == crate::project::SourceKind::Recording;
         // Older screenshot projects were saved with Auto; they behave as Manual.
         let mode = match self.project.zoom.mode {
             ZoomMode::Auto if !can_auto => ZoomMode::Manual,

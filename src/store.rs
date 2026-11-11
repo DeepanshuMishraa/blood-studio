@@ -204,6 +204,68 @@ pub fn import_recording(
     Ok(p)
 }
 
+/// Which audio tracks a phone recording asked its helper for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PhoneAudio {
+    device: bool,
+    mic: bool,
+}
+
+/// Fill a phone recording's `cursor.json` with the taps inferred from its activity log, so the
+/// editor can zoom on them like clicks. The log stays in the file. A missing or unreadable file
+/// is left alone: the recording then opens without auto zoom.
+fn write_phone_touches(dir: &Path) -> std::io::Result<PhoneAudio> {
+    use crate::phone::{Activity, Tap};
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        points_w: f32,
+        points_h: f32,
+        #[serde(default)]
+        has_system_audio: bool,
+        #[serde(default)]
+        has_mic: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Log {
+        meta: Meta,
+        #[serde(default)]
+        activity: Vec<Activity>,
+    }
+    let path = cursor_file(dir);
+    let Some(mut raw) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return Ok(PhoneAudio::default());
+    };
+    let Ok(log) = serde_json::from_value::<Log>(raw.clone()) else {
+        return Ok(PhoneAudio::default());
+    };
+    let taps = Activity::taps(&log.activity);
+    raw["events"] = Tap::pointer_events(&taps, log.meta.points_w, log.meta.points_h).into();
+    std::fs::write(&path, serde_json::to_vec(&raw).map_err(std::io::Error::other)?)?;
+    Ok(PhoneAudio {
+        device: log.meta.has_system_audio,
+        mic: log.meta.has_mic,
+    })
+}
+
+/// Turn a finished iPhone recording folder into a saved project. Taps are inferred from what
+/// changed on screen and drive auto zoom; no pointer is drawn, since a phone has none.
+pub fn import_phone_recording(dir: &Path) -> Result<Project, MediaError> {
+    let asked = write_phone_touches(dir)?;
+    // The file is the truth about audio: a track the phone never fed is not written.
+    let tracks = media::audio_stream_count(&screen_video(dir));
+    let has_device = asked.device && tracks >= 1;
+    let has_mic = asked.mic && tracks > has_device as usize;
+    let mut p = import_recording(dir, has_device, has_mic, Framing::Framed)?;
+    p.cursor.visible = false;
+    // Turning the pointer on shows touches as a dot rather than a mouse arrow.
+    p.cursor.style = CursorShape::Circle;
+    save(dir, &p).map_err(MediaError::Io)?;
+    Ok(p)
+}
+
 pub fn format_duration(secs: f64) -> String {
     let s = secs.round() as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -243,6 +305,32 @@ mod tests {
         std::fs::write(project_path(&dir), b"{nope").unwrap();
         let e = load(&dir).unwrap_err();
         assert!(e.contains("project.json") && e.contains("untouched"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn phone_activity_becomes_pointer_events() {
+        let dir = std::env::temp_dir().join(format!("rec-store-phone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = serde_json::json!({
+            "meta": { "points_w": 400.0, "points_h": 800.0, "has_system_audio": true },
+            "events": [],
+            "activity": [{ "t": 2.0, "a": 0.02, "x": 0.5, "y": 0.25, "w": 0.1, "h": 0.1 }],
+        });
+        std::fs::write(cursor_file(&dir), serde_json::to_vec(&log).unwrap()).unwrap();
+        let audio = write_phone_touches(&dir).unwrap();
+        assert_eq!(audio, PhoneAudio { device: true, mic: false });
+        let back: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(cursor_file(&dir)).unwrap()).unwrap();
+        let down = back["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["k"] == "down")
+            .expect("one tap");
+        assert_eq!((down["x"].as_f64(), down["y"].as_f64()), (Some(200.0), Some(200.0)));
+        // The log survives, so taps can be inferred again.
+        assert_eq!(back["activity"].as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

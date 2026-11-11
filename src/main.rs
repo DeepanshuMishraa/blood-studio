@@ -9,6 +9,7 @@ mod hotkeys;
 mod mcp;
 mod media;
 mod menubar;
+mod phone;
 mod preview;
 mod project;
 mod render;
@@ -19,6 +20,7 @@ mod sound;
 mod store;
 mod timeline;
 mod ui;
+mod upload;
 
 use gpui_kit::*;
 

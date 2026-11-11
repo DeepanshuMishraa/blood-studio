@@ -31,7 +31,18 @@ enum Page {
     Agents,
 }
 
+/// Where an upload started from the Upload button stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Uploading {
+    Idle,
+    /// The file dialog is open.
+    Choosing,
+    /// The chosen file is being copied (and, for video, rewrapped) into the library.
+    Importing,
+}
+
 pub struct Library {
+    upload: Uploading,
     captures: Vec<Capture>,
     search: Entity<InputState>,
     query: String,
@@ -83,6 +94,7 @@ impl Library {
             }
         });
         let mut lib = Library {
+            upload: Uploading::Idle,
             captures: vec![],
             search,
             query: String::new(),
@@ -125,6 +137,42 @@ impl Library {
         })
         .detach();
         lib
+    }
+
+    /// Pick a screenshot or recording made elsewhere, add it to the library and open it in the
+    /// editor.
+    fn upload(&mut self, cx: &mut Context<Self>) {
+        if self.upload != Uploading::Idle {
+            return;
+        }
+        self.upload = Uploading::Choosing;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let set = |state: Uploading, cx: &mut AsyncApp| {
+                let _ = this.update(cx, |lib, cx| {
+                    lib.upload = state;
+                    cx.notify();
+                });
+            };
+            let picked = cx
+                .background_spawn(async {
+                    super::inspector::pick_file(&crate::upload::Upload::extensions())
+                })
+                .await;
+            let Some(path) = picked else {
+                return set(Uploading::Idle, cx);
+            };
+            set(Uploading::Importing, cx);
+            let res = cx
+                .background_spawn(async move { crate::upload::Upload::import(&path) })
+                .await;
+            set(Uploading::Idle, cx);
+            let _ = cx.update(|cx| match res {
+                Ok(dir) => crate::open_editor(dir, cx),
+                Err(e) => super::toast::error(e.to_string(), cx),
+            });
+        })
+        .detach();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1122,6 +1170,27 @@ impl Render for Library {
                                     .child(div().text_size(px(T_LABEL)).text_color(c(FAINT)).child("\u{2318} K"))
                                     .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                             )
+                            .child({
+                                let importing = self.upload == Uploading::Importing;
+                                h_flex()
+                                    .id("upload")
+                                    .h(px(46.))
+                                    .px_5()
+                                    .gap_2()
+                                    .items_center()
+                                    .rounded(px(12.))
+                                    .sunken()
+                                    .cursor_pointer()
+                                    .when(importing, |d| d.opacity(0.6).cursor_default())
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(veil(12., Hover::Ink))
+                                    .child(icon("upload", 18.0, MUTED))
+                                    .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child(if importing { "Importing…" } else { "Upload" }))
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new("Edit a screenshot or recording made elsewhere").build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.upload(cx)))
+                            })
                             .child(
                                 h_flex()
                                     .id("capture")
@@ -1158,7 +1227,7 @@ impl Render for Library {
                     )
                     .child(
                         div().id("grid").flex_1().min_h_0().overflow_y_scroll().pb_6().child(if empty {
-                            div().pt_16().flex().justify_center().text_size(px(T_LABEL)).text_color(c(MUTED)).child("No captures yet. Press Capture to take a screenshot or record your screen.").into_any_element()
+                            div().pt_16().flex().justify_center().text_size(px(T_LABEL)).text_color(c(MUTED)).child("No captures yet. Press Capture to take a screenshot or record your screen, or Upload to edit one you already have.").into_any_element()
                         } else {
                             grid.into_any_element()
                         }),

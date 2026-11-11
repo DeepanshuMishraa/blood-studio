@@ -20,7 +20,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSCameraUsageDescription</key><string>Rec records your camera next to your screen.</string>
+<key>NSCameraUsageDescription</key><string>Rec records your camera next to your screen, and reads the screen of an iPhone connected by cable.</string>
 <key>NSMicrophoneUsageDescription</key><string>Rec records your microphone with your screen.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Rec captures your screen.</string>
 </dict></plist>

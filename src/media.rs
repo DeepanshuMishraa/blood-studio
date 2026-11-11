@@ -152,14 +152,18 @@ pub enum Target {
         w: f32,
         h: f32,
     },
+    /// The whole screen of an iPhone or iPad on a cable, by its capture-device id.
+    Phone(String),
 }
 
 impl Target {
-    /// A whole display opens edge to edge; a window or area opens on a background.
+    /// A whole display opens edge to edge; a window, area or phone opens on a background.
     pub fn framing(&self) -> crate::project::Framing {
         match self {
             Target::Display(_) => crate::project::Framing::Bare,
-            Target::Window(_) | Target::Area { .. } => crate::project::Framing::Framed,
+            Target::Window(_) | Target::Area { .. } | Target::Phone(_) => {
+                crate::project::Framing::Framed
+            }
         }
     }
 
@@ -167,6 +171,7 @@ impl Target {
         match self {
             Target::Display(id) => format!("display:{id}"),
             Target::Window(id) => format!("window:{id}"),
+            Target::Phone(id) => format!("phone:{id}"),
             Target::Area {
                 display,
                 x,
@@ -405,6 +410,10 @@ pub fn warm_screenshots() {
 }
 
 pub fn screenshot(target: &Target, out: &Path) -> Result<(u32, u32), MediaError> {
+    // A phone is its own capture session, not window-server content the warm service caches.
+    if matches!(target, Target::Phone(_)) {
+        return screenshot_once(target, out);
+    }
     // A poisoned lock only means an earlier capture panicked; the slot is still usable.
     let mut slot = SHOT_SERVICE.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
@@ -779,6 +788,41 @@ pub fn probe(path: &Path) -> Result<Probe, MediaError> {
     })
 }
 
+/// One ffprobe field of the selected streams, one value per line. Empty when ffprobe is missing
+/// or cannot read the file.
+fn probe_values(path: &Path, streams: &str, entry: &str) -> Vec<String> {
+    let Some(ffprobe) = ffprobe_path() else {
+        return vec![];
+    };
+    Command::new(ffprobe)
+        .args(["-v", "error", "-select_streams", streams, "-show_entries", entry])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim().trim_end_matches(',').to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many audio streams a media file has. 0 when it has none or cannot be read.
+pub fn audio_stream_count(path: &Path) -> usize {
+    probe_values(path, "a", "stream=index").len()
+}
+
+/// Whether the video is stored turned (a phone camera clip): players rotate it on display, so
+/// its stored width and height are not what the viewer sees.
+pub fn is_rotated(path: &Path) -> bool {
+    probe_values(path, "v:0", "stream_side_data=rotation")
+        .iter()
+        .filter_map(|v| v.parse::<f64>().ok())
+        .any(|deg| deg.rem_euclid(360.0) > 0.5)
+}
+
 /// Silent spans of the mic track, for "hide camera during silence".
 pub fn silence_spans(path: &Path, audio_stream: usize) -> Vec<(f64, f64)> {
     let Some(ff) = ffmpeg_path() else {
@@ -1136,6 +1180,7 @@ mod tests {
             .spec(),
             "area:1:10:20:300:200"
         );
+        assert_eq!(Target::Phone("00008130-A1".into()).spec(), "phone:00008130-A1");
     }
 
     #[test]

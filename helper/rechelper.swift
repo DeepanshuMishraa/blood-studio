@@ -7,12 +7,15 @@
 //          (Apple Vision text recognition; {"event":"ocr","text":"..."})
 //   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--fps N]
 //          (stop by writing "stop\n" to stdin or sending SIGINT)
+//   phone-watch   (connected iPhones/iPads as they come and go; see runPhoneWatch)
+//          screenshot and record also take --target phone:UNIQUE_ID
 //   segment --in CAMERA.mp4 --out MASK.bin
 //          (stdin: "pause", "resume", "stop"; or SIGINT to stop)
 //   camera-preview --camera ID --out FILE.png   (single still)
 //   camera-stream --camera ID [--size N]        (binary frames on stdout until stdin closes:
 //          "RCAM" u32le side, then side*side*4 BGRA bytes; square, mirrored)
 import AVFoundation
+import CoreMediaIO
 import AppKit
 import CoreImage
 import CoreMedia
@@ -320,6 +323,7 @@ func maskSharingPill(_ pb: CVPixelBuffer, pointsWide: CGFloat) {
 
 func runScreenshot() async {
     guard let spec = arg("--target"), let out = arg("--out") else { fail("screenshot needs --target and --out") }
+    if spec.hasPrefix("phone:") { return await runPhoneScreenshot(String(spec.dropFirst(6)), out: out) }
     let t = await resolveTarget(spec)
     do {
         let (w, h) = try await shoot(t, to: out)
@@ -336,12 +340,7 @@ func captureCGImage(_ t: Target) async throws -> CGImage {
 
 func shoot(_ t: Target, to out: String) async throws -> (Int, Int) {
     let img = try await captureCGImage(t)
-    let url = URL(fileURLWithPath: out) as CFURL
-    guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
-        throw HelperError(message: "Could not create \(out).")
-    }
-    CGImageDestinationAddImage(dest, img, nil)
-    guard CGImageDestinationFinalize(dest) else { throw HelperError(message: "Could not write \(out).") }
+    try writePNG(img, to: out)
     return (img.width, img.height)
 }
 
@@ -961,31 +960,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
 
 func runRecord() async {
     guard let spec = arg("--target"), let out = arg("--out") else { fail("record needs --target and --out") }
+    if spec.hasPrefix("phone:") { return await runPhoneRecord(String(spec.dropFirst(6)), out: out) }
     let t = await resolveTarget(spec, excludeParent: true)
     let rec = Recorder(
         dir: URL(fileURLWithPath: out), target: t, fps: Int(arg("--fps") ?? "60") ?? 60,
         system: flag("--system-audio"), micId: arg("--mic"))
     do { try await rec.start(cameraId: arg("--camera")) } catch { fail("Could not start recording: \(error.localizedDescription)") }
-    // Wait for "stop" on stdin or SIGINT.
-    let stopper = DispatchSemaphore(value: 0)
-    signal(SIGINT, SIG_IGN)
-    let sig = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-    sig.setEventHandler { stopper.signal() }
-    sig.resume()
-    DispatchQueue.global().async {
-        while let line = readLine() {
-            switch line.trimmingCharacters(in: .whitespaces) {
-            case "stop": stopper.signal(); return
-            case "pause": rec.pause()
-            case "resume": rec.resume()
-            default: break
-            }
-        }
-        stopper.signal()
-    }
-    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-        DispatchQueue.global().async { stopper.wait(); c.resume() }
-    }
+    await awaitStop(pause: rec.pause, resume: rec.resume)
     await rec.stop()
 }
 
@@ -1539,6 +1520,531 @@ func runWebshot() async {
     fail("Timed out after \(limit)s waiting for \(u). Try again, or turn off Scroll for very long pages.")
 }
 
+// MARK: - phone (iPhone / iPad over a cable)
+
+/// iOS devices only appear as capture devices once a process opts in to screen-capture devices.
+/// They show up a moment later as external "muxed" (video + audio) devices.
+func allowScreenCaptureDevices() {
+    var prop = CMIOObjectPropertyAddress(
+        mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyAllowScreenCaptureDevices),
+        mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+        mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+    var allow: UInt32 = 1
+    CMIOObjectSetPropertyData(
+        CMIOObjectID(kCMIOObjectSystemObject), &prop, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allow)
+}
+
+func phoneDevices() -> [AVCaptureDevice] {
+    AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
+        .devices.filter { $0.modelID == "iOS Device" || $0.manufacturer.hasPrefix("Apple") }
+}
+
+/// The phone with this id. Waits up to 4s: devices are published a moment after the opt-in.
+func findPhone(_ id: String) async -> AVCaptureDevice? {
+    allowScreenCaptureDevices()
+    for _ in 0..<40 {
+        if let d = phoneDevices().first(where: { $0.uniqueID == id }) { return d }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return nil
+}
+
+let phoneMissing =
+    "The iPhone is no longer connected. Plug it in with a cable, unlock it and tap Trust, then try again."
+
+/// macOS files an iPhone's screen under Camera access.
+func requirePhoneAccess() async {
+    if await !AVCaptureDevice.requestAccess(for: .video) {
+        fail("Rec needs Camera access to read the iPhone's screen. Allow Rec in System Settings > Privacy & Security > Camera, then try again.")
+    }
+}
+
+/// Emits {"event":"phones","devices":[{"id","name"}]} whenever the set of connected iOS devices
+/// changes. Runs until stdin closes.
+func runPhoneWatch() async {
+    allowScreenCaptureDevices()
+    DispatchQueue.global().async {
+        while readLine() != nil {}
+        exit(0)
+    }
+    var last: [[String: String]]?
+    var polls = 0
+    while true {
+        let cur = phoneDevices().map { ["id": $0.uniqueID, "name": $0.localizedName] }
+        // Hold the first, usually empty, answer back until devices had time to be published.
+        if cur != last ?? [["id": ""]], !cur.isEmpty || last != nil || polls >= 4 {
+            emit(["event": "phones", "devices": cur])
+            last = cur
+        }
+        polls += 1
+        try? await Task.sleep(nanoseconds: 500_000_000)
+    }
+}
+
+func writePNG(_ img: CGImage, to out: String) throws {
+    let url = URL(fileURLWithPath: out) as CFURL
+    guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
+        throw HelperError(message: "Could not create \(out).")
+    }
+    CGImageDestinationAddImage(dest, img, nil)
+    guard CGImageDestinationFinalize(dest) else { throw HelperError(message: "Could not write \(out).") }
+}
+
+/// A sample's time on the host clock, whatever clock its capture session runs on.
+func hostTime(_ sb: CMSampleBuffer, _ session: AVCaptureSession) -> CMTime {
+    let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+    guard let clock = session.synchronizationClock else { return pts }
+    return CMSyncConvertTime(pts, from: clock, to: CMClockGetHostTimeClock())
+}
+
+/// A copy of `sb` with every timestamp moved by `delta`.
+func shiftTiming(_ sb: CMSampleBuffer, by delta: CMTime) -> CMSampleBuffer? {
+    var count: CMItemCount = 0
+    CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
+    if count == 0 { return sb }
+    var info = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+    CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: count, arrayToFill: &info, entriesNeededOut: &count)
+    for k in 0..<count {
+        info[k].presentationTimeStamp = CMTimeAdd(info[k].presentationTimeStamp, delta)
+        if info[k].decodeTimeStamp.isValid {
+            info[k].decodeTimeStamp = CMTimeAdd(info[k].decodeTimeStamp, delta)
+        }
+    }
+    var out: CMSampleBuffer?
+    CMSampleBufferCreateCopyWithNewTiming(
+        allocator: nil, sampleBuffer: sb, sampleTimingEntryCount: count, sampleTimingArray: &info,
+        sampleBufferOut: &out)
+    return out
+}
+
+func runPhoneScreenshot(_ id: String, out: String) async {
+    await requirePhoneAccess()
+    guard let dev = await findPhone(id) else { fail(phoneMissing) }
+    let session = AVCaptureSession()
+    guard let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) else {
+        fail("Could not open \(dev.localizedName). Unlock it, close other apps recording it (QuickTime), then try again.")
+    }
+    session.addInput(input)
+    let output = AVCaptureVideoDataOutput()
+    output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    final class Latest: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+        let lock = NSLock()
+        var frame: CVPixelBuffer?
+        func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
+            guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+            lock.lock(); frame = pb; lock.unlock()
+        }
+        func take() -> CVPixelBuffer? {
+            lock.lock(); defer { lock.unlock() }
+            return frame
+        }
+    }
+    let latest = Latest()
+    output.setSampleBufferDelegate(latest, queue: DispatchQueue(label: "phone.shot"))
+    guard session.canAddOutput(output) else { fail("Cannot read frames from \(dev.localizedName).") }
+    session.addOutput(output)
+    session.startRunning()
+    var waited = 0
+    while latest.take() == nil {
+        if waited >= 100 {
+            fail("\(dev.localizedName) sent no picture within 10s. Unlock it and keep it awake, then try again.")
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        waited += 1
+    }
+    // The stream's first frames can still be settling; take one a moment later.
+    try? await Task.sleep(nanoseconds: 350_000_000)
+    session.stopRunning()
+    guard let pb = latest.take() else { fail("\(dev.localizedName) stopped sending its screen.") }
+    let image = CIImage(cvPixelBuffer: pb)
+    guard let cg = CIContext().createCGImage(image, from: image.extent) else {
+        fail("Could not read the iPhone's frame. Nothing was saved; try again.")
+    }
+    do {
+        try writePNG(cg, to: out)
+    } catch let e as HelperError {
+        fail(e.message)
+    } catch {
+        fail("Screenshot failed: \(error.localizedDescription)")
+    }
+    emit(["event": "screenshot", "path": out, "width": cg.width, "height": cg.height])
+}
+
+/// Records an iOS device's screen (and optionally its audio and a Mac microphone) to screen.mp4.
+/// The cable carries no touch data, so each frame's changed region is logged instead; Rec infers
+/// taps from that for auto zoom.
+final class PhoneRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
+    AVCaptureAudioDataOutputSampleBufferDelegate
+{
+    let dir: URL
+    let device: AVCaptureDevice
+    let wantAudio: Bool
+    let micId: String?
+    let q = DispatchQueue(label: "rec.phone")
+    let session = AVCaptureSession()
+    var micSession: AVCaptureSession?
+    var phoneAudioOut: AVCaptureAudioDataOutput?
+    var micOut: AVCaptureAudioDataOutput?
+
+    var writer: AVAssetWriter?
+    var vIn: AVAssetWriterInput?
+    var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    var audioIn: AVAssetWriterInput?
+    var micIn: AVAssetWriterInput?
+    var width = 0
+    var height = 0
+    var t0: Double = 0
+    var lastPTS = CMTime.invalid
+    var failure: String?
+    let ci = CIContext()
+
+    var paused = false
+    var pauseStart: Double = 0
+    var offset: Double = 0
+
+    // Coarse luma grid of the previous frame, for the activity log.
+    var grid: [UInt8] = []
+    var gridW = 0
+    var gridH = 0
+    var activity: [[String: Any]] = []
+
+    init(dir: URL, device: AVCaptureDevice, audio: Bool, micId: String?) {
+        self.dir = dir
+        self.device = device
+        self.wantAudio = audio
+        self.micId = micId
+    }
+
+    func start() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw HelperError(message: "Cannot open \(device.localizedName). Close other apps recording it (QuickTime), then try again.")
+        }
+        session.beginConfiguration()
+        session.addInput(input)
+        let video = AVCaptureVideoDataOutput()
+        video.alwaysDiscardsLateVideoFrames = false
+        video.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ]
+        video.setSampleBufferDelegate(self, queue: q)
+        guard session.canAddOutput(video) else {
+            throw HelperError(message: "Cannot read frames from \(device.localizedName).")
+        }
+        session.addOutput(video)
+        if wantAudio {
+            let audio = AVCaptureAudioDataOutput()
+            audio.setSampleBufferDelegate(self, queue: q)
+            if session.canAddOutput(audio) {
+                session.addOutput(audio)
+                phoneAudioOut = audio
+            }
+        }
+        session.commitConfiguration()
+        if let id = micId {
+            guard let mic = AVCaptureDevice(uniqueID: id) else {
+                throw HelperError(message: "Microphone '\(id)' not found. Pick another microphone in the capture bar.")
+            }
+            let s = AVCaptureSession()
+            let micInput = try AVCaptureDeviceInput(device: mic)
+            guard s.canAddInput(micInput) else {
+                throw HelperError(message: "Cannot use microphone '\(mic.localizedName)'.")
+            }
+            s.addInput(micInput)
+            let out = AVCaptureAudioDataOutput()
+            out.setSampleBufferDelegate(self, queue: q)
+            guard s.canAddOutput(out) else {
+                throw HelperError(message: "Cannot read audio from '\(mic.localizedName)'.")
+            }
+            s.addOutput(out)
+            micOut = out
+            micSession = s
+            s.startRunning()
+        }
+        session.startRunning()
+    }
+
+    /// Whether the first frame has arrived (the file is open), or why it never will.
+    func state() -> (live: Bool, failure: String?) {
+        q.sync { (writer != nil, failure) }
+    }
+
+    /// Runs on `q`.
+    func openWriter(_ pb: CVPixelBuffer, at pts: CMTime) throws {
+        width = CVPixelBufferGetWidth(pb) & ~1
+        height = CVPixelBufferGetHeight(pb) & ~1
+        let url = dir.appendingPathComponent("screen.mp4")
+        try? FileManager.default.removeItem(at: url)
+        let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let v = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: width, AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: min(40_000_000, max(6_000_000, width * height * 3)),
+                    AVVideoExpectedSourceFrameRateKey: 60,
+                ],
+            ])
+        v.expectsMediaDataInRealTime = true
+        w.add(v)
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: v,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            ])
+        let aset: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 2, AVSampleRateKey: 48000,
+            AVEncoderBitRateKey: 160_000,
+        ]
+        if phoneAudioOut != nil {
+            let a = AVAssetWriterInput(mediaType: .audio, outputSettings: aset)
+            a.expectsMediaDataInRealTime = true
+            w.add(a)
+            audioIn = a
+        }
+        if micOut != nil {
+            let m = AVAssetWriterInput(mediaType: .audio, outputSettings: aset)
+            m.expectsMediaDataInRealTime = true
+            w.add(m)
+            micIn = m
+        }
+        guard w.startWriting() else {
+            throw HelperError(message: "Could not start writing \(url.path): \(w.error?.localizedDescription ?? "unknown error").")
+        }
+        w.startSession(atSourceTime: pts)
+        t0 = pts.seconds
+        vIn = v
+        writer = w
+    }
+
+    /// The frame at the file's size. A rotated phone sends a different shape; that is fitted
+    /// inside the original frame on black so the file keeps one size.
+    func fitted(_ pb: CVPixelBuffer) -> CVPixelBuffer? {
+        if CVPixelBufferGetWidth(pb) & ~1 == width, CVPixelBufferGetHeight(pb) & ~1 == height { return pb }
+        guard let pool = adaptor?.pixelBufferPool else { return nil }
+        var made: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
+        guard let out = made else { return nil }
+        let src = CIImage(cvPixelBuffer: pb)
+        let k = min(CGFloat(width) / src.extent.width, CGFloat(height) / src.extent.height)
+        let placed = src.transformed(by: CGAffineTransform(scaleX: k, y: k)).transformed(
+            by: CGAffineTransform(
+                translationX: (CGFloat(width) - src.extent.width * k) / 2,
+                y: (CGFloat(height) - src.extent.height * k) / 2))
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        ci.render(
+            placed.composited(over: CIImage(color: .black).cropped(to: bounds)), to: out, bounds: bounds,
+            colorSpace: nil)
+        return out
+    }
+
+    /// Log where this frame differs from the last one: changed share of the screen, the
+    /// centroid of the change and its bounding box, all normalised to 0..1. Runs on `q`.
+    func measure(_ pb: CVPixelBuffer, at t: Double) {
+        guard CVPixelBufferGetPlaneCount(pb) >= 1,
+            CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess
+        else { return }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self)
+        else { return }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        guard w >= 64, h >= 64 else { return }
+        let gw = 32
+        let gh = max(8, min(96, Int((Double(gw) * Double(h) / Double(w)).rounded())))
+        var next = [UInt8](repeating: 0, count: gw * gh)
+        for gy in 0..<gh {
+            for gx in 0..<gw {
+                // Nine taps spread over the cell.
+                var sum = 0
+                for sy in 0..<3 {
+                    let y = min(h - 1, (gy * 6 + sy * 2 + 1) * h / (gh * 6))
+                    for sx in 0..<3 {
+                        let x = min(w - 1, (gx * 6 + sx * 2 + 1) * w / (gw * 6))
+                        sum += Int(base[y * row + x])
+                    }
+                }
+                next[gy * gw + gx] = UInt8(sum / 9)
+            }
+        }
+        let prev = grid
+        let comparable = gridW == gw && gridH == gh
+        grid = next
+        gridW = gw
+        gridH = gh
+        guard comparable else { return }
+        var n = 0
+        var sx = 0.0, sy = 0.0, weight = 0.0
+        var minX = gw, maxX = -1, minY = gh, maxY = -1
+        for i in 0..<next.count {
+            let d = abs(Int(next[i]) - Int(prev[i]))
+            if d <= 12 { continue }
+            let x = i % gw, y = i / gw
+            n += 1
+            sx += (Double(x) + 0.5) * Double(d)
+            sy += (Double(y) + 0.5) * Double(d)
+            weight += Double(d)
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, y); maxY = max(maxY, y)
+        }
+        guard n > 0 else { return }
+        activity.append([
+            "t": t, "a": Double(n) / Double(next.count),
+            "x": sx / weight / Double(gw), "y": sy / weight / Double(gh),
+            "w": Double(maxX - minX + 1) / Double(gw), "h": Double(maxY - minY + 1) / Double(gh),
+        ])
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
+        guard sb.isValid, !paused, failure == nil else { return }
+        if output === phoneAudioOut {
+            audio(sb, into: audioIn, from: session)
+        } else if output === micOut, let s = micSession {
+            audio(sb, into: micIn, from: s)
+        } else {
+            video(sb)
+        }
+    }
+
+    func video(_ sb: CMSampleBuffer) {
+        guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+        let pts = CMTimeSubtract(
+            hostTime(sb, session), CMTime(seconds: offset, preferredTimescale: 1_000_000_000))
+        if writer == nil {
+            do {
+                try openWriter(pb, at: pts)
+            } catch let e as HelperError {
+                failure = e.message
+                return
+            } catch {
+                failure = "Could not create the recording file: \(error.localizedDescription)"
+                return
+            }
+        }
+        guard let w = writer, let v = vIn, let adaptor else { return }
+        if w.status == .failed {
+            failure = "Recording stopped early: \(w.error?.localizedDescription ?? "the file could not be written"). What was captured so far is kept."
+            return
+        }
+        if lastPTS.isValid, pts <= lastPTS { return }
+        guard v.isReadyForMoreMediaData, let frame = fitted(pb) else { return }
+        if adaptor.append(frame, withPresentationTime: pts) {
+            lastPTS = pts
+            measure(pb, at: pts.seconds - t0)
+        }
+    }
+
+    func audio(_ sb: CMSampleBuffer, into input: AVAssetWriterInput?, from s: AVCaptureSession) {
+        guard writer?.status == .writing, let input, input.isReadyForMoreMediaData else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+        let delta = CMTimeSubtract(
+            CMTimeSubtract(hostTime(sb, s), pts), CMTime(seconds: offset, preferredTimescale: 1_000_000_000))
+        guard let out = shiftTiming(sb, by: delta),
+            CMSampleBufferGetPresentationTimeStamp(out).seconds >= t0
+        else { return }
+        input.append(out)
+    }
+
+    func pause() {
+        q.async {
+            if !self.paused {
+                self.paused = true
+                self.pauseStart = now()
+            }
+        }
+    }
+
+    func resume() {
+        q.async {
+            if self.paused {
+                self.offset += now() - self.pauseStart
+                self.paused = false
+            }
+        }
+    }
+
+    func stop() async {
+        session.stopRunning()
+        micSession?.stopRunning()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            q.async {
+                guard let w = self.writer, w.status == .writing else { return cont.resume() }
+                self.vIn?.markAsFinished()
+                self.audioIn?.markAsFinished()
+                self.micIn?.markAsFinished()
+                if self.lastPTS.isValid { w.endSession(atSourceTime: self.lastPTS) }
+                w.finishWriting { cont.resume() }
+            }
+        }
+        // iPhones render at 3x; points keep the editor's touch indicator a sensible size.
+        let meta: [String: Any] = [
+            "width": width, "height": height, "scale": 3, "fps": 60,
+            "points_w": Double(width) / 3, "points_h": Double(height) / 3,
+            "camera_offset": 0, "has_camera": false,
+            "has_system_audio": audioIn != nil, "has_mic": micIn != nil,
+        ]
+        let blob: [String: Any] = ["meta": meta, "events": [[String: Any]](), "activity": activity]
+        if let d = try? JSONSerialization.data(withJSONObject: blob) {
+            try? d.write(to: dir.appendingPathComponent("cursor.json"))
+        }
+        if let f = failure { fail(f) }
+        emit(["event": "stopped", "dir": dir.path, "events": activity.count])
+    }
+}
+
+/// Block until "stop" arrives on stdin (or it closes, or SIGINT), relaying pause and resume.
+func awaitStop(pause: @escaping () -> Void, resume: @escaping () -> Void) async {
+    let stopper = DispatchSemaphore(value: 0)
+    signal(SIGINT, SIG_IGN)
+    let sig = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    sig.setEventHandler { stopper.signal() }
+    sig.resume()
+    DispatchQueue.global().async {
+        while let line = readLine() {
+            switch line.trimmingCharacters(in: .whitespaces) {
+            case "stop": stopper.signal(); return
+            case "pause": pause()
+            case "resume": resume()
+            default: break
+            }
+        }
+        stopper.signal()
+    }
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async { stopper.wait(); c.resume() }
+    }
+}
+
+func runPhoneRecord(_ id: String, out: String) async {
+    await requirePhoneAccess()
+    guard let dev = await findPhone(id) else { fail(phoneMissing) }
+    let rec = PhoneRecorder(
+        dir: URL(fileURLWithPath: out), device: dev, audio: flag("--system-audio"), micId: arg("--mic"))
+    do {
+        try rec.start()
+    } catch let e as HelperError {
+        fail(e.message)
+    } catch {
+        fail("Could not start recording \(dev.localizedName): \(error.localizedDescription). Unlock it and close other apps recording it, then try again.")
+    }
+    var waited = 0
+    while true {
+        let s = rec.state()
+        if let f = s.failure { fail(f) }
+        if s.live { break }
+        if waited >= 100 {
+            fail("\(dev.localizedName) sent no picture within 10s. Unlock it and keep it awake, then try again.")
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        waited += 1
+    }
+    emit(["event": "started", "width": rec.width, "height": rec.height])
+    await awaitStop(pause: rec.pause, resume: rec.resume)
+    await rec.stop()
+}
+
 // MARK: - main
 
 @main
@@ -1556,6 +2062,7 @@ struct Main {
         case "camera-stream": await runCameraStream()
         case "webshot": await runWebshot()
         case "serve": await runServe()
+        case "phone-watch": await runPhoneWatch()
         case "warm-vision": runWarmVision()
         default: fail("Usage: rec-helper list|screenshot|record|segment|camera-preview")
         }

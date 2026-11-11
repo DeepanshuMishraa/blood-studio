@@ -225,6 +225,8 @@ pub struct Editor {
     preview_audio: Option<PreviewAudio>,
     /// Click times (source seconds) from cursor.json, loaded on first playback.
     pub click_times: Option<Vec<f64>>,
+    /// Whether the capture has a pointer track. Uploaded videos have none, so no auto zoom.
+    pub has_pointer: bool,
     pub panel: Panel,
     pub collapsed: HashSet<&'static str>,
     pub drag: Option<Drag>,
@@ -392,6 +394,7 @@ impl Editor {
         } else {
             Panel::Zoom
         };
+        let has_pointer = store::cursor_file(&dir).exists();
         let mut ed = Editor {
             dir,
             project,
@@ -411,6 +414,7 @@ impl Editor {
             playing: None,
             preview_audio: None,
             click_times: None,
+            has_pointer,
             panel,
             collapsed: HashSet::new(),
             drag: None,

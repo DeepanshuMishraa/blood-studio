@@ -42,6 +42,7 @@ const ENTRIES: &[Entry] = {
         Item("Capture Screenshot", M::Bar(CaptureMode::Screenshot)),
         Item("Capture Recording", M::Bar(CaptureMode::Video)),
         Item("Capture Web Page", M::Bar(CaptureMode::Web)),
+        Item("Capture iPhone", M::Bar(CaptureMode::Phone)),
         Sep,
         Item("Capture Area", M::Global(G::ScreenshotArea)),
         Item("Capture Text", M::Global(G::CaptureText)),

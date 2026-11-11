@@ -3,7 +3,8 @@
 use super::picker::{self, PickJob, PickKind, PickPurpose};
 use super::*;
 use crate::app::AppState;
-use crate::media::{self, Devices, RecordOptions, Recording, Target};
+use crate::media::{self, DeviceInfo, Devices, RecordOptions, Recording, Target};
+use crate::phone::PhoneWatch;
 use crate::project::{Framing, SourceKind};
 use crate::settings::{AppSettings, SoundEvent};
 use crate::sound;
@@ -29,6 +30,8 @@ pub enum CaptureMode {
     Screenshot,
     Video,
     Web,
+    /// The bar's iPhone tab. Its buttons start a `Screenshot` or `Video` job on the phone.
+    Phone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +41,7 @@ enum BarMenu {
     Timer,
     WebSize,
     WebConfig,
+    Phone,
 }
 
 const WEB_SIZES: [(u32, u32); 3] = [(1280, 800), (1440, 900), (1920, 1080)];
@@ -61,6 +65,13 @@ pub struct CaptureBar {
     web_dark: bool,
     web_chat: bool,
     web_cookies: bool,
+    /// Connected iPhones and iPads, kept live while the iPhone tab has been opened.
+    phones: Vec<DeviceInfo>,
+    /// False until the watcher has answered once, so the bar can say it is still looking.
+    phones_known: bool,
+    /// The device picked from the list; the first connected one when unset or unplugged.
+    phone: Option<String>,
+    phone_watch: Option<PhoneWatch>,
     focus: FocusHandle,
     _web_enter: Subscription,
 }
@@ -102,11 +113,79 @@ impl CaptureBar {
             web_dark: false,
             web_chat: false,
             web_cookies: false,
+            phones: vec![],
+            phones_known: false,
+            phone: None,
+            phone_watch: None,
             focus: cx.focus_handle(),
             _web_enter: web_enter,
         };
         bar.refresh_devices(cx);
+        if mode == CaptureMode::Phone {
+            bar.watch_phones(cx);
+        }
         bar
+    }
+
+    /// Start following which iPhones are connected. Runs until the bar closes.
+    fn watch_phones(&mut self, cx: &mut Context<Self>) {
+        if self.phone_watch.is_some() {
+            return;
+        }
+        match PhoneWatch::start() {
+            Ok(w) => self.phone_watch = Some(w),
+            Err(e) => {
+                self.devices_error = Some(e.to_string());
+                return;
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let alive = this.update(cx, |bar, cx| {
+                    if let Some(list) = bar.phone_watch.as_ref().and_then(PhoneWatch::take) {
+                        bar.phones = list;
+                        bar.phones_known = true;
+                        if bar.phones.len() < 2 {
+                            bar.menu = bar.menu.filter(|m| *m != BarMenu::Phone);
+                        }
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The phone a capture would use: the picked one while it is connected, else the first.
+    fn selected_phone(&self) -> Option<&DeviceInfo> {
+        self.phones
+            .iter()
+            .find(|d| Some(d.id.as_str()) == self.phone.as_deref())
+            .or_else(|| self.phones.first())
+    }
+
+    /// Screenshot or record the selected phone's whole screen.
+    fn begin_phone(&mut self, mode: CaptureMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_phone().map(|d| d.id.clone()) else {
+            return;
+        };
+        let job = PickJob {
+            mode,
+            opts: RecordOptions {
+                camera: None,
+                ..self.opts()
+            },
+            countdown: self.timer,
+            purpose: PickPurpose::Capture,
+        };
+        self.close(false, window, cx);
+        capture(Target::Phone(id), job, cx);
     }
 
     fn refresh_devices(&mut self, cx: &mut Context<Self>) {
@@ -201,6 +280,9 @@ impl CaptureBar {
                 this.sync_bubble(cx);
                 if mode == CaptureMode::Web {
                     window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
+                }
+                if mode == CaptureMode::Phone {
+                    this.watch_phones(cx);
                 }
                 cx.notify();
             }))
@@ -442,6 +524,22 @@ impl CaptureBar {
                 }
                 v.into_any_element()
             }
+            BarMenu::Phone => {
+                let current = self.selected_phone().map(|d| d.id.clone());
+                let mut v = v_flex().min_w(px(200.));
+                for (i, d) in self.phones.iter().enumerate() {
+                    let id = d.id.clone();
+                    let on = current.as_deref() == Some(d.id.as_str());
+                    v = v.child(self.menu_item(("phone", i), d.name.clone(), on).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.phone = Some(id.clone());
+                            this.menu = None;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                v.into_any_element()
+            }
             BarMenu::WebConfig => {
                 let row = |id: &'static str, label: &'static str, on: bool| {
                     h_flex()
@@ -586,7 +684,8 @@ impl Render for CaptureBar {
                         CaptureMode::Video,
                         cx,
                     ))
-                    .child(self.mode_btn("m-web", "globe", "Web page", CaptureMode::Web, cx)),
+                    .child(self.mode_btn("m-web", "globe", "Web page", CaptureMode::Web, cx))
+                    .child(self.mode_btn("m-phone", "iphone", "iPhone", CaptureMode::Phone, cx)),
             )
             .child(vdiv())
             .child(motion::morph_box(
@@ -595,7 +694,118 @@ impl Render for CaptureBar {
                 h_flex()
                     .gap(px(2.))
                     .items_center()
-                    .when(self.mode != CaptureMode::Web, |d| {
+                    .when(self.mode == CaptureMode::Phone, |d| {
+                        let phone = self.selected_phone().map(|p| p.name.clone());
+                        let ready = phone.is_some();
+                        let several = self.phones.len() > 1;
+                        let open = menu == Some(BarMenu::Phone);
+                        let label = match (phone, self.phones_known) {
+                            (Some(name), _) => name,
+                            (None, false) => "Looking for iPhone…".to_string(),
+                            (None, true) => "No iPhone connected".to_string(),
+                        };
+                        let device_btn = h_flex()
+                            .id("phone-device")
+                            .h(px(36.))
+                            .px(px(10.))
+                            .gap(px(7.))
+                            .flex_shrink_0()
+                            .items_center()
+                            .rounded(px(9.))
+                            .when(several, |d| {
+                                d.cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                                    .child(selection_veil(false, open))
+                            })
+                            .child(icon(
+                                "iphone",
+                                16.0,
+                                if ready { MOD_ICON } else { ICON_IDLE },
+                            ))
+                            .child(
+                                div()
+                                    .max_w(px(180.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(T_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(if ready { 0xe4e4e7 } else { ICON_IDLE }))
+                                    .child(label),
+                            )
+                            .when(several, |d| {
+                                d.child(icon("chevrons-up-down", 12.0, ICON_IDLE))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if several {
+                                    this.toggle_menu(BarMenu::Phone, cx)
+                                }
+                            }));
+                        // Inert and dimmed until a phone is connected.
+                        let action = |btn: Stateful<Div>| {
+                            btn.w(px(72.))
+                                .when(!ready, |b| b.opacity(0.35).cursor_default())
+                        };
+                        let mic = self.icon_btn(
+                            "b-mic",
+                            if self.mic.is_some() { "mic" } else { "mic-off" },
+                            "Microphone",
+                            self.mic.is_some(),
+                            menu == Some(BarMenu::Mic),
+                            cx,
+                            |this, _, cx| this.toggle_menu(BarMenu::Mic, cx),
+                        );
+                        d.child(self.anchored(device_btn, BarMenu::Phone, false, cx))
+                            .child(vdiv())
+                            .child(action(self.target_btn(
+                                "p-shot",
+                                "image",
+                                "Screenshot",
+                                false,
+                                false,
+                                cx,
+                                |this, window, cx| {
+                                    this.begin_phone(CaptureMode::Screenshot, window, cx)
+                                },
+                            )))
+                            .child(action(self.target_btn(
+                                "p-record",
+                                "record",
+                                "Record",
+                                false,
+                                false,
+                                cx,
+                                |this, window, cx| this.begin_phone(CaptureMode::Video, window, cx),
+                            )))
+                            .child(vdiv())
+                            .child(self.anchored(mic, BarMenu::Mic, false, cx))
+                            .child(self.icon_btn(
+                                "b-phone-audio",
+                                if self.system_audio {
+                                    "volume-2"
+                                } else {
+                                    "volume-x"
+                                },
+                                if self.system_audio {
+                                    "iPhone audio on"
+                                } else {
+                                    "iPhone audio off"
+                                },
+                                self.system_audio,
+                                false,
+                                cx,
+                                |this, _, cx| {
+                                    this.system_audio = !this.system_audio;
+                                    let on = this.system_audio;
+                                    super::settings::update_settings(cx, |s| s.system_audio = on);
+                                    this.menu = None;
+                                    cx.notify();
+                                },
+                            ))
+                    })
+                    .when(
+                        matches!(self.mode, CaptureMode::Screenshot | CaptureMode::Video),
+                        |d| {
                         d.child(self.target_btn(
                             "t-display",
                             "monitor",
@@ -623,7 +833,8 @@ impl Render for CaptureBar {
                             cx,
                             |this, window, cx| this.pick(PickKind::Area, window, cx),
                         ))
-                    })
+                        },
+                    )
                     .when(self.mode == CaptureMode::Web, |d| {
                         let (ww, wh) = self.web_size;
                         let size_open = menu == Some(BarMenu::WebSize);
@@ -804,7 +1015,17 @@ impl Render for CaptureBar {
                     .on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))),
             );
 
-        let status = self.busy.clone().or_else(|| self.devices_error.clone());
+        let phone_hint = (self.mode == CaptureMode::Phone
+            && self.phones_known
+            && self.phones.is_empty())
+        .then(|| {
+            "Connect an iPhone with a cable, unlock it and tap Trust on its screen.".to_string()
+        });
+        let status = self
+            .busy
+            .clone()
+            .or_else(|| self.devices_error.clone())
+            .or(phone_hint);
         div()
             .id("bar-root")
             .font_family(SANS)
@@ -1049,7 +1270,8 @@ pub(super) fn capture(target: Target, job: PickJob, cx: &mut App) {
     start_after_countdown(countdown, cx, move |cx| match mode {
         CaptureMode::Screenshot => run_screenshot(target, cx),
         CaptureMode::Video => run_recording(target, opts, cx),
-        CaptureMode::Web => {}
+        // Bar tabs, not jobs: the web tab captures by URL, the phone tab starts one of the above.
+        CaptureMode::Web | CaptureMode::Phone => {}
     });
 }
 
@@ -1467,6 +1689,7 @@ impl Hud {
             self.opts.mic.is_some(),
             self.target.framing(),
         );
+        let phone = matches!(self.target, Target::Phone(_));
         cx.spawn(async move |_, cx| {
             let res = cx.background_spawn(async move { rec.stop() }).await;
             Self::close(handle, cx);
@@ -1475,7 +1698,11 @@ impl Hud {
                     let d2 = dir.clone();
                     let imp = cx
                         .background_spawn(async move {
-                            store::import_recording(&d2, system, mic, framing)
+                            if phone {
+                                store::import_phone_recording(&d2)
+                            } else {
+                                store::import_recording(&d2, system, mic, framing)
+                            }
                         })
                         .await;
                     match imp {
