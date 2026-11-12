@@ -1688,7 +1688,7 @@ async fn export_image(bridge: &Bridge, args: ExportImage) -> Result<CallToolResu
         .path
         .map(PathBuf::from)
         .unwrap_or_else(|| export::default_export_path(&view.project, ext));
-    let scale = args.scale.unwrap_or(1.0).clamp(0.1, 4.0);
+    let scale = args.scale.unwrap_or(1.0).clamp(1.0, 4.0);
     let renderer = bridge.renderer.clone();
     let dir = view.dir.clone();
     let project = view.project.clone();
@@ -1715,7 +1715,7 @@ async fn export_video(bridge: &Bridge, args: ExportVideo) -> Result<CallToolResu
     let settings = VideoSettings {
         format,
         fps: args.fps.unwrap_or(60).clamp(1, 240),
-        scale: args.scale.unwrap_or(1.0).clamp(0.1, 4.0),
+        scale: args.scale.unwrap_or(1.0).clamp(1.0, 4.0),
     };
     let ext = if format == VideoFormat::Mp4 { "mp4" } else { "gif" };
     let out = args

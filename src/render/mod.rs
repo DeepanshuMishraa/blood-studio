@@ -303,11 +303,49 @@ impl Renderer {
 
         let place = self.placement(p, scene, wf, hf);
 
+        // The zoom is a camera over the framed scene: the background inside the screen area
+        // is magnified along with the frame, so scale never stands in for padding. Presenter
+        // keeps the camera full-bleed behind the area, so its background is never seen there.
+        let framed = place.screen_area.zip(inp.screen).map(|(area, screen)| {
+            let mockup = app.device.and_then(|d| {
+                let rig = crate::device::rig(&self.assets.path(""), crate::device::Kind::of(d))?;
+                Some((d, rig))
+            });
+            let focus = scene.focus.map(|f| match &mockup {
+                Some((d, rig)) => {
+                    mockup_frame(app, scene, *d, rig, screen, area, wf.min(hf)).focus(f)
+                }
+                None => flat_frame(app, screen, area, wf.min(hf)).focus(f),
+            });
+            let cam = Cam::new(area, focus, scene.zoom);
+            (area, screen, mockup, cam)
+        });
+        if let Some((area, _, _, cam)) = &framed
+            && !place.camera_below
+            && !cam.is_identity()
+            && let Some(bg) = self.background(app, w, h)
+        {
+            let clip = (area.w < wf || area.h < hf)
+                .then(|| rounded_mask(w, h, *area, 0.0))
+                .flatten();
+            canvas.draw_pixmap(
+                0,
+                0,
+                bg.as_ref().as_ref(),
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                },
+                cam.transform(),
+                clip.as_ref(),
+            );
+        }
+
         if place.camera_below {
             self.draw_camera(&mut canvas, p, scene, inp, &place);
         }
 
-        if let (Some(area), Some(screen)) = (place.screen_area, inp.screen) {
+        if let Some((area, screen, mockup, cam)) = framed {
             if let Some(ss) = app.scene_shadow.filter(|s| !s.overlay) {
                 self.draw_scene_shadow(&mut canvas, ss);
             }
@@ -317,17 +355,23 @@ impl Renderer {
             } else {
                 (rot.x, rot.y, rot.z)
             };
-            let mockup = app.device.and_then(|d| {
-                let rig = crate::device::rig(&self.assets.path(""), crate::device::Kind::of(d))?;
-                Some((d, rig))
-            });
             if let Some((d, rig)) = mockup {
-                self.draw_mockup(&mut canvas, p, scene, screen, area, d, &rig, (rx, ry, rz));
+                self.draw_mockup(
+                    &mut canvas,
+                    p,
+                    scene,
+                    screen,
+                    area,
+                    &cam,
+                    d,
+                    &rig,
+                    (rx, ry, rz),
+                );
             } else if rx.abs() > 0.01 || ry.abs() > 0.01 || rz.abs() > 0.01 {
                 // A flat frame can't show its back: keep its tilt short of edge-on.
                 let (rx, ry, rz) = (rx.clamp(-80.0, 80.0), ry.clamp(-80.0, 80.0), rz);
                 let mut layer = Pixmap::new(w, h)?;
-                self.draw_device(&mut layer, p, scene, inp, screen, area, (w, h), s)?;
+                self.draw_device(&mut layer, p, scene, screen, area, &cam, (w, h), s)?;
                 let quad = rotate_quad(wf as f64, hf as f64, rx as f64, ry as f64, rz as f64);
                 match warp_to_quad(&layer, quad) {
                     Some(warped) => canvas.draw_pixmap(
@@ -348,7 +392,7 @@ impl Renderer {
                     ),
                 }
             } else {
-                self.draw_device(&mut canvas, p, scene, inp, screen, area, (w, h), s)?;
+                self.draw_device(&mut canvas, p, scene, screen, area, &cam, (w, h), s)?;
             }
         }
 
@@ -371,88 +415,32 @@ impl Renderer {
         layer: &mut Pixmap,
         p: &Project,
         scene: &Scene,
-        _inp: &Inputs,
         screen: &Pixmap,
         area: R,
+        cam: &Cam,
         (w, h): (u32, u32),
         s: f32,
     ) -> Option<()> {
         let app = &p.appearance;
         let (wf, hf) = (w as f32, h as f32);
-        let pad = app.background.padding / 100.0 * wf.min(hf);
-        let content = area.inset(pad);
-
-        // Source crop in pixels.
-        let crop = app.crop.unwrap_or(CropRect {
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-        });
         let (sw, sh) = (screen.width() as f32, screen.height() as f32);
-        let (cx0, cy0, cw, ch) = (
-            crop.x * sw,
-            crop.y * sh,
-            (crop.w * sw).max(1.0),
-            (crop.h * sh).max(1.0),
+        let Flat {
+            crop,
+            px: (cx0, cy0, cw, ch),
+            dev0,
+            chrome_h0,
+            edge_to_edge,
+        } = flat_frame(app, screen, area, wf.min(hf));
+
+        // The camera's zoom and pan, then the Position offset on the frame alone.
+        let k = cam.z;
+        let dev = cam.rect(dev0);
+        let dev = R::new(
+            dev.x + scene.offset.0 * s,
+            dev.y + scene.offset.1 * s,
+            dev.w,
+            dev.h,
         );
-
-        let chrome_frac = chrome_height_frac(app.browser.chrome) * app.browser.size;
-        let aspect = cw / (ch + chrome_frac * cw);
-        let edge_to_edge = app.background.padding <= 0.0 && chrome_frac <= 0.0;
-        let dev0 = if edge_to_edge {
-            // No padding means edge to edge: cover the frame (centre-cropping the overflow)
-            // instead of letterboxing, so no background shows when the aspects differ.
-            let (mut dw, mut dh) = (content.w, content.w / aspect);
-            if dh < content.h {
-                dh = content.h;
-                dw = dh * aspect;
-            }
-            R::new(content.cx() - dw / 2.0, content.cy() - dh / 2.0, dw, dh)
-        } else {
-            content.fit(aspect)
-        };
-        let chrome_h0 = chrome_frac * dev0.w;
-
-        // Zoom transform on the device rect.
-        let z = scene.zoom.max(0.05);
-        let (dev, k) = {
-            let (mut cx, mut cy) = (area.cx(), area.cy());
-            if let Some((fx, fy)) = scene.focus {
-                let fxp = dev0.x + fx * dev0.w;
-                let fyp = dev0.y + chrome_h0 + fy * (dev0.h - chrome_h0);
-                // Keep the focus point at the area centre, clamped so edges stay covered.
-                let mut tx = area.cx() - fxp;
-                let mut ty = area.cy() - fyp;
-                tx = clamp_pan(tx, dev0.x, dev0.w, area.x, area.w, z, area.cx());
-                ty = clamp_pan(ty, dev0.y, dev0.h, area.y, area.h, z, area.cy());
-                cx += (tx) * 0.0; // translation applied below
-                cy += (ty) * 0.0;
-                let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z + scene.offset.0 * s;
-                let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z + scene.offset.1 * s;
-                (
-                    R::new(
-                        nx - dev0.w * z / 2.0,
-                        ny - dev0.h * z / 2.0,
-                        dev0.w * z,
-                        dev0.h * z,
-                    ),
-                    z,
-                )
-            } else {
-                let nx = cx + (dev0.cx() - cx) * z + scene.offset.0 * s;
-                let ny = cy + (dev0.cy() - cy) * z + scene.offset.1 * s;
-                (
-                    R::new(
-                        nx - dev0.w * z / 2.0,
-                        ny - dev0.h * z / 2.0,
-                        dev0.w * z,
-                        dev0.h * z,
-                    ),
-                    z,
-                )
-            }
-        };
         // Edge to edge, a pan must never slide the screen off a canvas edge and reveal the
         // background behind it. A rect that already covers the frame is outset by a couple
         // of pixels so rounding and the mask's antialiasing can't leave a hairline of the
@@ -634,6 +622,7 @@ impl Renderer {
         scene: &Scene,
         screen: &Pixmap,
         area: R,
+        cam: &Cam,
         device: Device,
         rig: &crate::device::Rig,
         tilt: (f32, f32, f32),
@@ -643,78 +632,22 @@ impl Renderer {
         let (w, h) = (canvas.width(), canvas.height());
         let (wf, hf) = (w as f32, h as f32);
         let s = wf.min(hf) / 1080.0;
-        let fold = match device {
-            Device::IPhoneDuo(rest) => scene.fold.unwrap_or(rest.amount()),
-            Device::MacBookPro14M4(rest) => scene.fold.unwrap_or(rest.amount()),
-            _ => 0.0,
-        };
-        let (lo, hi) = rig.frame(fold);
-        let size = hi - lo;
-        let pad = app.background.padding / 100.0 * wf.min(hf);
-        let dev0 = area.inset(pad).fit(size.x / size.y.max(1e-6));
+        let MockupFrame {
+            fold,
+            lo,
+            hi,
+            dev0,
+            px: px_crop,
+            ..
+        } = mockup_frame(app, scene, device, rig, screen, area, wf.min(hf));
 
-        let crop = app.crop.unwrap_or(CropRect {
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-        });
-        let (sw, sh) = (screen.width() as f32, screen.height() as f32);
-        let px_crop = (
-            crop.x * sw,
-            crop.y * sh,
-            (crop.w * sw).max(1.0),
-            (crop.h * sh).max(1.0),
-        );
-
-        // Zoom: same pan and clamping as the flat frame, aimed at the focus point's spot on
-        // the device's screen.
-        let z = scene.zoom.max(0.05);
-        let (tx, ty) = match scene.focus {
-            Some((fx, fy)) => {
-                let slot = rig.active_screen(fold);
-                let sa = rig.screen_aspect.get(slot as usize).copied().unwrap_or(1.0);
-                let va = px_crop.2 / px_crop.3;
-                let (u, v) = ((fx - crop.x) / crop.w, (fy - crop.y) / crop.h);
-                // Inverse of the cover fit in `Shot::composite`.
-                let st = if va > sa {
-                    glam::Vec2::new(0.5 + (u - 0.5) * va / sa, v)
-                } else {
-                    glam::Vec2::new(u, 0.5 + (v - 0.5) * sa / va)
-                };
-                let f =
-                    rig.screen_in_frame(fold, slot, st.clamp(glam::Vec2::ZERO, glam::Vec2::ONE));
-                let (fxp, fyp) = (dev0.x + f.x * dev0.w, dev0.y + f.y * dev0.h);
-                (
-                    clamp_pan(
-                        area.cx() - fxp,
-                        dev0.x,
-                        dev0.w,
-                        area.x,
-                        area.w,
-                        z,
-                        area.cx(),
-                    ),
-                    clamp_pan(
-                        area.cy() - fyp,
-                        dev0.y,
-                        dev0.h,
-                        area.y,
-                        area.h,
-                        z,
-                        area.cy(),
-                    ),
-                )
-            }
-            None => (0.0, 0.0),
-        };
-        let nx = area.cx() + (dev0.cx() + tx - area.cx()) * z + scene.offset.0 * s;
-        let ny = area.cy() + (dev0.cy() + ty - area.cy()) * z + scene.offset.1 * s;
+        // The camera's zoom and pan, then the Position offset on the device alone.
+        let dev = cam.rect(dev0);
         let dev = R::new(
-            nx - dev0.w * z / 2.0,
-            ny - dev0.h * z / 2.0,
-            dev0.w * z,
-            dev0.h * z,
+            dev.x + scene.offset.0 * s,
+            dev.y + scene.offset.1 * s,
+            dev.w,
+            dev.h,
         );
 
         let shadow = (app.shadow.opacity > 0.0).then(|| ShadowSpec {
@@ -1638,6 +1571,168 @@ fn cover_draw(pm: &mut Pixmap, img: &Pixmap) {
     );
 }
 
+/// The zoom as a camera over the whole framed scene (background and frame together): a
+/// point `q` lands at `pivot + (q + t - pivot) * z`. Never zooms out, so scale can't do
+/// padding's job of revealing the background.
+#[derive(Clone, Copy, Debug)]
+struct Cam {
+    pivot: (f32, f32),
+    t: (f32, f32),
+    z: f32,
+}
+
+impl Cam {
+    /// Centres `focus` (canvas pixels before the zoom) as far as the scene's edges allow.
+    fn new(area: R, focus: Option<(f32, f32)>, zoom: f32) -> Cam {
+        let z = zoom.max(1.0);
+        let pivot = (area.cx(), area.cy());
+        let t = focus.map_or((0.0, 0.0), |(fx, fy)| {
+            (
+                clamp_pan(pivot.0 - fx, area.x, area.w, area.x, area.w, z, pivot.0),
+                clamp_pan(pivot.1 - fy, area.y, area.h, area.y, area.h, z, pivot.1),
+            )
+        });
+        Cam { pivot, t, z }
+    }
+
+    fn is_identity(&self) -> bool {
+        self.z <= 1.0
+    }
+
+    fn rect(&self, r: R) -> R {
+        let x = self.pivot.0 + (r.x + self.t.0 - self.pivot.0) * self.z;
+        let y = self.pivot.1 + (r.y + self.t.1 - self.pivot.1) * self.z;
+        R::new(x, y, r.w * self.z, r.h * self.z)
+    }
+
+    fn transform(&self) -> Transform {
+        let o = self.rect(R::new(0.0, 0.0, 0.0, 0.0));
+        Transform::from_row(self.z, 0.0, 0.0, self.z, o.x, o.y)
+    }
+}
+
+/// Source crop in pixels: `(x, y, w, h)`.
+fn crop_px(app: &Appearance, (sw, sh): (f32, f32)) -> (f32, f32, f32, f32) {
+    let c = crop_or_full(app);
+    (c.x * sw, c.y * sh, (c.w * sw).max(1.0), (c.h * sh).max(1.0))
+}
+
+fn crop_or_full(app: &Appearance) -> CropRect {
+    app.crop.unwrap_or(CropRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    })
+}
+
+/// The flat frame's resting place in the screen area, before the camera.
+struct Flat {
+    crop: CropRect,
+    px: (f32, f32, f32, f32),
+    dev0: R,
+    chrome_h0: f32,
+    edge_to_edge: bool,
+}
+
+impl Flat {
+    /// A source-normalised point on the screen, in canvas pixels.
+    fn focus(&self, (fx, fy): (f32, f32)) -> (f32, f32) {
+        let d = self.dev0;
+        (
+            d.x + fx * d.w,
+            d.y + self.chrome_h0 + fy * (d.h - self.chrome_h0),
+        )
+    }
+}
+
+fn flat_frame(app: &Appearance, screen: &Pixmap, area: R, min_side: f32) -> Flat {
+    let content = area.inset(app.background.padding / 100.0 * min_side);
+    let crop = crop_or_full(app);
+    let px = crop_px(app, (screen.width() as f32, screen.height() as f32));
+    let (cw, ch) = (px.2, px.3);
+    let chrome_frac = chrome_height_frac(app.browser.chrome) * app.browser.size;
+    let aspect = cw / (ch + chrome_frac * cw);
+    let edge_to_edge = app.background.padding <= 0.0 && chrome_frac <= 0.0;
+    let dev0 = if edge_to_edge {
+        // No padding means edge to edge: cover the frame (centre-cropping the overflow)
+        // instead of letterboxing, so no background shows when the aspects differ.
+        let (mut dw, mut dh) = (content.w, content.w / aspect);
+        if dh < content.h {
+            dh = content.h;
+            dw = dh * aspect;
+        }
+        R::new(content.cx() - dw / 2.0, content.cy() - dh / 2.0, dw, dh)
+    } else {
+        content.fit(aspect)
+    };
+    Flat {
+        crop,
+        px,
+        dev0,
+        chrome_h0: chrome_frac * dev0.w,
+        edge_to_edge,
+    }
+}
+
+/// A device mockup's resting place in the screen area, before the camera.
+struct MockupFrame<'a> {
+    rig: &'a crate::device::Rig,
+    crop: CropRect,
+    px: (f32, f32, f32, f32),
+    fold: f32,
+    lo: glam::Vec2,
+    hi: glam::Vec2,
+    dev0: R,
+}
+
+impl MockupFrame<'_> {
+    /// A source-normalised point, at its spot on the device's screen, in canvas pixels.
+    fn focus(&self, (fx, fy): (f32, f32)) -> (f32, f32) {
+        let (rig, crop, fold, dev0) = (self.rig, self.crop, self.fold, self.dev0);
+        let slot = rig.active_screen(fold);
+        let sa = rig.screen_aspect.get(slot as usize).copied().unwrap_or(1.0);
+        let va = self.px.2 / self.px.3;
+        let (u, v) = ((fx - crop.x) / crop.w, (fy - crop.y) / crop.h);
+        // Inverse of the cover fit in `Shot::composite`.
+        let st = if va > sa {
+            glam::Vec2::new(0.5 + (u - 0.5) * va / sa, v)
+        } else {
+            glam::Vec2::new(u, 0.5 + (v - 0.5) * sa / va)
+        };
+        let f = rig.screen_in_frame(fold, slot, st.clamp(glam::Vec2::ZERO, glam::Vec2::ONE));
+        (dev0.x + f.x * dev0.w, dev0.y + f.y * dev0.h)
+    }
+}
+
+fn mockup_frame<'a>(
+    app: &Appearance,
+    scene: &Scene,
+    device: Device,
+    rig: &'a crate::device::Rig,
+    screen: &Pixmap,
+    area: R,
+    min_side: f32,
+) -> MockupFrame<'a> {
+    let fold = match device {
+        Device::IPhoneDuo(rest) => scene.fold.unwrap_or(rest.amount()),
+        Device::MacBookPro14M4(rest) => scene.fold.unwrap_or(rest.amount()),
+        _ => 0.0,
+    };
+    let (lo, hi) = rig.frame(fold);
+    let size = hi - lo;
+    let pad = app.background.padding / 100.0 * min_side;
+    MockupFrame {
+        rig,
+        crop: crop_or_full(app),
+        px: crop_px(app, (screen.width() as f32, screen.height() as f32)),
+        fold,
+        lo,
+        hi,
+        dev0: area.inset(pad).fit(size.x / size.y.max(1e-6)),
+    }
+}
+
 /// Translation (before scaling about `pivot`) clamped so the scaled device still covers the area.
 fn clamp_pan(
     t: f32,
@@ -2081,6 +2176,97 @@ mod tests {
             255,
             "zoomed device should cover the canvas corner"
         );
+    }
+
+    #[test]
+    fn zoom_is_a_camera_over_the_padded_scene() {
+        // Scale zooms the whole scene, wallpaper included: aimed at the frame's top-left
+        // corner, the padding around that corner stays in view instead of the frame being
+        // dragged flush to the canvas edge.
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Color(Rgb(0, 0, 0));
+        p.appearance.background.padding = 20.0;
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(480, 270, [0, 0, 255, 255]);
+        let mut scene = Scene::still();
+        scene.zoom = 2.0;
+        scene.focus = Some((0.0, 0.0));
+        let out = renderer()
+            .compose(
+                &p,
+                (480, 270),
+                &Inputs {
+                    screen: Some(&screen),
+                    camera: None,
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap();
+        assert_eq!(
+            out.pixel(2, 2).unwrap().blue(),
+            0,
+            "padding shows at the corner"
+        );
+        assert_eq!(
+            out.pixel(300, 200).unwrap().blue(),
+            255,
+            "zoomed frame fills the rest"
+        );
+    }
+
+    #[test]
+    fn zoom_magnifies_the_background_too() {
+        // A background with a hard left/right split: zoomed 2x about the centre, the split
+        // stays at the centre but the left quarter of the canvas now shows what sat at 3/8.
+        let dir = std::env::temp_dir().join("cue-zoom-bg-test.png");
+        let mut bg = Pixmap::new(480, 270).unwrap();
+        bg.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 120.0, 270.0).unwrap(),
+            &paint_color(Color::from_rgba8(255, 0, 0, 255)),
+            Transform::identity(),
+            None,
+        );
+        bg.fill_rect(
+            Rect::from_xywh(120.0, 0.0, 360.0, 270.0).unwrap(),
+            &paint_color(Color::from_rgba8(0, 255, 0, 255)),
+            Transform::identity(),
+            None,
+        );
+        bg.save_png(&dir).unwrap();
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Image(dir.clone());
+        p.appearance.background.padding = 40.0;
+        p.appearance.shadow.opacity = 0.0;
+        let screen = flat(480, 270, [0, 0, 255, 255]);
+        let mut scene = Scene::still();
+        let render = |scene: &Scene| {
+            renderer()
+                .compose(
+                    &p,
+                    (480, 270),
+                    &Inputs {
+                        screen: Some(&screen),
+                        camera: None,
+                        mask: None,
+                    },
+                    scene,
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            render(&scene).pixel(60, 10).unwrap().red(),
+            255,
+            "unzoomed: red band"
+        );
+        scene.zoom = 2.0;
+        let px = render(&scene).pixel(60, 10).unwrap();
+        assert_eq!(
+            (px.red(), px.green()),
+            (0, 255),
+            "zoomed: band pushed off to the left"
+        );
+        let _ = std::fs::remove_file(dir);
     }
 
     #[test]

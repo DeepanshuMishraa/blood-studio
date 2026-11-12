@@ -1193,14 +1193,14 @@ impl Project {
         self.camera.removal.replacement_blur =
             self.camera.removal.replacement_blur.clamp(0.0, 100.0);
 
-        self.zoom.scale = self.zoom.scale.clamp(0.5, 4.0);
+        self.zoom.scale = self.zoom.scale.clamp(1.0, 4.0);
         self.zoom.auto_scale = self.zoom.auto_scale.clamp(1.1, 4.0);
         self.zoom.smoothing = self.zoom.smoothing.clamp(0.0, 1.0);
         self.zoom.rotation = self.zoom.rotation.clamped();
 
         let duration = self.source.duration.max(0.0);
         let clamp_key = |k: &mut Keyframe| {
-            k.scale = k.scale.clamp(0.5, 4.0);
+            k.scale = k.scale.clamp(1.0, 4.0);
             if let Some(f) = k.focus.as_mut() {
                 f.0 = f.0.clamp(0.0, 1.0);
                 f.1 = f.1.clamp(0.0, 1.0);

@@ -79,7 +79,7 @@ impl Param {
             | PopOut | CamBgBlur | EdgeSoftness | EdgeInset | MotionBlur => (0.0, 100.0),
             Radius => (0.0, 80.0),
             BorderThickness | CamBorderThickness => (0.0, 40.0),
-            ZoomScale => (0.5, 4.0),
+            ZoomScale => (1.0, 4.0),
             AutoZoomScale => (1.1, 4.0),
             PosX | PosY => (-1500.0, 1500.0),
             RotX | RotZ => (-180.0, 180.0),
