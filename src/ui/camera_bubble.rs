@@ -214,8 +214,8 @@ impl Render for CameraBubble {
                 .relative()
                 .size_full()
                 .rounded(px(32.))
-                .bg(c(0x1c1c1f))
-                .shadow_lg()
+                .bg(c(PANEL))
+                .shadow(style::overlay())
                 .cursor_grab()
                 .on_mouse_down(
                     MouseButton::Left,

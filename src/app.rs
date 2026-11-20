@@ -88,8 +88,14 @@ fn scene_shadow_preview(res: &Resources, i: usize) -> Option<tiny_skia::Pixmap> 
     use tiny_skia::*;
 
     let (w, h) = (168u32, 126u32);
-    let mut pm = crate::render::wallpaper::linear(Rgb(0x14, 0x5c, 0x9e), Rgb(0x9a, 0xd0, 0xee), w, h)?;
-    let card = R::new(w as f32 * 0.30, h as f32 * 0.08, w as f32 * 0.40, h as f32 * 0.84);
+    let mut pm =
+        crate::render::wallpaper::linear(Rgb(0x14, 0x5c, 0x9e), Rgb(0x9a, 0xd0, 0xee), w, h)?;
+    let card = R::new(
+        w as f32 * 0.30,
+        h as f32 * 0.08,
+        w as f32 * 0.40,
+        h as f32 * 0.84,
+    );
     gfx::fill_rounded(
         &mut pm,
         card,
@@ -108,7 +114,10 @@ fn scene_shadow_preview(res: &Resources, i: usize) -> Option<tiny_skia::Pixmap> 
         0,
         Pixmap::as_ref(&mask),
         &paint,
-        Transform::from_scale(w as f32 / mask.width() as f32, h as f32 / mask.height() as f32),
+        Transform::from_scale(
+            w as f32 / mask.width() as f32,
+            h as f32 / mask.height() as f32,
+        ),
         None,
     );
     Some(pm)

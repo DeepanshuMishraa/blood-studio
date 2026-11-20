@@ -243,7 +243,10 @@ fn write_phone_touches(dir: &Path) -> std::io::Result<PhoneAudio> {
     };
     let taps = Activity::taps(&log.activity);
     raw["events"] = Tap::pointer_events(&taps, log.meta.points_w, log.meta.points_h).into();
-    std::fs::write(&path, serde_json::to_vec(&raw).map_err(std::io::Error::other)?)?;
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&raw).map_err(std::io::Error::other)?,
+    )?;
     Ok(PhoneAudio {
         device: log.meta.has_system_audio,
         mic: log.meta.has_mic,
@@ -319,7 +322,13 @@ mod tests {
         });
         std::fs::write(cursor_file(&dir), serde_json::to_vec(&log).unwrap()).unwrap();
         let audio = write_phone_touches(&dir).unwrap();
-        assert_eq!(audio, PhoneAudio { device: true, mic: false });
+        assert_eq!(
+            audio,
+            PhoneAudio {
+                device: true,
+                mic: false
+            }
+        );
         let back: serde_json::Value =
             serde_json::from_slice(&std::fs::read(cursor_file(&dir)).unwrap()).unwrap();
         let down = back["events"]
@@ -328,7 +337,10 @@ mod tests {
             .iter()
             .find(|e| e["k"] == "down")
             .expect("one tap");
-        assert_eq!((down["x"].as_f64(), down["y"].as_f64()), (Some(200.0), Some(200.0)));
+        assert_eq!(
+            (down["x"].as_f64(), down["y"].as_f64()),
+            (Some(200.0), Some(200.0))
+        );
         // The log survives, so taps can be inferred again.
         assert_eq!(back["activity"].as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(dir).unwrap();

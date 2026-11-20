@@ -8,7 +8,6 @@ use crate::preview::{Previewer, Request};
 use crate::project::Mode;
 use crate::project::*;
 use crate::store;
-use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -175,6 +174,8 @@ pub enum Popup {
     Zoom(usize),
     /// Easing presets for a zoom block, opened beside its right-click menu.
     Easing(usize),
+    /// Right-click menu of a camera layer.
+    CameraLayer(usize),
 }
 
 /// An ffmpeg process playing the preview's audio; stopped when dropped.
@@ -201,6 +202,9 @@ pub struct MorphLabels {
     pub export_fps: gpui_motion_kit::TextMotionState,
     pub export_cta: gpui_motion_kit::TextMotionState,
     pub still_length: gpui_motion_kit::TextMotionState,
+    pub panel_title: gpui_motion_kit::TextMotionState,
+    pub timecode: gpui_motion_kit::TextMotionState,
+    pub tool_name: gpui_motion_kit::TextMotionState,
 }
 
 pub struct Editor {
@@ -228,6 +232,8 @@ pub struct Editor {
     /// Whether the capture has a pointer track. Uploaded videos have none, so no auto zoom.
     pub has_pointer: bool,
     pub panel: Panel,
+    /// Whether the inspector drawer beside the spine is out. Closing it gives the stage the room.
+    pub drawer_open: bool,
     pub collapsed: HashSet<&'static str>,
     pub drag: Option<Drag>,
     pub bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
@@ -416,6 +422,7 @@ impl Editor {
             click_times: None,
             has_pointer,
             panel,
+            drawer_open: true,
             collapsed: HashSet::new(),
             drag: None,
             bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -677,17 +684,43 @@ impl Editor {
 
     /// A control's current value: the selected effect's own value when it has one, else the base.
     /// Values come from the keyframe being edited.
+    /// The camera layer selected on the timeline, if any.
+    pub fn camera_layer_sel(&self) -> Option<usize> {
+        match self.sel {
+            Some(Sel::CamClip(i)) if i < self.project.camera.clips.len() => Some(i),
+            _ => None,
+        }
+    }
+
     pub fn param_value(&self, p: Param) -> f32 {
-        self.effect_sel()
-            .and_then(|i| {
-                let side = self.keyframe_side(i);
-                self.project.zoom.blocks.get(i).map(|b| b.keyframe(side))
+        let layer = self.camera_layer_sel().and_then(|i| {
+            let c = self.project.camera.clips.get(i)?;
+            p.get_look(&c.look.unwrap_or_else(|| self.project.camera.look()))
+        });
+        layer
+            .or_else(|| {
+                self.effect_sel()
+                    .and_then(|i| {
+                        let side = self.keyframe_side(i);
+                        self.project.zoom.blocks.get(i).map(|b| b.keyframe(side))
+                    })
+                    .and_then(|k| p.get_keyframe(&k))
             })
-            .and_then(|k| p.get_keyframe(&k))
             .unwrap_or_else(|| p.get(&self.project))
     }
 
     pub fn set_param(&mut self, p: Param, v: f32, cx: &mut Context<Self>) {
+        // A selected camera layer takes its look controls for its own span.
+        if let Some(i) = self.camera_layer_sel()
+            && p.get_look(&self.project.camera.look()).is_some()
+        {
+            self.edit_continuing(cx, |pr| {
+                pr.camera.edit_look(Some(i), |l| {
+                    p.set_look(l, v);
+                })
+            });
+            return;
+        }
         let effect = self.effect_sel().map(|i| (i, self.keyframe_side(i)));
         // Only keyframe controls go to the effect; the rest stay project-wide.
         let on_effect = effect.filter(|_| p.is_keyframe());
@@ -1165,9 +1198,11 @@ impl Editor {
                     self.project.source.width as f32,
                     self.project.source.height as f32,
                 );
+                // The grid picks the part of the frame to look at, so the pan runs opposite:
+                // dragging toward the left edge shifts the frame right to bring that side in.
                 let v = (
-                    (fx - 0.5) * cw.min(1920.0) * 1.2,
-                    (fy - 0.5) * ch.min(1080.0) * 1.2,
+                    (0.5 - fx) * cw.min(1920.0) * 1.2,
+                    (0.5 - fy) * ch.min(1080.0) * 1.2,
                 );
                 // With an effect selected, the grid pans that effect only.
                 self.set_param(Param::PosX, v.0, cx);
@@ -1181,7 +1216,8 @@ impl Editor {
                     (fx * 3.0).floor().min(2.0) as u8,
                     (fy * 3.0).floor().min(2.0) as u8,
                 );
-                self.edit_continuing(cx, |p| p.camera.anchor = a);
+                let layer = self.camera_layer_sel();
+                self.edit_continuing(cx, |p| p.camera.edit_look(layer, |l| l.anchor = a));
             }
         }
     }

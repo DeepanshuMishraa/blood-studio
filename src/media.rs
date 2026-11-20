@@ -2,8 +2,8 @@
 
 use crate::render::Mask8;
 use serde::Deserialize;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::Duration;
@@ -42,7 +42,10 @@ pub enum MediaError {
     Probe(String),
     Io(std::io::Error),
     /// The helper accepted the request but never answered, so it is unusable.
-    Timeout { what: &'static str, secs: u64 },
+    Timeout {
+        what: &'static str,
+        secs: u64,
+    },
 }
 
 impl MediaError {
@@ -444,7 +447,10 @@ pub fn recognize_text(target: &Target) -> Result<String, MediaError> {
     if let Some(service) = slot.as_mut() {
         match service.recognize(target) {
             Ok(text) => {
-                log_ocr_event(&format!("media: shared helper returned {} bytes", text.len()));
+                log_ocr_event(&format!(
+                    "media: shared helper returned {} bytes",
+                    text.len()
+                ));
                 return Ok(text);
             }
             Err(e) if e.retires_service() => {
@@ -477,7 +483,10 @@ fn recognize_text_once(target: &Target) -> Result<String, MediaError> {
         e
     })?;
     let text = v["text"].as_str().unwrap_or("").to_string();
-    log_ocr_event(&format!("media: one-shot helper returned {} bytes", text.len()));
+    log_ocr_event(&format!(
+        "media: one-shot helper returned {} bytes",
+        text.len()
+    ));
     Ok(text)
 }
 
@@ -795,7 +804,14 @@ fn probe_values(path: &Path, streams: &str, entry: &str) -> Vec<String> {
         return vec![];
     };
     Command::new(ffprobe)
-        .args(["-v", "error", "-select_streams", streams, "-show_entries", entry])
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            streams,
+            "-show_entries",
+            entry,
+        ])
         .args(["-of", "csv=p=0"])
         .arg(path)
         .output()
@@ -1180,7 +1196,10 @@ mod tests {
             .spec(),
             "area:1:10:20:300:200"
         );
-        assert_eq!(Target::Phone("00008130-A1".into()).spec(), "phone:00008130-A1");
+        assert_eq!(
+            Target::Phone("00008130-A1".into()).spec(),
+            "phone:00008130-A1"
+        );
     }
 
     #[test]

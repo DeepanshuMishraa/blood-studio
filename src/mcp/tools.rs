@@ -12,7 +12,7 @@ use crate::media;
 use crate::project::*;
 use crate::store;
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
-use rmcp::schemars::{schema_for, JsonSchema};
+use rmcp::schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde::Deserializer;
 use serde_json::{Map, Value, json};
@@ -34,51 +34,174 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Tool {
 
 pub fn tool_list() -> Vec<Tool> {
     vec![
-        tool::<Empty>("app_status", "Version, library root, open editors, MCP port and whether a recording is live."),
-        tool::<CapturesListArgs>("captures_list", "List capture folders in the Cue library, newest first."),
-        tool::<DirOnly>("capture_open", "Open a capture folder in the editor window."),
-        tool::<DeleteArgs>("capture_delete", "Delete a capture folder and everything in it. Requires confirm: true."),
-        tool::<Empty>("displays_list", "Connected displays with their global frames, scale and pixel size."),
-        tool::<Empty>("windows_list", "On-screen app windows that can be captured, front to back."),
-        tool::<Empty>("devices_list", "Cameras and microphones available for recording."),
-        tool::<Empty>("phones_list", "iPhones and iPads connected by cable. Pass an id as {\"kind\":\"phone\",\"id\":...} to screenshot or recording_start."),
-        tool::<CaptureImport>("capture_import", "Import an image or video file into the library as a new capture. PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV."),
-        tool::<DirOnly>("project_get", "Read the full project for the active editor or a capture folder."),
-        tool::<PatchArgs>("project_patch", "Apply an RFC 7396 JSON merge patch to the project. The escape hatch for any field the typed tools do not expose."),
-        tool::<AppearanceArgs>("appearance_set", "Set background fill, padding (clamped to 0..40), blur, noise, border, shadow, aspect, browser chrome, scene shadow, crop or device mockup."),
-        tool::<CursorArgs>("cursor_set", "Set cursor visibility, style, size, rotation, click sound, ripple and motion tuning."),
-        tool::<CameraArgs>("camera_set", "Set camera visibility, layout, shape, size, anchor, border, background removal and shrink-on-zoom."),
-        tool::<CameraClipAdd>("camera_clip_add", "Add a timeline span that overrides the camera layout."),
-        tool::<CameraClipUpdate>("camera_clip_update", "Change a camera layout clip's span, layout or variant."),
+        tool::<Empty>(
+            "app_status",
+            "Version, library root, open editors, MCP port and whether a recording is live.",
+        ),
+        tool::<CapturesListArgs>(
+            "captures_list",
+            "List capture folders in the Cue library, newest first.",
+        ),
+        tool::<DirOnly>(
+            "capture_open",
+            "Open a capture folder in the editor window.",
+        ),
+        tool::<DeleteArgs>(
+            "capture_delete",
+            "Delete a capture folder and everything in it. Requires confirm: true.",
+        ),
+        tool::<Empty>(
+            "displays_list",
+            "Connected displays with their global frames, scale and pixel size.",
+        ),
+        tool::<Empty>(
+            "windows_list",
+            "On-screen app windows that can be captured, front to back.",
+        ),
+        tool::<Empty>(
+            "devices_list",
+            "Cameras and microphones available for recording.",
+        ),
+        tool::<Empty>(
+            "phones_list",
+            "iPhones and iPads connected by cable. Pass an id as {\"kind\":\"phone\",\"id\":...} to screenshot or recording_start.",
+        ),
+        tool::<CaptureImport>(
+            "capture_import",
+            "Import an image or video file into the library as a new capture. PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV.",
+        ),
+        tool::<DirOnly>(
+            "project_get",
+            "Read the full project for the active editor or a capture folder.",
+        ),
+        tool::<PatchArgs>(
+            "project_patch",
+            "Apply an RFC 7396 JSON merge patch to the project. The escape hatch for any field the typed tools do not expose.",
+        ),
+        tool::<AppearanceArgs>(
+            "appearance_set",
+            "Set background fill, padding (clamped to 0..40), blur, noise, border, shadow, aspect, browser chrome, scene shadow, crop or device mockup.",
+        ),
+        tool::<CursorArgs>(
+            "cursor_set",
+            "Set cursor visibility, style, size, rotation, click sound, ripple and motion tuning.",
+        ),
+        tool::<CameraArgs>(
+            "camera_set",
+            "Set camera visibility, layout, shape, size, anchor, border, background removal and shrink-on-zoom.",
+        ),
+        tool::<CameraClipAdd>(
+            "camera_clip_add",
+            "Add a timeline span that overrides the camera layout.",
+        ),
+        tool::<CameraClipUpdate>(
+            "camera_clip_update",
+            "Change a camera layout clip's span, layout or variant.",
+        ),
         tool::<CameraClipRemove>("camera_clip_remove", "Remove a camera layout clip."),
-        tool::<ZoomArgs>("zoom_set", "Set zoom mode, static scale, position, rotation, auto-zoom scale and smoothing."),
-        tool::<DirOnly>("timeline_get", "Read the timeline: mode, source, output duration, segments, zoom blocks, camera clips and timed annotations."),
-        tool::<TimelineEditArgs>("timeline_edit", "Edit segments or timeline mode. op: set_mode | set_still_length | set_segments | trim | split | speed | hide_cursor | remove_segment."),
-        tool::<DirOnly>("annotations_list", "List annotations with their ids, rectangles, kinds and timeline spans."),
-        tool::<AnnotationAdd>("annotation_add", "Add a shape, text, pixelate, spotlight, pen or highlighter annotation."),
-        tool::<AnnotationUpdate>("annotation_update", "Change an annotation's kind, rectangle or timeline span."),
+        tool::<ZoomArgs>(
+            "zoom_set",
+            "Set zoom mode, static scale, position, rotation, auto-zoom scale and smoothing.",
+        ),
+        tool::<DirOnly>(
+            "timeline_get",
+            "Read the timeline: mode, source, output duration, segments, zoom blocks, camera clips and timed annotations.",
+        ),
+        tool::<TimelineEditArgs>(
+            "timeline_edit",
+            "Edit segments or timeline mode. op: set_mode | set_still_length | set_segments | trim | split | speed | hide_cursor | remove_segment.",
+        ),
+        tool::<DirOnly>(
+            "annotations_list",
+            "List annotations with their ids, rectangles, kinds and timeline spans.",
+        ),
+        tool::<AnnotationAdd>(
+            "annotation_add",
+            "Add a shape, text, pixelate, spotlight, pen or highlighter annotation.",
+        ),
+        tool::<AnnotationUpdate>(
+            "annotation_update",
+            "Change an annotation's kind, rectangle or timeline span.",
+        ),
         tool::<AnnotationRemove>("annotation_remove", "Remove an annotation by id."),
-        tool::<ZoomBlockAdd>("zoom_block_add", "Add a zoom effect block. animation is global (one framing) or keyframes (glide from start to end)."),
-        tool::<ZoomBlockUpdate>("zoom_block_update", "Change a zoom block's timing, easing, disabled flag, animation mode or a keyframe."),
+        tool::<ZoomBlockAdd>(
+            "zoom_block_add",
+            "Add a zoom effect block. animation is global (one framing) or keyframes (glide from start to end).",
+        ),
+        tool::<ZoomBlockUpdate>(
+            "zoom_block_update",
+            "Change a zoom block's timing, easing, disabled flag, animation mode or a keyframe.",
+        ),
         tool::<ZoomBlockRemove>("zoom_block_remove", "Remove a zoom effect block."),
-        tool::<ZoomBlockAnimation>("zoom_block_animation", "Switch a zoom block between global and keyframes."),
-        tool::<KeyframeSet>("keyframe_set", "Set the start or end keyframe of a zoom block: scale, focus, position, rotation and the device hinge (MacBook lid or iPhone Duo fold)."),
-        tool::<KeyframeSwap>("keyframe_swap", "Play a zoom block backwards by swapping its start and end keyframes."),
-        tool::<KeyframeEasing>("keyframe_easing", "Set a zoom block's easing: smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy."),
-        tool::<ZoomBlockEnabled>("zoom_block_enabled", "Keep a zoom block on the timeline but disable it, or re-enable it."),
-        tool::<StillToMotion>("still_to_motion", "Turn a screenshot into a 5 second motion clip with a keyframed zoom and pan."),
-        tool::<PreviewFrame>("preview_frame", "Render one frame at an output time. Returns the image plus a PNG path."),
-        tool::<PreviewSeek>("preview_seek", "Move the live editor's playhead to an output time."),
-        tool::<ExportImage>("export_image", "Render a still at the project aspect and write a PNG or JPEG."),
-        tool::<ExportVideo>("export_video", "Start an MP4 or GIF export. Returns a job id for job_status."),
-        tool::<JobStatusArgs>("job_status", "Progress, output path or error for an export job."),
+        tool::<ZoomBlockAnimation>(
+            "zoom_block_animation",
+            "Switch a zoom block between global and keyframes.",
+        ),
+        tool::<KeyframeSet>(
+            "keyframe_set",
+            "Set the start or end keyframe of a zoom block: scale, focus, position, rotation and the device hinge (MacBook lid or iPhone Duo fold).",
+        ),
+        tool::<KeyframeSwap>(
+            "keyframe_swap",
+            "Play a zoom block backwards by swapping its start and end keyframes.",
+        ),
+        tool::<KeyframeEasing>(
+            "keyframe_easing",
+            "Set a zoom block's easing: smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy.",
+        ),
+        tool::<ZoomBlockEnabled>(
+            "zoom_block_enabled",
+            "Keep a zoom block on the timeline but disable it, or re-enable it.",
+        ),
+        tool::<StillToMotion>(
+            "still_to_motion",
+            "Turn a screenshot into a 5 second motion clip with a keyframed zoom and pan.",
+        ),
+        tool::<PreviewFrame>(
+            "preview_frame",
+            "Render one frame at an output time. Returns the image plus a PNG path.",
+        ),
+        tool::<PreviewSeek>(
+            "preview_seek",
+            "Move the live editor's playhead to an output time.",
+        ),
+        tool::<ExportImage>(
+            "export_image",
+            "Render a still at the project aspect and write a PNG or JPEG.",
+        ),
+        tool::<ExportVideo>(
+            "export_video",
+            "Start an MP4 or GIF export. Returns a job id for job_status.",
+        ),
+        tool::<JobStatusArgs>(
+            "job_status",
+            "Progress, output path or error for an export job.",
+        ),
         tool::<JobCancelArgs>("job_cancel", "Cancel a running export job."),
-        tool::<ScreenshotArgs>("screenshot", "Capture a display, window, area or connected iPhone and create a new screenshot project."),
-        tool::<WebCapture>("web_capture", "Render a web page by URL with WebKit and create a new screenshot project."),
-        tool::<TextRecognize>("text_recognize", "Read the text in a display, window, area or iPhone screen with on-device OCR. Creates no capture."),
-        tool::<RecordingStart>("recording_start", "Start recording a display, window, area or connected iPhone and create its folder. Returns a recording id."),
-        tool::<Empty>("recording_status", "Whether a recording is live, how long it has run and where it writes."),
-        tool::<RecordingStop>("recording_stop", "Stop the live recording, import it and optionally open the editor."),
+        tool::<ScreenshotArgs>(
+            "screenshot",
+            "Capture a display, window, area or connected iPhone and create a new screenshot project.",
+        ),
+        tool::<WebCapture>(
+            "web_capture",
+            "Render a web page by URL with WebKit and create a new screenshot project.",
+        ),
+        tool::<TextRecognize>(
+            "text_recognize",
+            "Read the text in a display, window, area or iPhone screen with on-device OCR. Creates no capture.",
+        ),
+        tool::<RecordingStart>(
+            "recording_start",
+            "Start recording a display, window, area or connected iPhone and create its folder. Returns a recording id.",
+        ),
+        tool::<Empty>(
+            "recording_status",
+            "Whether a recording is live, how long it has run and where it writes.",
+        ),
+        tool::<RecordingStop>(
+            "recording_stop",
+            "Stop the live recording, import it and optionally open the editor.",
+        ),
         tool::<Empty>("recording_pause", "Pause the live recording."),
         tool::<Empty>("recording_resume", "Resume a paused recording."),
         tool::<DirOnly>("undo", "Undo the last edit in the live editor."),
@@ -914,8 +1037,16 @@ fn merge_patch(target: &mut Value, patch: Value) {
 async fn appearance_set(bridge: &Bridge, args: AppearanceArgs) -> Result<CallToolResult, String> {
     let fill = args.fill.as_ref().map(parse_fill).transpose()?;
     let border_color = args.border_color.as_deref().map(parse_rgb).transpose()?;
-    let browser_chrome = args.browser_chrome.as_deref().map(parse_browser_chrome).transpose()?;
-    let scene_shadow = args.scene_shadow.as_ref().map(parse_scene_shadow).transpose()?;
+    let browser_chrome = args
+        .browser_chrome
+        .as_deref()
+        .map(parse_browser_chrome)
+        .transpose()?;
+    let scene_shadow = args
+        .scene_shadow
+        .as_ref()
+        .map(parse_scene_shadow)
+        .transpose()?;
     let crop = args.crop.as_ref().map(parse_crop).transpose()?;
     let device = args.device.as_ref().map(parse_device).transpose()?;
     let view = mutate(bridge, args.dir, move |p| {
@@ -984,7 +1115,11 @@ async fn appearance_set(bridge: &Bridge, args: AppearanceArgs) -> Result<CallToo
 
 async fn cursor_set(bridge: &Bridge, args: CursorArgs) -> Result<CallToolResult, String> {
     let style = args.style.as_deref().map(parse_cursor_shape).transpose()?;
-    let click_sound = args.click_sound.as_ref().map(parse_click_sound).transpose()?;
+    let click_sound = args
+        .click_sound
+        .as_ref()
+        .map(parse_click_sound)
+        .transpose()?;
     let motion = args.motion.as_ref().map(parse_cursor_motion).transpose()?;
     let view = mutate(bridge, args.dir, move |p| {
         let c = &mut p.cursor;
@@ -1031,10 +1166,18 @@ async fn cursor_set(bridge: &Bridge, args: CursorArgs) -> Result<CallToolResult,
 // ---------------------------------------------------------------- camera
 
 async fn camera_set(bridge: &Bridge, args: CameraArgs) -> Result<CallToolResult, String> {
-    let layout = args.layout.as_deref().map(parse_camera_layout).transpose()?;
+    let layout = args
+        .layout
+        .as_deref()
+        .map(parse_camera_layout)
+        .transpose()?;
     let shape = args.shape.as_deref().map(parse_camera_shape).transpose()?;
     let style = args.style.as_deref().map(parse_camera_style).transpose()?;
-    let shrink = args.shrink_during_zoom.as_ref().map(parse_optional_f32).transpose()?;
+    let shrink = args
+        .shrink_during_zoom
+        .as_ref()
+        .map(parse_optional_f32)
+        .transpose()?;
     let border = args.border.as_ref().map(parse_camera_border).transpose()?;
     let removal = args.removal.as_ref().map(parse_removal).transpose()?;
     let view = mutate(bridge, args.dir, move |p| {
@@ -1100,6 +1243,7 @@ async fn camera_clip_add(bridge: &Bridge, args: CameraClipAdd) -> Result<CallToo
             end: args.end,
             layout,
             variant: args.variant.unwrap_or(0),
+            look: None,
         });
         p.camera.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
         Ok(())
@@ -1108,15 +1252,23 @@ async fn camera_clip_add(bridge: &Bridge, args: CameraClipAdd) -> Result<CallToo
     view_ok(view)
 }
 
-async fn camera_clip_update(bridge: &Bridge, args: CameraClipUpdate) -> Result<CallToolResult, String> {
-    let layout = args.layout.as_deref().map(parse_camera_layout).transpose()?;
+async fn camera_clip_update(
+    bridge: &Bridge,
+    args: CameraClipUpdate,
+) -> Result<CallToolResult, String> {
+    let layout = args
+        .layout
+        .as_deref()
+        .map(parse_camera_layout)
+        .transpose()?;
     let view = mutate(bridge, args.dir, move |p| {
         let count = p.camera.clips.len();
-        let clip = p
-            .camera
-            .clips
-            .get_mut(args.clip)
-            .ok_or_else(|| format!("No camera clip at index {}. The project has {count}.", args.clip))?;
+        let clip = p.camera.clips.get_mut(args.clip).ok_or_else(|| {
+            format!(
+                "No camera clip at index {}. The project has {count}.",
+                args.clip
+            )
+        })?;
         if let Some(v) = args.start {
             clip.start = v;
         }
@@ -1135,7 +1287,10 @@ async fn camera_clip_update(bridge: &Bridge, args: CameraClipUpdate) -> Result<C
     view_ok(view)
 }
 
-async fn camera_clip_remove(bridge: &Bridge, args: CameraClipRemove) -> Result<CallToolResult, String> {
+async fn camera_clip_remove(
+    bridge: &Bridge,
+    args: CameraClipRemove,
+) -> Result<CallToolResult, String> {
     let view = mutate(bridge, args.dir, move |p| {
         if args.clip >= p.camera.clips.len() {
             return Err(format!(
@@ -1201,18 +1356,16 @@ async fn timeline_get(bridge: &Bridge, args: DirOnly) -> Result<CallToolResult, 
 async fn timeline_edit(bridge: &Bridge, args: TimelineEditArgs) -> Result<CallToolResult, String> {
     let op = args.op.to_ascii_lowercase();
     let mode = args.mode.as_deref().map(parse_mode).transpose()?;
-    let segments = args
-        .segments
-        .map(|rows| {
-            rows.into_iter()
-                .map(|s| Segment {
-                    start: s.start,
-                    end: s.end,
-                    speed: s.speed.unwrap_or(1.0),
-                    hide_cursor: s.hide_cursor.unwrap_or(false),
-                })
-                .collect::<Vec<_>>()
-        });
+    let segments = args.segments.map(|rows| {
+        rows.into_iter()
+            .map(|s| Segment {
+                start: s.start,
+                end: s.end,
+                speed: s.speed.unwrap_or(1.0),
+                hide_cursor: s.hide_cursor.unwrap_or(false),
+            })
+            .collect::<Vec<_>>()
+    });
     let view = mutate(bridge, args.dir, move |p| {
         match op.as_str() {
             "set_mode" => {
@@ -1220,9 +1373,7 @@ async fn timeline_edit(bridge: &Bridge, args: TimelineEditArgs) -> Result<CallTo
                 p.ensure_still_timeline();
             }
             "set_still_length" | "still_length" => {
-                let seconds = args
-                    .seconds
-                    .ok_or("set_still_length needs `seconds`.")?;
+                let seconds = args.seconds.ok_or("set_still_length needs `seconds`.")?;
                 p.set_still_length(seconds);
             }
             "set_segments" => {
@@ -1319,7 +1470,10 @@ async fn annotation_add(bridge: &Bridge, args: AnnotationAdd) -> Result<CallTool
     json_ok(json!({ "ok": true, "id": id, "dir": view.dir, "live": view.live }))
 }
 
-async fn annotation_update(bridge: &Bridge, args: AnnotationUpdate) -> Result<CallToolResult, String> {
+async fn annotation_update(
+    bridge: &Bridge,
+    args: AnnotationUpdate,
+) -> Result<CallToolResult, String> {
     let kind = args.kind.as_ref().map(parse_annotation_kind).transpose()?;
     let rect = args.rect.as_ref().map(parse_nrect).transpose()?;
     // Outer None: field omitted. Inner None: JSON null, which clears the span.
@@ -1349,7 +1503,10 @@ async fn annotation_update(bridge: &Bridge, args: AnnotationUpdate) -> Result<Ca
     view_ok(view)
 }
 
-async fn annotation_remove(bridge: &Bridge, args: AnnotationRemove) -> Result<CallToolResult, String> {
+async fn annotation_remove(
+    bridge: &Bridge,
+    args: AnnotationRemove,
+) -> Result<CallToolResult, String> {
     let view = mutate(bridge, args.dir, move |p| {
         let before = p.annotations.len();
         p.annotations.retain(|a| a.id != args.id);
@@ -1367,10 +1524,25 @@ async fn annotation_remove(bridge: &Bridge, args: AnnotationRemove) -> Result<Ca
 async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolResult, String> {
     // Outer Some means the caller passed focus; inner None means "auto".
     let focus = args.focus.as_ref().map(parse_focus).transpose()?;
-    let rotation = args.rotation.as_ref().map(parse_rotation).transpose()?.unwrap_or_default();
+    let rotation = args
+        .rotation
+        .as_ref()
+        .map(parse_rotation)
+        .transpose()?
+        .unwrap_or_default();
     let end_focus = args.end_focus.as_ref().map(parse_focus).transpose()?;
-    let end_rotation = args.end_rotation.as_ref().map(parse_rotation).transpose()?.unwrap_or_default();
-    let easing = args.easing.as_deref().map(parse_easing).transpose()?.unwrap_or_default();
+    let end_rotation = args
+        .end_rotation
+        .as_ref()
+        .map(parse_rotation)
+        .transpose()?
+        .unwrap_or_default();
+    let easing = args
+        .easing
+        .as_deref()
+        .map(parse_easing)
+        .transpose()?
+        .unwrap_or_default();
     let keyframed = match args.animation.as_deref() {
         None => false,
         Some(v) => parse_animation(v)?,
@@ -1424,16 +1596,26 @@ async fn zoom_block_add(bridge: &Bridge, args: ZoomBlockAdd) -> Result<CallToolR
         Ok(())
     })
     .await?;
-    json_ok(json!({ "ok": true, "block": block_index.load(Ordering::Relaxed), "dir": view.dir, "live": view.live }))
+    json_ok(
+        json!({ "ok": true, "block": block_index.load(Ordering::Relaxed), "dir": view.dir, "live": view.live }),
+    )
 }
 
-async fn zoom_block_update(bridge: &Bridge, args: ZoomBlockUpdate) -> Result<CallToolResult, String> {
+async fn zoom_block_update(
+    bridge: &Bridge,
+    args: ZoomBlockUpdate,
+) -> Result<CallToolResult, String> {
     // Outer Some means the caller passed focus; inner None means "auto".
     let focus = args.focus.as_ref().map(parse_focus).transpose()?;
     let rotation = args.rotation.as_ref().map(parse_rotation).transpose()?;
     let easing = args.easing.as_deref().map(parse_easing).transpose()?;
     let animation = args.animation.as_deref().map(parse_animation).transpose()?;
-    let side = args.side.as_deref().map(parse_side).transpose()?.unwrap_or(KeyframeSide::Start);
+    let side = args
+        .side
+        .as_deref()
+        .map(parse_side)
+        .transpose()?
+        .unwrap_or(KeyframeSide::Start);
     let view = mutate(bridge, args.dir, move |p| {
         let b = block_mut(p, args.block)?;
         if let Some(v) = args.start {
@@ -1451,7 +1633,8 @@ async fn zoom_block_update(bridge: &Bridge, args: ZoomBlockUpdate) -> Result<Cal
         if let Some(on) = animation {
             b.to = on.then(|| b.to.unwrap_or_else(|| b.start_keyframe()));
         }
-        if args.scale.is_some() || focus.is_some() || args.position.is_some() || rotation.is_some() {
+        if args.scale.is_some() || focus.is_some() || args.position.is_some() || rotation.is_some()
+        {
             b.edit_keyframe(side, |k| {
                 if let Some(v) = args.scale {
                     k.scale = v;
@@ -1473,7 +1656,10 @@ async fn zoom_block_update(bridge: &Bridge, args: ZoomBlockUpdate) -> Result<Cal
     view_ok(view)
 }
 
-async fn zoom_block_remove(bridge: &Bridge, args: ZoomBlockRemove) -> Result<CallToolResult, String> {
+async fn zoom_block_remove(
+    bridge: &Bridge,
+    args: ZoomBlockRemove,
+) -> Result<CallToolResult, String> {
     let view = mutate(bridge, args.dir, move |p| {
         if args.block >= p.zoom.blocks.len() {
             return Err(format!(
@@ -1489,7 +1675,10 @@ async fn zoom_block_remove(bridge: &Bridge, args: ZoomBlockRemove) -> Result<Cal
     view_ok(view)
 }
 
-async fn zoom_block_animation(bridge: &Bridge, args: ZoomBlockAnimation) -> Result<CallToolResult, String> {
+async fn zoom_block_animation(
+    bridge: &Bridge,
+    args: ZoomBlockAnimation,
+) -> Result<CallToolResult, String> {
     let keyframed = parse_animation(&args.animation)?;
     let view = mutate(bridge, args.dir, move |p| {
         let b = block_mut(p, args.block)?;
@@ -1501,7 +1690,12 @@ async fn zoom_block_animation(bridge: &Bridge, args: ZoomBlockAnimation) -> Resu
 }
 
 async fn keyframe_set(bridge: &Bridge, args: KeyframeSet) -> Result<CallToolResult, String> {
-    let side = args.side.as_deref().map(parse_side).transpose()?.unwrap_or(KeyframeSide::Start);
+    let side = args
+        .side
+        .as_deref()
+        .map(parse_side)
+        .transpose()?
+        .unwrap_or(KeyframeSide::Start);
     // Outer Some means the caller passed focus; inner None means "auto".
     let focus = args.focus.as_ref().map(parse_focus).transpose()?;
     let rotation = args.rotation.as_ref().map(parse_rotation).transpose()?;
@@ -1554,7 +1748,10 @@ async fn keyframe_easing(bridge: &Bridge, args: KeyframeEasing) -> Result<CallTo
     view_ok(view)
 }
 
-async fn zoom_block_enabled(bridge: &Bridge, args: ZoomBlockEnabled) -> Result<CallToolResult, String> {
+async fn zoom_block_enabled(
+    bridge: &Bridge,
+    args: ZoomBlockEnabled,
+) -> Result<CallToolResult, String> {
     let view = mutate(bridge, args.dir, move |p| {
         let b = block_mut(p, args.block)?;
         b.disabled = !args.enabled;
@@ -1577,10 +1774,18 @@ async fn still_to_motion(bridge: &Bridge, args: StillToMotion) -> Result<CallToo
             }
         },
     };
-    let duration = args.duration.unwrap_or(Project::STILL_MOTION_SECS).clamp(1.0, 30.0);
+    let duration = args
+        .duration
+        .unwrap_or(Project::STILL_MOTION_SECS)
+        .clamp(1.0, 30.0);
     let start_scale = args.start_scale.unwrap_or(1.0);
     let end_scale = args.end_scale.unwrap_or(1.12);
-    let easing = args.easing.as_deref().map(parse_easing).transpose()?.unwrap_or(Easing::Smooth);
+    let easing = args
+        .easing
+        .as_deref()
+        .map(parse_easing)
+        .transpose()?
+        .unwrap_or(Easing::Smooth);
     let view = mutate(bridge, args.dir, move |p| {
         if p.source.kind != SourceKind::Screenshot {
             return Err(
@@ -1628,7 +1833,10 @@ async fn preview_frame(bridge: &Bridge, args: PreviewFrame) -> Result<CallToolRe
     let view = bridge.read(dir_of(args.dir)).await?;
     let dir = view.dir.clone();
     let project = view.project.clone();
-    let t = args.t.unwrap_or(0.0).clamp(0.0, project.out_duration().max(0.0));
+    let t = args
+        .t
+        .unwrap_or(0.0)
+        .clamp(0.0, project.out_duration().max(0.0));
     let (mut w, mut h) = default_preview_size(&project);
     if let Some(v) = args.width {
         w = v;
@@ -1683,7 +1891,11 @@ async fn export_image(bridge: &Bridge, args: ExportImage) -> Result<CallToolResu
             other => return Err(format!("Unknown image format `{other}`. Use png or jpeg.")),
         },
     };
-    let ext = if format == ImageFormat::Png { "png" } else { "jpg" };
+    let ext = if format == ImageFormat::Png {
+        "png"
+    } else {
+        "jpg"
+    };
     let out = args
         .path
         .map(PathBuf::from)
@@ -1717,7 +1929,11 @@ async fn export_video(bridge: &Bridge, args: ExportVideo) -> Result<CallToolResu
         fps: args.fps.unwrap_or(60).clamp(1, 240),
         scale: args.scale.unwrap_or(1.0).clamp(1.0, 4.0),
     };
-    let ext = if format == VideoFormat::Mp4 { "mp4" } else { "gif" };
+    let ext = if format == VideoFormat::Mp4 {
+        "mp4"
+    } else {
+        "gif"
+    };
     let out = args
         .path
         .map(PathBuf::from)
@@ -1747,7 +1963,9 @@ async fn export_video(bridge: &Bridge, args: ExportVideo) -> Result<CallToolResu
         );
         worker.finish_job(&id, result.map(|_| out2).map_err(|e| e.to_string()));
     });
-    json_ok(json!({ "ok": true, "job_id": job_id, "path": out, "dir": view.dir, "live": view.live }))
+    json_ok(
+        json!({ "ok": true, "job_id": job_id, "path": out, "dir": view.dir, "live": view.live }),
+    )
 }
 
 fn job_status(bridge: &Bridge, args: JobStatusArgs) -> Result<CallToolResult, String> {
@@ -1776,17 +1994,19 @@ fn job_cancel(bridge: &Bridge, args: JobCancelArgs) -> Result<CallToolResult, St
 async fn screenshot(bridge: &Bridge, args: ScreenshotArgs) -> Result<CallToolResult, String> {
     let target = match args.target {
         Some(t) => bridge.resolve_target(t).await?,
-        None => bridge
-            .resolve_target(TargetRequest::Display { id: None })
-            .await?,
+        None => {
+            bridge
+                .resolve_target(TargetRequest::Display { id: None })
+                .await?
+        }
     };
     let framing = target.framing();
     let spec = target.spec();
     let (dir, width, height) = tokio::task::spawn_blocking(move || {
         let dir = store::new_capture_dir(SourceKind::Screenshot)
             .map_err(|e| format!("Could not create the capture folder: {e}"))?;
-        let (w, h) = media::screenshot(&target, &store::screenshot_file(&dir))
-            .map_err(|e| e.to_string())?;
+        let (w, h) =
+            media::screenshot(&target, &store::screenshot_file(&dir)).map_err(|e| e.to_string())?;
         store::import_screenshot(&dir, w, h, framing)
             .map_err(|e| format!("Could not save the screenshot project: {e}"))?;
         Ok::<_, String>((dir, w, h))
@@ -1808,7 +2028,9 @@ async fn screenshot(bridge: &Bridge, args: ScreenshotArgs) -> Result<CallToolRes
 async fn web_capture(bridge: &Bridge, args: WebCapture) -> Result<CallToolResult, String> {
     let url = args.url.trim().to_string();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(format!("`{url}` is not an http or https URL. Pass the full address, e.g. https://example.com."));
+        return Err(format!(
+            "`{url}` is not an http or https URL. Pass the full address, e.g. https://example.com."
+        ));
     }
     let opt = media::WebOptions {
         width: args.width.unwrap_or(1920).max(1),
@@ -1821,8 +2043,8 @@ async fn web_capture(bridge: &Bridge, args: WebCapture) -> Result<CallToolResult
     let (dir, width, height) = tokio::task::spawn_blocking(move || {
         let dir = store::new_capture_dir(SourceKind::Screenshot)
             .map_err(|e| format!("Could not create the capture folder: {e}"))?;
-        let (w, h) = media::webshot(&url, &store::screenshot_file(&dir), &opt)
-            .map_err(|e| e.to_string())?;
+        let (w, h) =
+            media::webshot(&url, &store::screenshot_file(&dir), &opt).map_err(|e| e.to_string())?;
         store::import_screenshot(&dir, w, h, Framing::Framed)
             .map_err(|e| format!("Saved the page but could not create its project: {e}"))?;
         Ok::<_, String>((dir, w, h))
@@ -1861,9 +2083,11 @@ async fn recording_start(bridge: &Bridge, args: RecordingStart) -> Result<CallTo
     }
     let target = match args.target {
         Some(t) => bridge.resolve_target(t).await?,
-        None => bridge
-            .resolve_target(TargetRequest::Display { id: None })
-            .await?,
+        None => {
+            bridge
+                .resolve_target(TargetRequest::Display { id: None })
+                .await?
+        }
     };
     let opts = media::RecordOptions {
         camera: args.camera,
@@ -2068,11 +2292,16 @@ fn parse_scene_shadow(v: &Value) -> Result<Option<SceneShadow>, String> {
     if v.is_null() || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
         return Ok(None);
     }
-    let obj = v.as_object().ok_or("scene_shadow must be an object or \"none\".")?;
+    let obj = v
+        .as_object()
+        .ok_or("scene_shadow must be an object or \"none\".")?;
     Ok(Some(SceneShadow {
         pattern: obj.get("pattern").and_then(|n| n.as_u64()).unwrap_or(0) as u8,
         opacity: obj.get("opacity").and_then(|n| n.as_f64()).unwrap_or(50.0) as f32,
-        overlay: obj.get("overlay").and_then(|b| b.as_bool()).unwrap_or(false),
+        overlay: obj
+            .get("overlay")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
     }))
 }
 
@@ -2121,7 +2350,9 @@ fn parse_cursor_shape(s: &str) -> Result<CursorShape, String> {
         "pointer" => Ok(CursorShape::Pointer),
         "circle" => Ok(CursorShape::Circle),
         "wedge" => Ok(CursorShape::Wedge),
-        _ => Err(format!("Unknown cursor style `{s}`. Use pointer, circle or wedge.")),
+        _ => Err(format!(
+            "Unknown cursor style `{s}`. Use pointer, circle or wedge."
+        )),
     }
 }
 
@@ -2129,15 +2360,15 @@ fn parse_click_sound(v: &Value) -> Result<Option<ClickSound>, String> {
     if v.is_null() {
         return Ok(None);
     }
-    let s = v
-        .as_str()
-        .ok_or("click_sound must be a string or null.")?;
+    let s = v.as_str().ok_or("click_sound must be a string or null.")?;
     match s.to_ascii_lowercase().as_str() {
         "none" | "off" => Ok(None),
         "mx" => Ok(Some(ClickSound::Mx)),
         "magic" => Ok(Some(ClickSound::Magic)),
         "plain" => Ok(Some(ClickSound::Plain)),
-        _ => Err(format!("Unknown click sound `{s}`. Use mx, magic, plain or none.")),
+        _ => Err(format!(
+            "Unknown click sound `{s}`. Use mx, magic, plain or none."
+        )),
     }
 }
 
@@ -2177,7 +2408,9 @@ fn parse_camera_shape(s: &str) -> Result<CameraShape, String> {
         "square" => Ok(CameraShape::Square),
         "wide" => Ok(CameraShape::Wide),
         "tall" => Ok(CameraShape::Tall),
-        _ => Err(format!("Unknown camera shape `{s}`. Use square, wide or tall.")),
+        _ => Err(format!(
+            "Unknown camera shape `{s}`. Use square, wide or tall."
+        )),
     }
 }
 
@@ -2185,7 +2418,9 @@ fn parse_camera_style(s: &str) -> Result<CameraStyle, String> {
     match s.to_ascii_lowercase().as_str() {
         "background" => Ok(CameraStyle::Background),
         "cutout" => Ok(CameraStyle::Cutout),
-        _ => Err(format!("Unknown camera style `{s}`. Use background or cutout.")),
+        _ => Err(format!(
+            "Unknown camera style `{s}`. Use background or cutout."
+        )),
     }
 }
 
@@ -2193,11 +2428,17 @@ fn parse_camera_border(v: &Value) -> Result<Option<CameraBorder>, String> {
     if v.is_null() || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("none")) {
         return Ok(None);
     }
-    let obj = v.as_object().ok_or("border must be an object or \"none\".")?;
+    let obj = v
+        .as_object()
+        .ok_or("border must be an object or \"none\".")?;
     Ok(Some(CameraBorder {
         preset: obj.get("preset").and_then(|n| n.as_u64()).unwrap_or(0) as u8,
         thickness: obj.get("thickness").and_then(|n| n.as_f64()).unwrap_or(4.0) as f32,
-        color: parse_rgb(obj.get("color").and_then(|c| c.as_str()).unwrap_or("#ffffff"))?,
+        color: parse_rgb(
+            obj.get("color")
+                .and_then(|c| c.as_str())
+                .unwrap_or("#ffffff"),
+        )?,
     }))
 }
 
@@ -2227,7 +2468,9 @@ fn parse_zoom_mode(s: &str) -> Result<ZoomMode, String> {
         "auto" => Ok(ZoomMode::Auto),
         "manual" => Ok(ZoomMode::Manual),
         "none" | "off" => Ok(ZoomMode::None),
-        _ => Err(format!("Unknown zoom mode `{s}`. Use auto, manual or none.")),
+        _ => Err(format!(
+            "Unknown zoom mode `{s}`. Use auto, manual or none."
+        )),
     }
 }
 
@@ -2243,7 +2486,9 @@ fn parse_source_kind(s: &str) -> Result<SourceKind, String> {
     match s.to_ascii_lowercase().as_str() {
         "screenshot" | "shot" => Ok(SourceKind::Screenshot),
         "recording" | "video" => Ok(SourceKind::Recording),
-        _ => Err(format!("Unknown capture kind `{s}`. Use screenshot or recording.")),
+        _ => Err(format!(
+            "Unknown capture kind `{s}`. Use screenshot or recording."
+        )),
     }
 }
 
@@ -2313,7 +2558,9 @@ fn parse_rotation(v: &Value) -> Result<Rotation3d, String> {
             z: arr.get(2).and_then(|n| n.as_f64()).unwrap_or(0.0) as f32,
         });
     }
-    let obj = v.as_object().ok_or("rotation must be {x, y, z} or [x, y, z].")?;
+    let obj = v
+        .as_object()
+        .ok_or("rotation must be {x, y, z} or [x, y, z].")?;
     Ok(Rotation3d {
         x: obj.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0) as f32,
         y: obj.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0) as f32,
@@ -2352,11 +2599,19 @@ fn parse_annotation_kind(v: &Value) -> Result<AnnotationKind, String> {
             "ellipse" | "circle" => ShapeKind::Ellipse,
             "line" => ShapeKind::Line,
             "arrow" => ShapeKind::Arrow,
-            other => return Err(format!("Unknown shape `{other}`. Use rect, ellipse, line or arrow.")),
+            other => {
+                return Err(format!(
+                    "Unknown shape `{other}`. Use rect, ellipse, line or arrow."
+                ));
+            }
         };
         return Ok(AnnotationKind::Shape {
             kind,
-            color: parse_rgb(obj.get("color").and_then(|c| c.as_str()).unwrap_or("#ffffff"))?,
+            color: parse_rgb(
+                obj.get("color")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("#ffffff"),
+            )?,
             filled: obj.get("filled").and_then(|b| b.as_bool()).unwrap_or(false),
             width: obj.get("width").and_then(|n| n.as_f64()).unwrap_or(4.0) as f32,
         });
@@ -2373,7 +2628,11 @@ fn parse_annotation_kind(v: &Value) -> Result<AnnotationKind, String> {
             "bold" => TextFace::Bold,
             "mono" => TextFace::Mono,
             "rounded" => TextFace::Rounded,
-            other => return Err(format!("Unknown text style `{other}`. Use simple, bold, mono or rounded.")),
+            other => {
+                return Err(format!(
+                    "Unknown text style `{other}`. Use simple, bold, mono or rounded."
+                ));
+            }
         };
         let backdrop = match obj
             .get("backdrop")
@@ -2385,7 +2644,11 @@ fn parse_annotation_kind(v: &Value) -> Result<AnnotationKind, String> {
             "standard" | "none" => TextBackdrop::Standard,
             "box" => TextBackdrop::Box,
             "pill" => TextBackdrop::Pill,
-            other => return Err(format!("Unknown text backdrop `{other}`. Use standard, box or pill.")),
+            other => {
+                return Err(format!(
+                    "Unknown text backdrop `{other}`. Use standard, box or pill."
+                ));
+            }
         };
         let align = match obj
             .get("align")
@@ -2397,12 +2660,20 @@ fn parse_annotation_kind(v: &Value) -> Result<AnnotationKind, String> {
             "left" => TextAlignment::Left,
             "center" => TextAlignment::Center,
             "right" => TextAlignment::Right,
-            other => return Err(format!("Unknown text align `{other}`. Use left, center or right.")),
+            other => {
+                return Err(format!(
+                    "Unknown text align `{other}`. Use left, center or right."
+                ));
+            }
         };
         return Ok(AnnotationKind::Text {
             text: text.to_string(),
             size: obj.get("size").and_then(|n| n.as_f64()).unwrap_or(48.0) as f32,
-            color: parse_rgb(obj.get("color").and_then(|c| c.as_str()).unwrap_or("#ffffff"))?,
+            color: parse_rgb(
+                obj.get("color")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("#ffffff"),
+            )?,
             style,
             backdrop,
             align,
@@ -2450,7 +2721,11 @@ fn parse_pen(v: &Value, pen: bool) -> Result<AnnotationKind, String> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let color = parse_rgb(obj.get("color").and_then(|c| c.as_str()).unwrap_or("#ffffff"))?;
+    let color = parse_rgb(
+        obj.get("color")
+            .and_then(|c| c.as_str())
+            .unwrap_or("#ffffff"),
+    )?;
     let width = obj.get("width").and_then(|n| n.as_f64()).unwrap_or(4.0) as f32;
     Ok(if pen {
         AnnotationKind::Pen {
@@ -2515,7 +2790,8 @@ fn write_preview_png(bytes: &[u8]) -> Result<PathBuf, String> {
         .unwrap_or_else(std::env::temp_dir)
         .join("cue")
         .join("mcp");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the preview folder: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create the preview folder: {e}"))?;
     let path = dir.join(format!("preview-{}.png", uuid::Uuid::new_v4().simple()));
     std::fs::write(&path, bytes).map_err(|e| format!("Could not write the preview PNG: {e}"))?;
     Ok(path)
@@ -2532,8 +2808,14 @@ mod tests {
 
     #[test]
     fn hinge_words_set_both_the_duo_fold_and_the_macbook_lid() {
-        assert_eq!(parse_hinge("open"), Ok((Some(DuoFold::Open), Some(Lid::Open))));
-        assert_eq!(parse_hinge("Closed"), Ok((Some(DuoFold::Folded), Some(Lid::Closed))));
+        assert_eq!(
+            parse_hinge("open"),
+            Ok((Some(DuoFold::Open), Some(Lid::Open)))
+        );
+        assert_eq!(
+            parse_hinge("Closed"),
+            Ok((Some(DuoFold::Folded), Some(Lid::Closed)))
+        );
         assert_eq!(parse_hinge("rest"), Ok((None, None)));
         assert!(parse_hinge("ajar").is_err());
     }

@@ -474,10 +474,12 @@ pub struct CursorMotion {
 }
 
 impl CursorMotion {
+    /// A glide: stiffness 160 with drag a touch past critical (damping ratio ≈ 1.07), so the
+    /// cursor eases into place over about a third of a second and never sails past it.
     pub const DEFAULT: CursorMotion = CursorMotion {
         tilt: 100.0,
-        snappiness: 280.0,
-        drag: 28.0,
+        snappiness: 160.0,
+        drag: 27.0,
         weight: 1.0,
     };
 }
@@ -640,6 +642,89 @@ pub struct CameraClip {
     /// Index into `layout.variants()`.
     #[serde(default)]
     pub variant: u8,
+    /// How the camera looks during this layer. None: the same as the rest of the video.
+    #[serde(default)]
+    pub look: Option<CameraLook>,
+}
+
+/// The parts of the camera's look a timeline layer can set for its own span. Background
+/// removal, border and silence handling stay video-wide.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraLook {
+    pub visible: bool,
+    pub mirror: bool,
+    pub shape: CameraShape,
+    pub roundness: f32,
+    /// % of canvas short side
+    pub size: f32,
+    pub padding: f32,
+    /// 3x3 anchor grid cell, (col,row) in 0..=2.
+    pub anchor: (u8, u8),
+}
+
+impl CameraLook {
+    /// The same look with every value inside its valid range.
+    pub fn clamped(self) -> CameraLook {
+        CameraLook {
+            size: self.size.clamp(10.0, 90.0),
+            padding: self.padding.clamp(0.0, 100.0),
+            roundness: self.roundness.clamp(0.0, 100.0),
+            anchor: (self.anchor.0.min(2), self.anchor.1.min(2)),
+            ..self
+        }
+    }
+}
+
+impl Camera {
+    /// The video-wide look.
+    pub fn look(&self) -> CameraLook {
+        CameraLook {
+            visible: self.visible,
+            mirror: self.mirror,
+            shape: self.shape,
+            roundness: self.roundness,
+            size: self.size,
+            padding: self.padding,
+            anchor: self.anchor,
+        }
+    }
+
+    fn set_look(&mut self, l: CameraLook) {
+        self.visible = l.visible;
+        self.mirror = l.mirror;
+        self.shape = l.shape;
+        self.roundness = l.roundness;
+        self.size = l.size;
+        self.padding = l.padding;
+        self.anchor = l.anchor;
+    }
+
+    /// The look in effect at output time `t`: the layer's own, else the video's.
+    pub fn look_at(&self, t: f64) -> CameraLook {
+        self.clips
+            .iter()
+            .find(|c| t >= c.start && t < c.end)
+            .and_then(|c| c.look)
+            .unwrap_or_else(|| self.look())
+    }
+
+    /// Edit layer `clip`'s look (starting from the video's look the first time the layer gets
+    /// its own), or the video's look when `clip` is None or out of range.
+    pub fn edit_look(&mut self, clip: Option<usize>, f: impl FnOnce(&mut CameraLook)) {
+        let video = self.look();
+        match clip.and_then(|i| self.clips.get_mut(i)) {
+            Some(c) => {
+                let mut l = c.look.unwrap_or(video);
+                f(&mut l);
+                c.look = Some(l.clamped());
+            }
+            None => {
+                let mut l = video;
+                f(&mut l);
+                self.set_look(l.clamped());
+            }
+        }
+    }
 }
 
 impl Default for Camera {
@@ -1161,7 +1246,10 @@ impl Project {
         a.border.thickness = a.border.thickness.clamp(0.0, 40.0);
         a.shadow.opacity = a.shadow.opacity.clamp(0.0, 100.0);
         a.shadow.blur = a.shadow.blur.clamp(0.0, 200.0);
-        a.shadow.offset = (a.shadow.offset.0.clamp(-1.0, 1.0), a.shadow.offset.1.clamp(-1.0, 1.0));
+        a.shadow.offset = (
+            a.shadow.offset.0.clamp(-1.0, 1.0),
+            a.shadow.offset.1.clamp(-1.0, 1.0),
+        );
         a.browser.size = a.browser.size.clamp(0.6, 1.8);
         a.aspect.w = a.aspect.w.max(16);
         a.aspect.h = a.aspect.h.max(16);
@@ -1187,6 +1275,9 @@ impl Project {
         self.camera.padding = self.camera.padding.clamp(0.0, 100.0);
         self.camera.roundness = self.camera.roundness.clamp(0.0, 100.0);
         self.camera.anchor = (self.camera.anchor.0.min(2), self.camera.anchor.1.min(2));
+        for c in &mut self.camera.clips {
+            c.look = c.look.map(CameraLook::clamped);
+        }
         self.camera.removal.edge_softness = self.camera.removal.edge_softness.clamp(0.0, 100.0);
         self.camera.removal.edge_inset = self.camera.removal.edge_inset.clamp(0.0, 100.0);
         self.camera.removal.pop_out = self.camera.removal.pop_out.clamp(0.0, 100.0);
@@ -1205,7 +1296,10 @@ impl Project {
                 f.0 = f.0.clamp(0.0, 1.0);
                 f.1 = f.1.clamp(0.0, 1.0);
             }
-            k.position = (k.position.0.clamp(-1500.0, 1500.0), k.position.1.clamp(-1500.0, 1500.0));
+            k.position = (
+                k.position.0.clamp(-1500.0, 1500.0),
+                k.position.1.clamp(-1500.0, 1500.0),
+            );
             k.rotation = k.rotation.clamped();
         };
         for b in &mut self.zoom.blocks {
@@ -1567,13 +1661,29 @@ mod tests {
     #[test]
     fn uploads_shaped_like_a_phone_screen_open_inside_the_iphone() {
         // iPhone 17/16 Pro, 15 Pro Max, SE, 8 Plus, a Pixel and a Galaxy: portrait screen sizes.
-        for (w, h) in [(1206, 2622), (1179, 2556), (1290, 2796), (750, 1334), (1242, 2208), (1080, 2400), (1440, 3088)] {
+        for (w, h) in [
+            (1206, 2622),
+            (1179, 2556),
+            (1290, 2796),
+            (750, 1334),
+            (1242, 2208),
+            (1080, 2400),
+            (1440, 3088),
+        ] {
             assert_eq!(Framing::for_upload(w, h), Framing::Phone, "{w}x{h}");
         }
         // Scaled-down phone recordings keep the shape.
         assert_eq!(Framing::for_upload(590, 1278), Framing::Phone);
         // Landscape screens, a square, an iPad, a portrait camera clip and a tall web page do not.
-        for (w, h) in [(2940, 1912), (1920, 1080), (2556, 1179), (800, 800), (2048, 2732), (1080, 1920), (1440, 9000)] {
+        for (w, h) in [
+            (2940, 1912),
+            (1920, 1080),
+            (2556, 1179),
+            (800, 800),
+            (2048, 2732),
+            (1080, 1920),
+            (1440, 9000),
+        ] {
             assert_eq!(Framing::for_upload(w, h), Framing::Framed, "{w}x{h}");
         }
     }

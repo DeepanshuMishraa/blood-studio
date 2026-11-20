@@ -247,6 +247,32 @@ impl Param {
         true
     }
 
+    /// The value on a camera look, for the controls a camera layer can set for its own span.
+    /// None: not a look control.
+    pub fn get_look(self, l: &CameraLook) -> Option<f32> {
+        use Param::*;
+        match self {
+            Roundness => Some(l.roundness),
+            CamSize => Some(l.size),
+            CamPadding => Some(l.padding),
+            _ => None,
+        }
+    }
+
+    /// Write a look control. Returns false (and changes nothing) for other controls.
+    pub fn set_look(self, l: &mut CameraLook, v: f32) -> bool {
+        use Param::*;
+        let (lo, hi) = self.range();
+        let v = v.clamp(lo, hi);
+        match self {
+            Roundness => l.roundness = v,
+            CamSize => l.size = v,
+            CamPadding => l.padding = v,
+            _ => return false,
+        }
+        true
+    }
+
     /// Whether this control belongs to a zoom keyframe rather than the whole project.
     pub fn is_keyframe(self) -> bool {
         self.get_keyframe(&ZoomBlock::default().start_keyframe())

@@ -4,7 +4,6 @@ use super::editor::*;
 use super::*;
 use crate::project::*;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 
 const GUTTER_LABELS: f32 = 48.0;
 const GUTTER_PLAIN: f32 = 10.0;
@@ -331,111 +330,223 @@ impl Editor {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .size(px(36.))
-            .rounded(px(10.))
+            .size(px(34.))
+            .rounded(px(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(10., Hover::Ink).selected(on, BLUE))
-            .child(icon(name, 18.0, if on { 0xffffff } else { MUTED }))
+            .child(veil(R_CONTROL, Hover::Raise).selected(on, STACK))
+            .child(icon(name, 17.0, if on { SIGNAL } else { MUTED }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
             })
     }
 
-    pub fn timeline(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// The deck's footer, under the tracks. Left: the transport and a rolling timecode, the
+    /// things you reach for most. Centre: the timeline tools. Right: history and scale.
+    fn deck_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let total = self.out_duration();
-        let pps = self.tl_px_per_sec;
         let playing = self.playing.is_some();
         let tl_tool = self.tl_tool;
-
-        let toolbar = h_flex()
-            .h(px(56.))
-            .w_full()
-            .px(px(10.))
-            .border_b_1()
-            .border_color(ca(HAIRLINE))
+        let play = div()
+            .id("tl-play")
+            .size(px(40.))
+            .rounded(px(12.))
+            .flex()
             .items_center()
-            .gap_1()
-            .child(
-                self.tl_tool_btn(
-                    "tl-select",
-                    "cursor-fill",
-                    tl_tool == TlTool::Select,
-                    "Select",
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tl_tool = TlTool::Select;
-                    cx.notify();
-                })),
-            )
-            .child(
-                self.tl_tool_btn("tl-cut", "scissors-fill", tl_tool == TlTool::Cut, "Cut (C)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tl_tool = TlTool::Cut;
-                        cx.notify();
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
-            .child(
-                self.tl_tool_btn("tl-text", "text-aa-fill", false, "Add text")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
-            )
-            // Camera layouts only exist for recordings with a camera track.
-            .when(self.project.source.has_camera, |d| {
-                d.child(
-                    self.tl_tool_btn("tl-layout", "layout-fill", false, "Add camera layout")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_camera_clip(cx))),
-                )
+            .justify_center()
+            .raised_on(SIGNAL)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(12., Hover::Wash(raw(0xffffff))))
+            .child(motion::swap_in(
+                SharedString::from(if playing { "tl-pause-g" } else { "tl-play-g" }),
+                icon(
+                    if playing { "pause-fill" } else { "play-fill" },
+                    16.0,
+                    ON_ACCENT,
+                ),
+            ))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Play / Pause  space").build(window, cx)
             })
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(72.))
-                    .mr_2()
-                    .flex()
-                    .justify_end()
-                    .font_family(MONO)
-                    .text_size(px(T_LABEL))
-                    .text_color(c(TEXT))
-                    .child(fmt_time(self.playhead)),
-            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
+        let transport = h_flex()
+            .gap(px(2.))
+            .items_center()
             .child(
                 self.tl_tool_btn("tl-prev", "skip-back-fill", false, "Start")
                     .on_click(cx.listener(|this, _, _, cx| this.seek(0.0, cx))),
             )
-            .child(
-                self.tl_tool_btn(
-                    "tl-play",
-                    if playing { "pause-fill" } else { "play-fill" },
-                    false,
-                    "Play / Pause",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
-            )
+            .child(play)
             .child(
                 self.tl_tool_btn("tl-next", "skip-forward-fill", false, "End")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let end = this.out_duration();
                         this.seek(end, cx)
                     })),
+            );
+        // Timecode: the playhead in large rolling digits, the length small beside it.
+        let timecode = h_flex()
+            .pl(px(10.))
+            .gap(px(6.))
+            .items_baseline()
+            .font_family(MONO)
+            .child(
+                div()
+                    .text_size(px(T_TITLE + 2.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT))
+                    .child(motion::roll_text(
+                        &self.labels.timecode,
+                        "timecode",
+                        fmt_time(self.playhead),
+                    )),
             )
             .child(
                 div()
-                    .w(px(72.))
-                    .ml_2()
-                    .font_family(MONO)
-                    .text_size(px(T_LABEL))
-                    .text_color(c(MUTED))
-                    .child(fmt_time(total)),
+                    .text_size(px(T_SMALL))
+                    .text_color(c(FAINT))
+                    .child(format!("/ {}", fmt_time(total))),
+            );
+        // Select and Cut share a well with a sliding keycap; adding things sits beside it.
+        let mode_btn = |id: &'static str, name: &'static str, on: bool, tip: &'static str| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .w(px(38.))
+                .rounded(px(R_CONTROL - 2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| {
+                    haptic::play(haptic::Haptic::Tick)
+                })
+                .child(icon(name, 15.0, if on { SIGNAL } else { FAINT }))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
+        };
+        let tools = h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(
+                h_flex()
+                    .relative()
+                    .p(px(3.))
+                    .gap(px(2.))
+                    .rounded(px(R_CONTROL + 1.))
+                    .sunken()
+                    .child(segment_pill(
+                        usize::from(tl_tool == TlTool::Cut),
+                        2,
+                        3.,
+                        2.,
+                        R_CONTROL - 2.,
+                    ))
+                    .child(
+                        mode_btn(
+                            "tl-select",
+                            "cursor-fill",
+                            tl_tool == TlTool::Select,
+                            "Select",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tl_tool = TlTool::Select;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        mode_btn("tl-cut", "scissors-fill", tl_tool == TlTool::Cut, "Cut (C)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tl_tool = TlTool::Cut;
+                                cx.notify();
+                            })),
+                    ),
             )
-            .child(div().flex_1())
+            .child(
+                self.tl_tool_btn("tl-text", "text-aa-fill", false, "Add text")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_text_clip(window, cx))),
+            )
+            // Camera layers only exist for recordings with a camera track. Its own key, apart
+            // from the tools: it adds a layer, it doesn't change what the pointer does.
+            .when(self.project.source.has_camera, |d| {
+                d.child(groove()).child(
+                    h_flex()
+                        .id("tl-camera-layer")
+                        .h(px(30.))
+                        .pl(px(8.))
+                        .pr(px(11.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(R_CONTROL))
+                        .raised()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                        .child(veil(R_CONTROL, Hover::Ink))
+                        .child(icon("camera-layer", 17.0, CLIP_CAMERA))
+                        .child(
+                            div()
+                                .text_size(px(T_SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT))
+                                .child("Camera"),
+                        )
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Add a camera layer at the playhead: its own layout and look",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.add_camera_clip(cx))),
+                )
+            });
+        let still_length = (!self.is_video() && self.project.mode == Mode::Motion).then(|| {
+            let secs = self.project.source.duration.round() as u32;
+            let next = match secs {
+                0..=3 => 5.0,
+                4..=5 => 8.0,
+                6..=8 => 10.0,
+                _ => 3.0,
+            };
+            div()
+                .id("still-length")
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(R_CONTROL))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(R_CONTROL, Hover::Raise))
+                .child(icon("clock-fill", 14.0, MUTED))
+                .child(
+                    div()
+                        .text_size(px(T_SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT))
+                        .child(motion::roll_text(
+                            &self.labels.still_length,
+                            "still-length-label",
+                            format!("{secs}s"),
+                        )),
+                )
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Motion length").build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |p| p.set_still_length(next));
+                    this.playhead = this.playhead.min(this.out_duration());
+                    this.tl_fit_pending = true;
+                }))
+        });
+        let scale = h_flex()
+            .gap(px(2.))
+            .items_center()
             .child(
                 self.tl_tool_btn("tl-undo", "arrow-u-up-left-fill", false, "Undo")
                     .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
@@ -444,69 +555,18 @@ impl Editor {
                 self.tl_tool_btn("tl-redo", "arrow-u-up-right-fill", false, "Redo")
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
-            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(ca(0xffffff14)))
-            .when(!self.is_video() && self.project.mode == Mode::Motion, |d| {
-                let secs = self.project.source.duration.round() as u32;
-                let next = match secs {
-                    0..=3 => 5.0,
-                    4..=5 => 8.0,
-                    6..=8 => 10.0,
-                    _ => 3.0,
-                };
-                d.child(
-                    div()
-                        .id("still-length")
-                        .h(px(28.))
-                        .px(px(10.))
-                        .mr_1()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                        .child(veil(8., Hover::Raise))
-                        .child(icon("clock-fill", 14.0, MUTED))
-                        .child(
-                            div()
-                                .text_size(px(T_SMALL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(TEXT))
-                                .child(motion::roll_text(
-                                    &self.labels.still_length,
-                                    "still-length-label",
-                                    format!("{secs}s"),
-                                )),
-                        )
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Motion length")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit(cx, |p| p.set_still_length(next));
-                            this.playhead = this.playhead.min(this.out_duration());
-                            this.tl_fit_pending = true;
-                        })),
-                )
-            })
+            .child(groove())
+            .children(still_length)
             .child(
-                self.tl_tool_btn("tl-zout", "magnifying-glass-minus-fill", false, "Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let pps = this.tl_px_per_sec / 1.25;
-                        this.set_tl_zoom(pps, cx);
-                    })),
-            )
-            .child(
-                // Same slider as the inspector: label left, zoom relative to "fit" right.
                 div()
                     .id("tl-zoom-slider")
                     .relative()
-                    .w(px(148.))
+                    .w(px(140.))
                     .child(self.track(bkey("tl-zoom", 0)))
                     .child(slider_body(
                         self.tl_zoom_frac(),
                         matches!(self.drag, Some(Drag::TlZoom)),
-                        "Zoom".into(),
+                        "Scale".into(),
                         self.tl_zoom_label().into(),
                     ))
                     .on_mouse_down(
@@ -516,14 +576,31 @@ impl Editor {
                             this.drag_tl_zoom(e.position, cx);
                         }),
                     ),
-            )
-            .child(
-                self.tl_tool_btn("tl-zin", "magnifying-glass-plus-fill", false, "Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let pps = this.tl_px_per_sec * 1.25;
-                        this.set_tl_zoom(pps, cx);
-                    })),
             );
+        h_flex()
+            .h(px(52.))
+            .w_full()
+            .px(px(8.))
+            .items_center()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .items_center()
+                    .child(transport)
+                    .child(timecode),
+            )
+            .child(tools)
+            .child(h_flex().flex_1().justify_end().child(scale))
+    }
+
+    pub fn timeline(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let total = self.out_duration();
+        let pps = self.tl_px_per_sec;
+        let toolbar = self.deck_footer(cx);
 
         // Ruler ticks.
         let step = if pps > 240.0 {
@@ -561,7 +638,7 @@ impl Editor {
                         .text_color(c(FAINT))
                         .child(label),
                 )
-                .child(div().w(px(1.)).h(px(3.)).bg(c(0x52525b)))
+                .child(div().w(px(1.)).h(px(3.)).bg(c(0x4a4a4a)))
         });
 
         // Zoom blocks.
@@ -591,11 +668,13 @@ impl Editor {
                     move |this, grab, cx| {
                         this.sel = Some(Sel::Zoom(i));
                         this.panel = Panel::Zoom;
+                        this.drawer_open = true;
                         this.begin_tl(TlDrag::ZoomMove { idx: i, grab }, cx);
                     },
                     move |this, left, cx| {
                         this.sel = Some(Sel::Zoom(i));
                         this.panel = Panel::Zoom;
+                        this.drawer_open = true;
                         this.begin_tl(TlDrag::ZoomResize { idx: i, left }, cx);
                     },
                     Some((Sel::Zoom(i), Popup::Zoom(i))),
@@ -640,6 +719,7 @@ impl Editor {
                                 haptic::tap();
                                 this.sel = Some(Sel::Zoom(i));
                                 this.panel = Panel::Zoom;
+                                this.drawer_open = true;
                                 this.pick_keyframe(i, side, cx);
                             }),
                         )
@@ -709,20 +789,24 @@ impl Editor {
                     self.x_of(cl.start),
                     (cl.end - cl.start) as f32 * pps,
                     clip_fill(CLIP_CAMERA),
-                    Some("layout-fill"),
-                    Some(layout_name(cl.layout).to_string()),
+                    Some("camera-layer"),
+                    Some(match cl.look {
+                        Some(_) => format!("{}  ·  own look", layout_name(cl.layout)),
+                        None => layout_name(cl.layout).to_string(),
+                    }),
                     matches!(self.sel, Some(Sel::CamClip(x)) if x == i),
                     cx,
                     move |this, grab, cx| {
                         this.sel = Some(Sel::CamClip(i));
                         this.panel = Panel::Camera;
+                        this.drawer_open = true;
                         this.begin_tl(TlDrag::ClipMove { idx: i, grab }, cx);
                     },
                     move |this, left, cx| {
                         this.sel = Some(Sel::CamClip(i));
                         this.begin_tl(TlDrag::ClipResize { idx: i, left }, cx);
                     },
-                    None,
+                    Some((Sel::CamClip(i), Popup::CameraLayer(i))),
                 )
             })
             .collect::<Vec<_>>();
@@ -764,11 +848,12 @@ impl Editor {
                     .top_0()
                     .w(px(w))
                     .h_full()
-                    .rounded(px(10.))
+                    .rounded(px(R_CONTROL))
                     .overflow_hidden()
-                    .border_2()
-                    .border_color(if sel { c(0xffffff) } else { ca(0x00000000) })
+                    .border_1()
+                    .border_color(if sel { raw(0xffffff) } else { ca(0xffffff1f) })
                     .bg(clip_sweep(SWEEP_VIDEO))
+                    .child(clip_texture(sel))
                     .children(wave)
                     .when(still, |d| {
                         d.child(
@@ -788,7 +873,7 @@ impl Editor {
                     })
                     .shadow(style::lift())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(6., Hover::Wash(raw(0xffffff))))
+                    .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
                     .when(!still, |d| {
                         d.child(
                             h_flex()
@@ -1016,7 +1101,7 @@ impl Editor {
             })
             .when(has_clips, |d| {
                 d.child(row(
-                    "Layout",
+                    "Camera",
                     div()
                         .relative()
                         .size_full()
@@ -1134,16 +1219,28 @@ impl Editor {
                             .top(px(4.))
                             .bottom(px(14.))
                             .w(px(2.))
-                            .bg(c(BLUE))
+                            .bg(c(SIGNAL))
+                            // The head: a round ember key with a dithered halo you can grab.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(-2.))
+                                    .left(px(-11.))
+                                    .size(px(24.))
+                                    .child(
+                                        dither::glow(0.8, c(SIGNAL).opacity(0.5))
+                                            .cell(2.)
+                                            .radius(12.),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .absolute()
                                     .top(px(4.))
-                                    .left(px(-6.))
-                                    .w(px(14.))
-                                    .h(px(18.))
-                                    .rounded(px(5.))
-                                    .raised_on(BLUE),
+                                    .left(px(-5.))
+                                    .size(px(12.))
+                                    .rounded_full()
+                                    .raised_on(SIGNAL),
                             ),
                     )
                     .children(cut_x.map(|x| {
@@ -1187,18 +1284,25 @@ impl Editor {
                     })),
             );
 
-        // Its own card under the canvas, like the inspector beside it.
+        // The deck: an island at the foot of the stage. The tracks sit in a tray cut into it,
+        // so clips read as tabs laid in a tray, and the controls ride underneath like a
+        // console's front edge.
         div().w_full().flex_none().px(px(12.)).pb(px(12.)).child(
             v_flex()
+                .relative()
                 .w_full()
-                .rounded(px(14.))
-                .bg(c(PANEL))
-                .border_1()
-                .border_color(ca(0xffffff0a))
-                .shadow(style::float())
-                .overflow_hidden()
-                .child(toolbar)
-                .child(tracks),
+                .rounded(px(R_SHEET))
+                .floating(PANEL)
+                .child(
+                    div()
+                        .mx(px(8.))
+                        .mt(px(8.))
+                        .rounded(px(R_SHEET - 8.))
+                        .sunken()
+                        .overflow_hidden()
+                        .child(tracks),
+                )
+                .child(toolbar),
         )
     }
 
@@ -1225,19 +1329,21 @@ impl Editor {
             .top(px(2.))
             .w(px(w.max(10.)))
             .bottom(px(2.))
-            .rounded(px(10.))
+            .rounded(px(R_CONTROL))
             .overflow_hidden()
-            .border_2()
+            .border_1()
             .border_color(if selected {
-                c(0xffffff)
+                raw(0xffffff)
             } else {
-                ca(0x00000000)
+                ca(0xffffff1f)
             })
             .bg(fill)
             .shadow(style::lift())
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(6., Hover::Wash(raw(0xffffff))))
+            // Printed sheen: dithered light along the top edge, a darker hatch at the foot.
+            .child(clip_texture(selected))
+            .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
             .child(
                 h_flex()
                     .absolute()
@@ -1343,6 +1449,7 @@ impl Editor {
         if let Some(i) = hit {
             self.sel = Some(Sel::Zoom(i));
             self.panel = Panel::Zoom;
+            self.drawer_open = true;
             cx.notify();
             return None;
         }
@@ -1377,6 +1484,7 @@ impl Editor {
         if let Some(i) = self.project.zoom.blocks.iter().position(|b| b.start == src) {
             self.sel = Some(Sel::Zoom(i));
             self.panel = Panel::Zoom;
+            self.drawer_open = true;
             return Some(i);
         }
         None
@@ -1454,21 +1562,88 @@ impl Editor {
                 end: end.max(t + 0.5),
                 layout: CameraLayout::Default,
                 variant: 0,
+                look: None,
             })
         });
         let idx = self.project.camera.clips.len() - 1;
         self.sel = Some(Sel::CamClip(idx));
         self.panel = Panel::Camera;
+        self.drawer_open = true;
+    }
+
+    /// Copy camera layer `i`, layout and look included, to start right where it ends. The
+    /// copy is clipped to the video's end; there must be at least half a second of room.
+    pub fn duplicate_camera_clip(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(c) = self.project.camera.clips.get(i).copied() else {
+            return;
+        };
+        let total = self.out_duration();
+        let len = c.end - c.start;
+        let (start, end) = (c.end, (c.end + len).min(total));
+        if end - start < 0.5 {
+            self.toast(
+                "No room after this layer for a copy. Shorten it or move it earlier first.".into(),
+                cx,
+            );
+            return;
+        }
+        self.edit(cx, |p| {
+            p.camera.clips.push(CameraClip { start, end, ..c });
+        });
+        self.sel = Some(Sel::CamClip(self.project.camera.clips.len() - 1));
     }
 }
 
 /// White pill shown inside a clip's trim edge.
+/// Trim handle: two short ridges, like the grip on a fader.
 fn trim_grip() -> Div {
+    h_flex()
+        .h(relative(0.42))
+        .gap(px(2.))
+        .child(
+            div()
+                .w(px(1.5))
+                .h_full()
+                .rounded_full()
+                .bg(raw(0xffffff).opacity(0.85)),
+        )
+        .child(
+            div()
+                .w(px(1.5))
+                .h_full()
+                .rounded_full()
+                .bg(raw(0xffffff).opacity(0.55)),
+        )
+}
+
+/// Texture laid over a clip's colour: dithered light along the top and a darker hatch at the
+/// foot, so clips read as physical tabs. A selected clip is lit a little brighter.
+fn clip_texture(selected: bool) -> Div {
+    let light = if selected { 0.42 } else { 0.28 };
     div()
-        .w(px(3.))
-        .h(relative(0.5))
-        .rounded_full()
-        .bg(ca(0xffffffe6))
+        .absolute()
+        .size_full()
+        .child(
+            dither::ramp(
+                dither_core::Direction::Down,
+                light,
+                0.0,
+                raw(0xffffff).opacity(0.35),
+            )
+            .cell(2.)
+            .radius(R_CONTROL),
+        )
+        .child(
+            dither::ramp(
+                dither_core::Direction::Up,
+                0.22,
+                0.0,
+                raw(0x000000).opacity(0.35),
+            )
+            .cell(2.)
+            .matrix(dither_core::Matrix::Bayer4)
+            .radius(R_CONTROL),
+        )
 }
 
 pub fn layout_name(l: CameraLayout) -> &'static str {
@@ -1479,4 +1654,13 @@ pub fn layout_name(l: CameraLayout) -> &'static str {
         CameraLayout::ShortForm => "Short-form",
         CameraLayout::SplitScreen => "Split Screen",
     }
+}
+
+/// A groove between groups of keys: a dark cut with a catch-light beside it.
+fn groove() -> Div {
+    h_flex()
+        .mx(px(6.))
+        .h(px(18.))
+        .child(div().w(px(1.)).h_full().bg(ca(0x00000059)))
+        .child(div().w(px(1.)).h_full().bg(ca(0xffffff0d)))
 }

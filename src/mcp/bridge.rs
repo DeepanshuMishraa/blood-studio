@@ -38,8 +38,12 @@ pub struct ProjectView {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum TargetRequest {
     /// The display under the pointer when `id` is omitted.
-    Display { id: Option<u32> },
-    Window { id: u32 },
+    Display {
+        id: Option<u32>,
+    },
+    Window {
+        id: u32,
+    },
     /// Display-local points. The display under the pointer is used when `display` is omitted.
     Area {
         display: Option<u32>,
@@ -50,7 +54,9 @@ pub enum TargetRequest {
     },
     /// An iPhone or iPad on a cable, by its id from `phones_list`. The first connected one when
     /// `id` is omitted.
-    Phone { id: Option<String> },
+    Phone {
+        id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -476,21 +482,13 @@ fn mutate(
 fn view(cx: &App, dir: PathBuf, live: bool) -> Result<ProjectView, String> {
     let project = if live {
         match find_editor(cx, Some(&dir)) {
-            Some(handle) => handle
-                .read(cx)
-                .map_err(|e| e.to_string())?
-                .project
-                .clone(),
+            Some(handle) => handle.read(cx).map_err(|e| e.to_string())?.project.clone(),
             None => store::load(&dir)?,
         }
     } else {
         store::load(&dir)?
     };
-    Ok(ProjectView {
-        dir,
-        live,
-        project,
-    })
+    Ok(ProjectView { dir, live, project })
 }
 
 fn with_editor<R>(
@@ -506,11 +504,7 @@ fn with_editor<R>(
         }
         .to_string()
     })?;
-    let dir = handle
-        .read(cx)
-        .map_err(|e| e.to_string())?
-        .dir
-        .clone();
+    let dir = handle.read(cx).map_err(|e| e.to_string())?.dir.clone();
     handle
         .update(cx, |ed, window, cx| f(ed, window, cx))
         .map_err(|e| e.to_string())?;

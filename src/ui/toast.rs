@@ -46,9 +46,11 @@ fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
         return;
     };
     let b = display.bounds();
+    // Toasts drop in at the top centre, under the menu bar, where the eye already is when a
+    // capture lands, rather than off in a corner.
     let origin = point(
-        b.origin.x + b.size.width - px(W + MARGIN),
-        b.origin.y + b.size.height - px(H + MARGIN),
+        b.origin.x + b.size.width / 2. - px(W / 2.),
+        b.origin.y + px(MARGIN + 24.),
     );
     let opts = WindowOptions {
         titlebar: None,
@@ -87,54 +89,85 @@ fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
 impl Render for Toast {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (badge, glyph) = match self.kind {
-            ToastKind::Success => (0x3f9142, "check"),
+            ToastKind::Success => (GREEN, "check"),
             ToastKind::Error => (DANGER, "x"),
-            ToastKind::Busy => (0x3f3f46, "scan-text"),
+            ToastKind::Busy => (SIGNAL, "scan-text"),
         };
+        let busy = matches!(self.kind, ToastKind::Busy);
         div()
             .size_full()
             .font_family(SANS)
             .flex()
-            .items_center()
-            .justify_end()
+            .items_start()
+            .justify_center()
             .p(px(12.))
             .child(
                 h_flex()
-                    .h(px(48.))
-                    .pl(px(16.))
-                    .pr(px(20.))
-                    .gap(px(12.))
+                    .relative()
+                    .h(px(44.))
+                    .pl(px(8.))
+                    .pr(px(18.))
+                    .gap(px(10.))
                     .items_center()
-                    .rounded(px(14.))
-                    .bg(c(0x0b0b0c))
-                    .border_1()
-                    .border_color(ca(0xffffff14))
-                    .shadow_md()
+                    .rounded_full()
+                    .overlaid(PANEL)
+                    // The status colour bleeds in from the left as dithered light.
                     .child(
                         div()
-                            .size(px(18.))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(px(120.))
+                            .child(
+                                dither::ramp(
+                                    dither_core::Direction::Left,
+                                    0.0,
+                                    0.32,
+                                    c(badge).opacity(0.45),
+                                )
+                                .cell(2.)
+                                .radius(22.),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(28.))
                             .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(c(badge))
-                            .child(icon(glyph, 11.0, 0x0b0b0c)),
+                            .when(!busy, |d| d.raised_on(badge))
+                            .when(busy, |d| {
+                                d.sunken().child(
+                                    dither::field(dither_core::Field::Ripple, 1.0, c(SIGNAL))
+                                        .cell(1.5)
+                                        .radius(14.),
+                                )
+                            })
+                            .child(icon(glyph, 13.0, if busy { TEXT } else { 0xffffff })),
                     )
                     .child(
                         div()
                             .max_w(px(250.))
                             .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(0xd4d4d8))
+                            .text_color(c(TEXT))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(self.msg.clone()),
                     )
+                    // Drops from under the menu bar and settles a hair past its rest point.
                     .with_animation(
                         "toast-in",
-                        Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                        |d, t| d.opacity(t).mt(px(10.0 * (1.0 - t))),
+                        Animation::new(Duration::from_millis(280)).with_easing(|t| {
+                            let s = 1.2;
+                            let t = t - 1.0;
+                            1.0 + t * t * ((s + 1.0) * t + s)
+                        }),
+                        |d, t| d.opacity(t.min(1.0)).mt(px(-14.0 * (1.0 - t))),
                     ),
             )
     }

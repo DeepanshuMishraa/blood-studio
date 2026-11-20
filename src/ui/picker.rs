@@ -6,7 +6,6 @@ use super::*;
 use crate::media::{RecordOptions, Target};
 use crate::screens::{self, Rect, Screen, WindowInfo};
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,12 +34,12 @@ pub struct PickJob {
 }
 
 // Overlay tokens: fixed, not theme-mapped. The overlay sits on arbitrary screen content.
-const TINT: u32 = 0x3478f659;
+const TINT: u32 = 0xff7a3d33;
 /// Hairline just inside the hovered window's edge.
-const WINDOW_EDGE: u32 = 0xffffff59;
+const WINDOW_EDGE: u32 = 0xff7a3de6;
 /// Close to macOS window corners, so the tint doesn't poke past them.
 const WINDOW_RADIUS: f32 = 16.0;
-const PILL: u32 = 0x161618eb;
+const PILL: u32 = 0x1a1714f0;
 const PILL_EDGE: u32 = 0xffffff1a;
 const ON_PILL: u32 = 0xffffff;
 const ON_PILL_DIM: u32 = 0xffffff8c;
@@ -333,7 +332,9 @@ impl Overlay {
             let r = d.rect(screen);
             if r.w < MIN_AREA || r.h < MIN_AREA {
                 if s.job.purpose == PickPurpose::Text {
-                    crate::media::log_ocr_event("picker: release ignored; selection smaller than minimum");
+                    crate::media::log_ocr_event(
+                        "picker: release ignored; selection smaller than minimum",
+                    );
                 }
                 cx.notify();
                 return;
@@ -360,17 +361,26 @@ fn pill() -> Div {
         .px(px(12.))
         .gap(px(7.))
         .items_center()
-        .rounded(px(9.))
+        .rounded_full()
         .bg(hex(PILL))
         .border_1()
         .border_color(hex(PILL_EDGE))
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.28),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(14.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(vec![
+            BoxShadow {
+                color: hsla(0., 0., 1., 0.08),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.35),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(18.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ])
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hex(0xffffffff))
@@ -395,7 +405,7 @@ fn pointer_tip(p: (f32, f32), text: &'static str) -> impl IntoElement {
             pill()
                 .h(px(26.))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(px(R_CONTROL))
                 .text_size(px(12.))
                 .child(text),
         )
@@ -448,17 +458,31 @@ fn caption(
 
 /// The dragged area: dashed outline, eight handles, and its pixel size underneath.
 fn area_frame(r: Rect, scale: f32, screen_h: f32) -> impl IntoElement {
-    const KNOB: f32 = 9.0;
-    let knob = |x: f32, y: f32| {
+    // Crop marks: an L at each corner, like a viewfinder, instead of round knobs.
+    const ARM: f32 = 16.0;
+    const T: f32 = 3.0;
+    let mark = |x: f32, y: f32, right: bool, down: bool| {
+        let (hx, vy) = (
+            if right {
+                x - ARM + T / 2.0
+            } else {
+                x - T / 2.0
+            },
+            if down { y - ARM + T / 2.0 } else { y - T / 2.0 },
+        );
+        let bar = |l: f32, t: f32, w: f32, h: f32| {
+            div()
+                .absolute()
+                .left(px(l))
+                .top(px(t))
+                .w(px(w))
+                .h(px(h))
+                .rounded_full()
+                .bg(hex(0xffffffff))
+        };
         div()
-            .absolute()
-            .left(px(x - KNOB / 2.0))
-            .top(px(y - KNOB / 2.0))
-            .size(px(KNOB))
-            .rounded_full()
-            .bg(hex(0x111113ff))
-            .border(px(1.5))
-            .border_color(hex(0xffffffff))
+            .child(bar(hx, y - T / 2.0, ARM, T))
+            .child(bar(x - T / 2.0, vy, T, ARM))
     };
     let (w, h) = (r.w, r.h);
     let readout = |label: &'static str, v: f32| {
@@ -493,19 +517,14 @@ fn area_frame(r: Rect, scale: f32, screen_h: f32) -> impl IntoElement {
                 .top(px(r.y))
                 .w(px(w))
                 .h(px(h))
-                .border(px(1.5))
-                .border_dashed()
-                .border_color(hex(0xffffffeb)),
+                .border(px(1.))
+                .border_color(hex(0xff7a3dd9)),
         )
         .children([
-            knob(r.x, r.y),
-            knob(r.x + w / 2.0, r.y),
-            knob(r.x + w, r.y),
-            knob(r.x, r.y + h / 2.0),
-            knob(r.x + w, r.y + h / 2.0),
-            knob(r.x, r.y + h),
-            knob(r.x + w / 2.0, r.y + h),
-            knob(r.x + w, r.y + h),
+            mark(r.x, r.y, false, false),
+            mark(r.x + w, r.y, true, false),
+            mark(r.x, r.y + h, false, true),
+            mark(r.x + w, r.y + h, true, true),
         ])
         .child(
             div()
@@ -586,7 +605,7 @@ impl Render for Overlay {
                             .h(px(r.h))
                             .rounded(px(WINDOW_RADIUS))
                             .bg(hex(TINT))
-                            .border_1()
+                            .border_2()
                             .border_color(hex(WINDOW_EDGE))
                             .with_animation(
                                 ("hover", id as usize),

@@ -33,6 +33,11 @@ struct Sample {
 }
 
 const HZ: f64 = 240.0;
+/// Time constant of the pre-filter on the raw pointer path, in seconds.
+const PRE_TAU: f32 = 0.025;
+/// Time constant of each camera-follow stage, in seconds. Two stages of 0.25 s lag about as
+/// much as the old single 0.45 s stage, but start and stop gently.
+const FOLLOW_TAU: f32 = 0.25;
 
 pub struct CursorTrack {
     pub raw: Vec<Pt>,
@@ -120,10 +125,21 @@ impl CursorTrack {
             vy: 0.0,
         };
         let mut f = (x0, y0);
+        let mut g = (x0, y0);
+        let mut aim = (x0, y0);
+        // Pointer events arrive at the mouse's report rate and jitter by a point or two; a
+        // short low-pass turns the stepped path into a continuous one before the spring sees it.
+        let pre = 1.0 - (-dt / PRE_TAU).exp();
+        // Camera follow: two low-pass stages in a row (critically damped), so a pan gathers
+        // pace and settles instead of leaving at full speed.
+        let cam = 1.0 - (-dt / FOLLOW_TAU).exp();
         self.smooth = Vec::with_capacity(n);
         self.follow = Vec::with_capacity(n);
         for i in 0..n {
-            let (tx, ty) = self.raw_at(i as f64 / HZ);
+            let (rx, ry) = self.raw_at(i as f64 / HZ);
+            aim.0 += (rx - aim.0) * pre;
+            aim.1 += (ry - aim.1) * pre;
+            let (tx, ty) = aim;
             // Sub-step for stability at high stiffness.
             for _ in 0..2 {
                 let h = dt / 2.0;
@@ -134,10 +150,10 @@ impl CursorTrack {
                 s.x += s.vx * h;
                 s.y += s.vy * h;
             }
-            // Camera follow: exponential low-pass, tau ~0.45 s.
-            let a = 1.0 - (-dt / 0.45).exp();
-            f.0 += (s.x - f.0) * a;
-            f.1 += (s.y - f.1) * a;
+            g.0 += (s.x - g.0) * cam;
+            g.1 += (s.y - g.1) * cam;
+            f.0 += (g.0 - f.0) * cam;
+            f.1 += (g.1 - f.1) * cam;
             self.smooth.push(s);
             self.follow.push(f);
         }
@@ -286,6 +302,53 @@ mod tests {
             ..CursorMotion::DEFAULT
         });
         assert!(light.at(0.2).unwrap().0 > heavy.at(0.2).unwrap().0);
+    }
+
+    /// Speed (normalised units per second) of `pos` at `t`, by central difference.
+    fn speed(pos: impl Fn(f64) -> f32, t: f64) -> f32 {
+        let h = 1.0 / 480.0;
+        ((pos(t + h) - pos(t - h)) / (2.0 * h) as f32).abs()
+    }
+
+    #[test]
+    fn camera_follow_eases_into_a_pan() {
+        // The pointer jumps across the screen. The camera must not leave at full speed: it
+        // gathers pace, peaks, then settles, so a pan reads as a glide rather than a jolt.
+        let mut t = track(&[
+            (0.0, 10.0, 50.0, "move"),
+            (1.0, 10.0, 50.0, "move"),
+            (1.01, 90.0, 50.0, "move"),
+        ]);
+        t.rebuild(CursorMotion::DEFAULT);
+        let fx = |s: f64| t.follow_at(s).unwrap().0;
+        let peak = (0..300)
+            .map(|i| speed(fx, 1.0 + i as f64 / 200.0))
+            .fold(0.0f32, f32::max);
+        let early = speed(fx, 1.02);
+        assert!(early < peak * 0.35, "leaves at {early}, peaks at {peak}");
+        assert!(
+            (fx(5.0) - 0.9).abs() < 0.01,
+            "settles on the pointer, got {}",
+            fx(5.0)
+        );
+    }
+
+    #[test]
+    fn default_cursor_glides_without_overshoot() {
+        // A flick across the screen: the smoothed cursor arrives without sailing past the
+        // target and bouncing back, and takes a beat to get there.
+        let mut t = track(&[
+            (0.0, 10.0, 50.0, "move"),
+            (0.5, 10.0, 50.0, "move"),
+            (0.51, 90.0, 50.0, "move"),
+        ]);
+        t.rebuild(CursorMotion::DEFAULT);
+        let max = (0..800)
+            .map(|i| t.at(0.5 + i as f64 / 400.0).unwrap().0)
+            .fold(0.0f32, f32::max);
+        assert!(max <= 0.9 + 0.004, "overshoots to {max}");
+        let x = |s: f64| t.at(s).unwrap().0;
+        assert!(x(0.6) < 0.8, "arrives too abruptly: {} after 0.1s", x(0.6));
     }
 
     #[test]

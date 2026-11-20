@@ -9,6 +9,19 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/cue "$APP/Contents/MacOS/cue"
 cp target/release/cue-helper "$APP/Contents/MacOS/cue-helper"
 cp -R assets "$APP/Contents/Resources/assets"
+
+# Turn the source artwork into the multi-resolution icon macOS expects in an app bundle.
+ICONSET=target/Cue.iconset
+rm -rf "$ICONSET"
+mkdir -p "$ICONSET"
+ICON_SOURCE="assets/app.icon/Assets/Curious Mascot Recording Icon.png"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$ICON_SOURCE" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  doubled=$((size * 2))
+  sips -z "$doubled" "$doubled" "$ICON_SOURCE" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Cue.icns"
+rm -rf "$ICONSET"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -16,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Cue</string>
 <key>CFBundleIdentifier</key><string>dev.dipxsy.cue</string>
 <key>CFBundleExecutable</key><string>cue</string>
+<key>CFBundleIconFile</key><string>Cue.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>

@@ -10,7 +10,6 @@ use crate::export;
 use crate::preview::{Previewer, Request};
 use crate::project::{Project, SourceKind};
 use crate::store;
-use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,7 +57,6 @@ pub struct PreviewCard {
     pinned: bool,
     /// Delete was pressed once; the next press deletes. Reset when the pointer leaves.
     confirm_delete: bool,
-    delete_text: gpui_motion_kit::TextMotionState,
     /// Last moment the card was hovered or shown; it closes LINGER after this.
     last_active: Instant,
     /// Set when the exit animation started; the window closes EXIT later.
@@ -140,7 +138,6 @@ pub fn show(dir: PathBuf, cx: &mut App) {
             hovered: false,
             pinned: false,
             confirm_delete: false,
-            delete_text: Default::default(),
             last_active: Instant::now(),
             closing: None,
             error: None,
@@ -306,41 +303,51 @@ impl PreviewCard {
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        // A round key in the dock. Always dark glass over the picture, whatever the theme.
         div()
             .id(id)
             .size(px(30.))
-            .rounded(px(9.))
+            .rounded(px(8.))
             .flex()
             .items_center()
             .justify_center()
-            .raised_on(if active { 0xffffff } else { 0xe8e8e8 })
+            .bg(raw(if active { 0x3a3a3a } else { 0x262626 }))
+            .border_1()
+            .border_color(raw(0xffffff).opacity(0.14))
+            .shadow(style::lift())
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(9., Hover::Wash(c(0x18181b))))
-            .child(icon(name, 14.0, 0x18181b))
+            .child(veil(8., Hover::Wash(raw(0xffffff))))
+            .child(
+                svg()
+                    .path(format!("icons/{name}.svg"))
+                    .size(px(14.))
+                    .text_color(raw(if active { SIGNAL } else { 0xeeeeee })),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 f(this, window, cx)
             }))
     }
 
+    /// The dock's wide key.
     fn pill(id: &'static str, content: AnyElement) -> Stateful<Div> {
         div()
             .id(id)
-            .w(px(112.))
-            .h(px(36.))
-            .rounded(px(10.))
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(8.))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(7.))
-            .raised_on(0xe4e4e7)
+            .gap(px(6.))
+            .raised_on(SIGNAL)
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .text_size(px(T_LABEL))
+            .text_size(px(T_BODY))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(0x18181b))
-            .child(veil(10., Hover::Wash(c(0x18181b))))
+            .text_color(c(ON_ACCENT))
+            .child(veil(8., Hover::Wash(raw(0xffffff))))
             .child(content)
     }
 }
@@ -349,7 +356,8 @@ impl Render for PreviewCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_controls = self.hovered || self.pinned;
         let copy_label: AnyElement = h_row()
-            .child(icon("copy", 15.0, 0x18181b))
+            .gap(px(5.))
+            .child(icon("copy", 13.0, ON_ACCENT))
             .child("Copy")
             .into_any_element();
         let confirm = self.confirm_delete;
@@ -358,8 +366,8 @@ impl Render for PreviewCard {
             .font_family(SANS)
             .relative()
             .size_full()
-            .rounded(px(14.))
-            .bg(c(0x18181b))
+            .rounded(px(R_PLATE))
+            .bg(c(BASE))
             .cursor_pointer()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
@@ -375,7 +383,7 @@ impl Render for PreviewCard {
                     img(p)
                         .absolute()
                         .size_full()
-                        .rounded(px(14.))
+                        .rounded(px(R_PLATE))
                         .object_fit(ObjectFit::Cover),
                 )
             })
@@ -384,7 +392,7 @@ impl Render for PreviewCard {
                     img(f)
                         .absolute()
                         .size_full()
-                        .rounded(px(14.))
+                        .rounded(px(R_PLATE))
                         .object_fit(ObjectFit::Cover),
                 )
             })
@@ -416,68 +424,45 @@ impl Render for PreviewCard {
                         .right(px(14.))
                         .h(px(3.))
                         .rounded_full()
-                        .bg(ca(0xffffff38))
+                        .bg(raw(0x000000).opacity(0.35))
                         .child(
                             div()
                                 .h_full()
                                 .w(relative(self.progress))
                                 .rounded_full()
-                                .bg(c(0xffffff)),
+                                .bg(c(SIGNAL)),
                         ),
                 )
             })
             .when(show_controls, |d| {
+                // Hovering lifts a soft shade along the bottom edge, under the dock only, and
+                // raises the dock: one row of keys with Copy, the likely next step, as the ember
+                // key. The picture above stays clear.
                 d.child(
-                    // Darken toward the bottom, like the reference card.
                     div()
                         .absolute()
-                        .size_full()
-                        .rounded(px(14.))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(relative(0.5))
+                        .rounded_b(px(R_PLATE))
                         .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(ca(0x18181b8c), 0.0),
-                            linear_color_stop(ca(0x09090bd9), 1.0),
-                        )),
-                )
-                .child(
-                    v_col()
-                        .absolute()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.))
-                        .child(Self::pill("pc-copy", copy_label).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.copy(cx)
-                            },
-                        )))
-                        .child(
-                            Self::pill(
-                                "pc-delete",
-                                h_row()
-                                    .when(!confirm, |d| d.child(icon("trash", 15.0, 0x18181b)))
-                                    .child(motion::morph_text(
-                                        &self.delete_text,
-                                        "pc-delete-label",
-                                        if confirm { "Confirm" } else { "Delete" },
-                                    ))
-                                    .into_any_element(),
-                            )
-                            .when(confirm, |d| d.raised_on(0x9b1c1c).text_color(c(0xfde2e2)))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.delete(window, cx)
-                                },
-                            )),
+                            0.,
+                            linear_color_stop(raw(0x000000).opacity(0.55), 0.),
+                            linear_color_stop(raw(0x000000).opacity(0.0), 1.),
+                        ))
+                        .with_animation(
+                            "shade-in",
+                            Animation::new(Duration::from_millis(180))
+                                .with_easing(ease_out_quint()),
+                            |d, t| d.opacity(t),
                         ),
                 )
                 .child(
                     div()
                         .absolute()
                         .top(px(8.))
-                        .left(px(8.))
+                        .right(px(8.))
                         .child(Self::corner(
                             "pc-close",
                             "x",
@@ -487,10 +472,20 @@ impl Render for PreviewCard {
                         )),
                 )
                 .child(
-                    div()
+                    h_row()
                         .absolute()
-                        .top(px(8.))
+                        .left(px(8.))
                         .right(px(8.))
+                        .bottom(px(8.))
+                        .gap(px(5.))
+                        .justify_center()
+                        .child(Self::corner(
+                            "pc-edit",
+                            "pencil",
+                            false,
+                            |this, window, cx| this.open_editor(window, cx),
+                            cx,
+                        ))
                         .child(Self::corner(
                             "pc-pin",
                             if self.pinned { "pin-off" } else { "pin" },
@@ -500,26 +495,13 @@ impl Render for PreviewCard {
                                 cx.notify();
                             },
                             cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(8.))
-                        .left(px(8.))
-                        .child(Self::corner(
-                            "pc-edit",
-                            "pencil",
-                            false,
-                            |this, window, cx| this.open_editor(window, cx),
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(8.))
-                        .right(px(8.))
+                        ))
+                        .child(Self::pill("pc-copy", copy_label).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.copy(cx)
+                            },
+                        )))
                         .child(Self::corner(
                             "pc-reveal",
                             "folder",
@@ -531,7 +513,31 @@ impl Render for PreviewCard {
                                     .spawn();
                             },
                             cx,
-                        )),
+                        ))
+                        .child(
+                            Self::corner(
+                                "pc-delete",
+                                if confirm { "check" } else { "trash" },
+                                false,
+                                |this, window, cx| this.delete(window, cx),
+                                cx,
+                            )
+                            .when(confirm, |d| d.bg(c(DANGER)))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(if confirm {
+                                    "Click again to delete"
+                                } else {
+                                    "Delete"
+                                })
+                                .build(window, cx)
+                            }),
+                        )
+                        .with_animation(
+                            "dock-in",
+                            Animation::new(Duration::from_millis(220))
+                                .with_easing(ease_out_quint()),
+                            |d, t| d.opacity(t).bottom(px(2. + 6. * t)),
+                        ),
                 )
             })
             .when_some(self.error.clone(), |d, e| {
@@ -542,7 +548,7 @@ impl Render for PreviewCard {
                         .right(px(8.))
                         .bottom(px(44.))
                         .p(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(R_CONTROL))
                         .bg(ca(0x7f1d1df0))
                         .text_size(px(T_SMALL))
                         .text_color(c(TEXT))
@@ -554,7 +560,7 @@ impl Render for PreviewCard {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(14.))
+                    .rounded(px(R_PLATE))
                     .border_1()
                     .border_color(ca(0xffffff26)),
             )
@@ -583,8 +589,4 @@ impl Render for PreviewCard {
 
 fn h_row() -> Div {
     div().flex().flex_row().items_center().gap(px(7.))
-}
-
-fn v_col() -> Div {
-    div().flex().flex_col()
 }

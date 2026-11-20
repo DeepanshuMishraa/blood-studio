@@ -105,9 +105,7 @@ fn mcp_disabled() -> bool {
 fn bind() -> std::io::Result<TcpListener> {
     let listener = match TcpListener::bind(("127.0.0.1", DEFAULT_PORT)) {
         Ok(listener) => listener,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            TcpListener::bind(("127.0.0.1", 0))?
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => TcpListener::bind(("127.0.0.1", 0))?,
         Err(e) => return Err(e),
     };
     // tokio takes over the socket; it must not stay in blocking mode.
@@ -127,7 +125,10 @@ async fn serve(listener: TcpListener, bridge: Bridge, port: u16) {
     bridge.port.store(port, Ordering::Relaxed);
     PORT.store(port, Ordering::Relaxed);
     match discovery::write(port) {
-        Ok(path) => println!("MCP listening on http://127.0.0.1:{port}/mcp ({})", path.display()),
+        Ok(path) => println!(
+            "MCP listening on http://127.0.0.1:{port}/mcp ({})",
+            path.display()
+        ),
         Err(e) => eprintln!("MCP is listening on {port} but the discovery file failed: {e}"),
     };
     let service = StreamableHttpService::new(
@@ -154,11 +155,7 @@ async fn serve(listener: TcpListener, bridge: Bridge, port: u16) {
 }
 
 /// Refuse a browser page on another site. Loopback clients send no token.
-async fn authorize(
-    headers: HeaderMap,
-    request: axum::extract::Request,
-    next: Next,
-) -> Response {
+async fn authorize(headers: HeaderMap, request: axum::extract::Request, next: Next) -> Response {
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok());
@@ -224,7 +221,13 @@ mod tests {
         ] {
             assert!(loopback_authority(ok), "{ok}");
         }
-        for bad in ["evil.example", "127.0.0.1.evil.test", "http://example.com", "", "0.0.0.0"] {
+        for bad in [
+            "evil.example",
+            "127.0.0.1.evil.test",
+            "http://example.com",
+            "",
+            "0.0.0.0",
+        ] {
             assert!(!loopback_authority(bad), "{bad}");
         }
     }

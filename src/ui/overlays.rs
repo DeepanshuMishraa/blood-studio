@@ -8,7 +8,6 @@ use crate::project::Fill;
 use crate::project::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Rgb {
     let h = (h.rem_euclid(1.0)) * 6.0;
@@ -211,7 +210,7 @@ impl Editor {
         let hue_bar = h_flex()
             .absolute()
             .size_full()
-            .rounded(px(6.))
+            .rounded(px(R_CONTROL))
             .overflow_hidden()
             .children((0..6).map(|i| {
                 div().flex_1().h_full().bg(linear_gradient(
@@ -229,18 +228,15 @@ impl Editor {
                 .w(px(220.))
                 .gap_2()
                 .p_3()
-                .rounded(px(12.))
-                .bg(c(0x0c0c0e))
-                .border_1()
-                .border_color(ca(HAIRLINE))
-                .shadow_lg()
+                .rounded(px(R_PLATE - 2.))
+                .floating(PANEL)
                 .child(
                     div()
                         .id("picker-sv")
                         .relative()
                         .w_full()
                         .h(px(140.))
-                        .rounded(px(8.))
+                        .rounded(px(R_CONTROL))
                         .overflow_hidden()
                         .cursor_crosshair()
                         .bg(raw(hue_col.u32()))
@@ -265,7 +261,8 @@ impl Editor {
                                 .size(px(12.))
                                 .rounded_full()
                                 .border_2()
-                                .border_color(c(0xffffff)),
+                                .border_color(c(0xffffff))
+                                .shadow(style::lift()),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -295,6 +292,7 @@ impl Editor {
                                 .rounded_full()
                                 .border_2()
                                 .border_color(c(0xffffff))
+                                .shadow(style::lift())
                                 .bg(raw(hue_col.u32())),
                         )
                         .on_mouse_down(
@@ -361,13 +359,13 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(8.))
-            .rounded(px(6.))
+            .rounded(px(R_CONTROL))
             .text_size(px(T_LABEL))
             .text_color(c(fg))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(6., Hover::Ink))
+                    .child(veil(R_CONTROL, Hover::Ink))
             })
             .children(lead.map(|i| icon(i, 14.0, icon_fg)))
             .child(div().flex_1().whitespace_nowrap().child(label.to_string()))
@@ -384,13 +382,112 @@ impl Editor {
             })
     }
 
+    /// Hover handler for a submenu row: resting on it opens `sub`, as a Mac menu does.
+    fn open_sub(
+        &self,
+        sub: Popup,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered && this.menu.is_some() && this.menu != Some(sub) {
+                this.menu = Some(sub);
+                cx.notify();
+            }
+        })
+    }
+
+    /// Hover handler for a plain row of menu `parent`: moving onto it closes any open submenu.
+    fn back_to(
+        &self,
+        parent: Popup,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered && this.menu.is_some() && this.menu != Some(parent) {
+                this.menu = Some(parent);
+                cx.notify();
+            }
+        })
+    }
+
+    /// Right-click menu of a camera layer on the timeline.
+    fn camera_layer_menu(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let own = self
+            .project
+            .camera
+            .clips
+            .get(i)
+            .is_some_and(|c| c.look.is_some());
+        let row = |id: &'static str,
+                   ic: &'static str,
+                   label: &str,
+                   on: bool,
+                   key: Option<&'static str>,
+                   danger: bool| {
+            let trailing = key.map(Trailing::Key).unwrap_or(Trailing::None);
+            self.menu_row(id, Some(ic), label, on, false, trailing, danger)
+        };
+        self.popup(220.0)
+            .child(
+                row("cl-edit", "settings-2", "Edit layer", true, None, false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.sel = Some(Sel::CamClip(i));
+                        this.panel = Panel::Camera;
+                        this.drawer_open = true;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                row(
+                    "cl-match",
+                    "rotate-ccw",
+                    "Match video look",
+                    own,
+                    None,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.edit(cx, |p| {
+                        if let Some(c) = p.camera.clips.get_mut(i) {
+                            c.look = None;
+                        }
+                    });
+                })),
+            )
+            .child(
+                row("cl-dup", "copy", "Duplicate", true, None, false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.duplicate_camera_clip(i, cx);
+                    },
+                )),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row("cl-delete", "trash", "Delete", true, Some("⌫"), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.sel = None;
+                        this.edit(cx, |p| {
+                            if i < p.camera.clips.len() {
+                                p.camera.clips.remove(i);
+                            }
+                        });
+                    },
+                )),
+            )
+    }
+
     /// Menu surface. Position it with `place`, which keeps it inside the window.
     fn popup(&self, w: f32) -> Div {
         v_flex()
             .w(px(w))
-            .p(px(4.))
-            .rounded(px(10.))
-            .floating(0x1a1a1a)
+            .p(px(5.))
+            .rounded(px(R_PLATE - 2.))
+            .floating(0x1c1c1c)
             .occlude()
     }
 
@@ -404,7 +501,7 @@ impl Editor {
     }
 
     fn menu_sep() -> Div {
-        div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ca(HAIRLINE))
+        div().h(px(1.)).mx(px(10.)).my(px(5.)).bg(ca(HAIRLINE))
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -476,9 +573,9 @@ impl Editor {
                             .px_2()
                             .gap_2()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(px(R_CONTROL))
                             .cursor_pointer()
-                            .child(veil(6., Hover::Ink))
+                            .child(veil(R_CONTROL, Hover::Ink))
                             .child(icon(ic, 14.0, MUTED))
                             .child(div().text_size(px(T_BODY)).child(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -489,7 +586,11 @@ impl Editor {
                 out.push(Self::place(mx - 40.0, my - 150.0, p));
             }
             Popup::Segment(i) => {
-                out.push(Self::place(mx, my, self.segment_menu(i, cx)));
+                out.push(Self::place(
+                    mx,
+                    my,
+                    motion::pop_in(("seg-menu", i), self.segment_menu(i, cx)),
+                ));
             }
             Popup::Speed(i) => {
                 let cur = self.project.segments.get(i).map(|s| s.speed).unwrap_or(1.0);
@@ -518,11 +619,26 @@ impl Editor {
                         })),
                     );
                 }
-                out.push(Self::place(mx, my, self.segment_menu(i, cx)));
-                out.push(Self::place(mx + 216.0, my, p));
+                out.push(Self::place(
+                    mx,
+                    my,
+                    motion::pop_in(("seg-menu", i), self.segment_menu(i, cx)),
+                ));
+                out.push(Self::place(mx + 216.0, my, slide_in(("speed-sub", i), p)));
             }
             Popup::Zoom(i) => {
-                out.push(Self::place(mx, my, self.zoom_menu(i, cx)));
+                out.push(Self::place(
+                    mx,
+                    my,
+                    motion::pop_in(("zoom-menu", i), self.zoom_menu(i, cx)),
+                ));
+            }
+            Popup::CameraLayer(i) => {
+                out.push(Self::place(
+                    mx,
+                    my,
+                    motion::pop_in(("cam-menu", i), self.camera_layer_menu(i, cx)),
+                ));
             }
             Popup::Easing(i) => {
                 let cur = self.project.zoom.blocks.get(i).map(|b| b.easing);
@@ -536,8 +652,12 @@ impl Editor {
                             })),
                     );
                 }
-                out.push(Self::place(mx, my, self.zoom_menu(i, cx)));
-                out.push(Self::place(mx + 238.0, my, p));
+                out.push(Self::place(
+                    mx,
+                    my,
+                    motion::pop_in(("zoom-menu", i), self.zoom_menu(i, cx)),
+                ));
+                out.push(Self::place(mx + 238.0, my, slide_in(("easing-sub", i), p)));
             }
         }
         out
@@ -561,6 +681,7 @@ impl Editor {
                     Trailing::Submenu,
                     false,
                 )
+                .on_hover(self.open_sub(Popup::Speed(i), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = Some(Popup::Speed(i));
                     cx.notify();
@@ -569,6 +690,7 @@ impl Editor {
             .child(Self::menu_sep())
             .child(
                 self.menu_item("sg-hide", "Hide cursor", true, hidden, None, false)
+                    .on_hover(self.back_to(Popup::Segment(i), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.edit(cx, |p| {
@@ -587,6 +709,7 @@ impl Editor {
                     Some("C"),
                     false,
                 )
+                .on_hover(self.back_to(Popup::Segment(i), cx))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     this.split_at_playhead(cx);
@@ -595,6 +718,7 @@ impl Editor {
             .child(Self::menu_sep())
             .child(
                 self.menu_item("sg-clear", "Clear trims", trimmed, false, None, false)
+                    .on_hover(self.back_to(Popup::Segment(i), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.edit(cx, |p| p.clear_trims(i));
@@ -602,6 +726,7 @@ impl Editor {
             )
             .child(
                 self.menu_item("sg-next", "Merge with next", i + 1 < n, false, None, false)
+                    .on_hover(self.back_to(Popup::Segment(i), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.edit(cx, |p| {
@@ -611,6 +736,7 @@ impl Editor {
             )
             .child(
                 self.menu_item("sg-prev", "Merge with previous", i > 0, false, None, false)
+                    .on_hover(self.back_to(Popup::Segment(i), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.edit(cx, |p| {
@@ -621,6 +747,7 @@ impl Editor {
             .child(Self::menu_sep())
             .child(
                 self.menu_item("sg-remove", "Delete", n > 1, false, Some("⌫"), true)
+                    .on_hover(self.back_to(Popup::Segment(i), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.edit(cx, |p| {
@@ -656,6 +783,7 @@ impl Editor {
                     None,
                     false,
                 )
+                .on_hover(self.back_to(Popup::Zoom(i), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.edit(cx, |p| {
@@ -675,6 +803,7 @@ impl Editor {
                     Trailing::Submenu,
                     false,
                 )
+                .on_hover(self.open_sub(Popup::Easing(i), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = Some(Popup::Easing(i));
                     cx.notify();
@@ -682,12 +811,12 @@ impl Editor {
             )
             .child(Self::menu_sep())
             .child(
-                row("zm-copy", "copy", "Copy effects", true, Some("⌘C"), false).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                row("zm-copy", "copy", "Copy effects", true, Some("⌘C"), false)
+                    .on_hover(self.back_to(Popup::Zoom(i), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.copy_zoom(i, cx);
-                    }),
-                ),
+                    })),
             )
             .child(
                 row(
@@ -698,6 +827,7 @@ impl Editor {
                     Some("⌘V"),
                     false,
                 )
+                .on_hover(self.back_to(Popup::Zoom(i), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.paste_zoom(i, cx);
@@ -713,6 +843,7 @@ impl Editor {
                     None,
                     false,
                 )
+                .on_hover(self.back_to(Popup::Zoom(i), cx))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     this.restore_click_zooms(cx);
@@ -731,6 +862,7 @@ impl Editor {
                     None,
                     false,
                 )
+                .on_hover(self.back_to(Popup::Zoom(i), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.edit(cx, |p| {
@@ -749,6 +881,7 @@ impl Editor {
                     None,
                     false,
                 )
+                .on_hover(self.back_to(Popup::Zoom(i), cx))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     this.sel = None;
@@ -757,13 +890,13 @@ impl Editor {
             )
             .child(Self::menu_sep())
             .child(
-                row("zm-delete", "trash", "Delete", true, Some("⌫"), true).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                row("zm-delete", "trash", "Delete", true, Some("⌫"), true)
+                    .on_hover(self.back_to(Popup::Zoom(i), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.sel = Some(Sel::Zoom(i));
                         this.delete_selected_timeline_item(cx);
-                    },
-                )),
+                    })),
             )
     }
 
@@ -804,7 +937,17 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .bg(ca(0x000000a0))
+            .bg(ca(0x00000073))
+            // The room dims toward its edges in dithered steps, so the sheet sits in the light.
+            .child(
+                dither::ramp(
+                    dither_core::Direction::Radial,
+                    0.0,
+                    0.45,
+                    raw(0x000000).opacity(0.5),
+                )
+                .cell(4.),
+            )
             .child(body)
     }
 
@@ -825,8 +968,8 @@ impl Editor {
         div()
             .id(id)
             .h(px(32.))
-            .px_5()
-            .rounded(px(9.))
+            .px_4()
+            .rounded(px(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
@@ -837,7 +980,7 @@ impl Editor {
             .font_weight(FontWeight::MEDIUM)
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(veil(
-                9.,
+                R_CONTROL,
                 if primary || danger {
                     Hover::Wash(c(ON_ACCENT))
                 } else {
@@ -863,13 +1006,13 @@ impl Editor {
             .h(px(36.))
             .p(px(3.))
             .gap(px(2.))
-            .rounded(px(10.))
+            .rounded(px(R_CONTROL + 2.))
             .sunken()
             .children(
                 items
                     .iter()
                     .position(|(_, sel)| *sel)
-                    .map(|i| segment_pill(i, N, 3., 2., 8.)),
+                    .map(|i| segment_pill(i, N, 3., 2., R_CONTROL - 1.)),
             )
             .children(items.into_iter().enumerate().map(|(i, (label, sel))| {
                 let on = on.clone();
@@ -877,7 +1020,7 @@ impl Editor {
                     .id((id, i))
                     .flex_1()
                     .h_full()
-                    .rounded(px(8.))
+                    .rounded(px(R_CONTROL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -891,7 +1034,7 @@ impl Editor {
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !sel {
-                            haptic::tap();
+                            haptic::play(haptic::Haptic::Tick);
                         }
                         this.fps_menu = false;
                         on(this, i, cx)
@@ -905,8 +1048,9 @@ impl Editor {
             .gap(px(10.))
             .child(
                 div()
-                    .text_size(px(T_LABEL))
-                    .text_color(c(MUTED))
+                    .text_size(px(T_SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(FAINT))
                     .child(label),
             )
             .child(body)
@@ -944,8 +1088,8 @@ impl Editor {
                             .w(px(420.))
                             .p(px(22.))
                             .gap(px(16.))
-                            .rounded(px(20.))
-                            .floating(0x1c1c1f)
+                            .rounded(px(R_SHEET))
+                            .floating(PANEL)
                             .child(
                                 h_flex()
                                     .justify_between()
@@ -1010,8 +1154,8 @@ impl Editor {
                         .w(px(440.))
                         .p(px(22.))
                         .gap_3()
-                        .rounded(px(20.))
-                        .floating(0x1c1c1f)
+                        .rounded(px(R_SHEET))
+                        .floating(PANEL)
                         .child(
                             div()
                                 .text_size(px(T_TITLE))
@@ -1154,7 +1298,7 @@ impl Editor {
                         .right_0()
                         .p(px(4.))
                         .rounded(px(10.))
-                        .floating(0x121214)
+                        .floating(0x181818)
                         .children([24u32, 30, 60].into_iter().map(|f| {
                             h_flex()
                                 .id(("fps-opt", f as usize))
@@ -1162,10 +1306,10 @@ impl Editor {
                                 .px(px(10.))
                                 .items_center()
                                 .justify_between()
-                                .rounded(px(7.))
+                                .rounded(px(9.))
                                 .cursor_pointer()
                                 .text_size(px(T_LABEL))
-                                .child(veil(7., Hover::Raise))
+                                .child(veil(9., Hover::Raise))
                                 .child(format!("{f} fps"))
                                 .when(s.fps == f, |d| d.child(icon("check", 13.0, MUTED)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1210,8 +1354,8 @@ impl Editor {
         let body = v_flex()
             .id("export-dialog")
             .w(px(560.))
-            .rounded(px(22.))
-            .floating(0x1c1c1f)
+            .rounded(px(R_SHEET))
+            .floating(PANEL)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 h_flex()
@@ -1230,13 +1374,13 @@ impl Editor {
                         div()
                             .id("exp-x")
                             .size(px(28.))
-                            .rounded(px(8.))
+                            .rounded(px(R_CONTROL))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(veil(8., Hover::Raise))
+                            .child(veil(R_CONTROL, Hover::Raise))
                             .child(icon("x", 16.0, MUTED))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.export_ui = ExportUi::Closed;
@@ -1340,8 +1484,8 @@ impl Editor {
                         .w(px(380.))
                         .p_5()
                         .gap_3()
-                        .rounded(px(14.))
-                        .bg(c(0x1d1d20))
+                        .rounded(px(R_PLATE))
+                        .bg(style::gradient(PANEL))
                         .border_1()
                         .border_color(c(0x303034))
                         .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{}\"?", self.project.name)))
@@ -1367,8 +1511,8 @@ impl Editor {
                         .w(px(340.))
                         .p_5()
                         .gap_3()
-                        .rounded(px(16.))
-                        .floating(0x1c1c1f)
+                        .rounded(px(R_SHEET))
+                        .floating(PANEL)
                         .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child("Annotations will be applied"))
                         .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("Drawings and other annotations will be permanently flattened into this capture and can no longer be edited after switching to Motion. Existing Motion text layers are not affected."))
                         .child(
@@ -1448,26 +1592,26 @@ impl Editor {
                         .pr(px(18.))
                         .gap(px(10.))
                         .items_center()
-                        .rounded(px(13.))
-                        .floating(0x0b0b0c)
+                        .rounded_full()
+                        .floating(PANEL)
                         .when(*tone == ToastTone::Success, |d| {
                             d.child(
                                 div()
-                                    .size(px(18.))
+                                    .size(px(22.))
                                     .flex_none()
                                     .rounded_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .bg(c(0x3f9142))
-                                    .child(icon("check", 11.0, 0x0b0b0c)),
+                                    .raised_on(GREEN)
+                                    .child(icon("check", 11.0, 0xffffff)),
                             )
                         })
                         .child(
                             div()
                                 .text_size(px(T_LABEL))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(0xd4d4d8))
+                                .text_color(c(TEXT))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
@@ -1479,4 +1623,13 @@ impl Editor {
         }
         out
     }
+}
+
+/// A submenu arrives from the row that opened it: a quick fade and a short slide to the right.
+fn slide_in(id: impl Into<ElementId>, el: Div) -> AnimationElement<Div> {
+    el.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
+        |d, t| d.opacity(t).ml(px(-6. * (1. - t))),
+    )
 }

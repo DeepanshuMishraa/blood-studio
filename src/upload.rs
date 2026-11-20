@@ -50,10 +50,18 @@ impl std::fmt::Display for UploadError {
                 store::root().display()
             ),
             UploadError::Copy { from, source } => {
-                write!(f, "Could not copy {} into the library: {source}. {INTACT}", name(from))
+                write!(
+                    f,
+                    "Could not copy {} into the library: {source}. {INTACT}",
+                    name(from)
+                )
             }
             UploadError::Convert { path, tool, detail } => {
-                write!(f, "{tool} could not convert {}: {detail}. {INTACT}", name(path))
+                write!(
+                    f,
+                    "{tool} could not convert {}: {detail}. {INTACT}",
+                    name(path)
+                )
             }
             UploadError::Unreadable { path, detail } => write!(
                 f,
@@ -62,7 +70,10 @@ impl std::fmt::Display for UploadError {
             ),
             UploadError::Media(e) => write!(f, "{e} {INTACT}"),
             UploadError::Project(e) => {
-                write!(f, "Could not save the project for the upload: {e}. {INTACT}")
+                write!(
+                    f,
+                    "Could not save the project for the upload: {e}. {INTACT}"
+                )
             }
         }
     }
@@ -151,8 +162,8 @@ fn import_image(path: &Path, dir: &Path) -> Result<(), UploadError> {
         path: path.to_path_buf(),
         detail: e.to_string(),
     })?;
-    let mut p =
-        store::import_screenshot(dir, w, h, Framing::for_upload(w, h)).map_err(UploadError::Project)?;
+    let mut p = store::import_screenshot(dir, w, h, Framing::for_upload(w, h))
+        .map_err(UploadError::Project)?;
     if let Some(t) = title(path) {
         p.name = t;
         store::save(dir, &p).map_err(UploadError::Project)?;
@@ -184,7 +195,14 @@ fn import_video(path: &Path, dir: &Path) -> Result<(), UploadError> {
     if !rewrapped {
         run(
             base()
-                .args(["-c:v", "h264_videotoolbox", "-q:v", "70", "-pix_fmt", "yuv420p"])
+                .args([
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-q:v",
+                    "70",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
                 .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
                 .arg(&out),
             "ffmpeg",
@@ -222,10 +240,9 @@ fn run(cmd: &mut Command, tool: &'static str, path: &Path) -> Result<(), UploadE
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let last = stderr.lines().rev().find(|l| !l.trim().is_empty());
-    Err(convert(
-        last.map(|l| l.trim().to_string())
-            .unwrap_or_else(|| format!("it exited with {}", out.status)),
-    ))
+    Err(convert(last.map(|l| l.trim().to_string()).unwrap_or_else(
+        || format!("it exited with {}", out.status),
+    )))
 }
 
 #[cfg(test)]
@@ -268,7 +285,10 @@ mod tests {
         let dir = Upload::import(&jpg).unwrap();
         let p = store::load(&dir).unwrap();
         assert_eq!(p.name, "Home screen");
-        assert_eq!((p.source.kind, p.source.width, p.source.height), (SourceKind::Screenshot, 64, 48));
+        assert_eq!(
+            (p.source.kind, p.source.width, p.source.height),
+            (SourceKind::Screenshot, 64, 48)
+        );
         assert!(store::screenshot_file(&dir).exists());
         assert_eq!(p.appearance.device, None);
         store::delete(&dir).unwrap();
@@ -279,13 +299,33 @@ mod tests {
             .unwrap();
         let dir = Upload::import(&shot).unwrap();
         let p = store::load(&dir).unwrap();
-        assert_eq!(p.appearance.device, Some(crate::project::Device::IPhone18ProMax));
+        assert_eq!(
+            p.appearance.device,
+            Some(crate::project::Device::IPhone18ProMax)
+        );
         store::delete(&dir).unwrap();
 
         let mov = tmp.join("demo.mov");
         let made = Command::new(&ff)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1"])
-            .args(["-f", "lavfi", "-i", "sine=d=1", "-c:v", "h264_videotoolbox", "-c:a", "aac"])
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x240:r=30:d=1",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=1",
+                "-c:v",
+                "h264_videotoolbox",
+                "-c:a",
+                "aac",
+            ])
             .arg(&mov)
             .status()
             .unwrap()

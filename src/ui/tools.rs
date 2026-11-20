@@ -5,7 +5,6 @@ use super::*;
 use crate::project::Mode;
 use crate::project::*;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CropHandle {
@@ -127,6 +126,17 @@ pub fn lock_aspect(r: CropRect, handle: CropHandle, k: f32, old: CropRect) -> Cr
 }
 
 const TOOL_SIZE: f32 = 32.0;
+
+/// The still-mode tray: an island at the foot of the stage.
+fn island_bar() -> gpui_kit::Div {
+    gpui_kit::component::h_flex()
+        .relative()
+        .gap(px(4.))
+        .p(px(6.))
+        .items_center()
+        .rounded(px(R_PLATE))
+        .floating(PANEL)
+}
 const TEXT_PLACEHOLDER: &str = "Add text";
 const TEXT_SIZES: [f32; 9] = [16.0, 24.0, 32.0, 40.0, 56.0, 72.0, 96.0, 128.0, 160.0];
 const TEXT_COLORS: [Rgb; 8] = [
@@ -202,19 +212,47 @@ impl Editor {
             div()
                 .id(id)
                 .size(px(TOOL_SIZE))
-                .rounded(px(8.))
+                .rounded(px(R_CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(veil(8., Hover::Raise).selected(on, ACCENT))
-                .child(icon(name, 16.0, if on { ON_ACCENT } else { MUTED }))
+                // The selected tool's keycap is the well's sliding pill, not its own fill.
+                .when(!on, |d| d.child(veil(R_CONTROL, Hover::Ink)))
+                .child(icon(name, 16.0, if on { TEXT } else { MUTED }))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
         };
-        let sep = || div().w(px(1.)).h(px(18.)).mx(px(3.)).bg(ca(0xffffff14));
+        let tool_index = match self.tool {
+            Tool::Select => 0,
+            Tool::Shape(_) => 1,
+            Tool::Text => 2,
+            Tool::Pixelate => 3,
+            Tool::Spotlight => 4,
+            Tool::Pen => 5,
+            Tool::Highlighter => 6,
+        };
+        let tool_name = match self.tool {
+            Tool::Select => "Select",
+            Tool::Shape(ShapeKind::Rect) => "Box",
+            Tool::Shape(ShapeKind::Ellipse) => "Ellipse",
+            Tool::Shape(ShapeKind::Line) => "Line",
+            Tool::Shape(ShapeKind::Arrow) => "Arrow",
+            Tool::Text => "Text",
+            Tool::Pixelate => "Blur",
+            Tool::Spotlight => "Spotlight",
+            Tool::Pen => "Pen",
+            Tool::Highlighter => "Marker",
+        };
+        let sep = || {
+            h_flex()
+                .mx(px(4.))
+                .h(px(18.))
+                .child(div().w(px(1.)).h_full().bg(ca(0x00000059)))
+                .child(div().w(px(1.)).h_full().bg(ca(0xffffff0d)))
+        };
         let shapes_on = matches!(self.tool, Tool::Shape(_));
         // Always the shape the button will draw: the active one, else the last used.
         let shape_icon = match self.tool {
@@ -243,12 +281,13 @@ impl Editor {
             tip("Zoom out", C::ZoomOut),
             tip("Zoom in", C::ZoomIn),
         );
-        let bar = h_flex()
-            .gap(px(4.))
-            .p(px(6.))
-            .rounded(px(16.))
-            .floating(PANEL)
-            .items_center()
+        let well = h_flex()
+            .relative()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(R_CONTROL + 2.))
+            .sunken()
+            .child(segment_pill(tool_index, 7, 3., 2., R_CONTROL - 1.))
             .child(
                 tool_btn(
                     "t-select",
@@ -258,7 +297,6 @@ impl Editor {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.set_tool(Tool::Select, cx))),
             )
-            .child(sep())
             .child(
                 tool_btn("t-shapes", shape_icon, shapes_on, t_shapes).on_click(cx.listener(
                     |this, e: &ClickEvent, _, cx| {
@@ -307,6 +345,23 @@ impl Editor {
             .child(
                 tool_btn("t-hl", "highlighter", self.tool == Tool::Highlighter, t_hl)
                     .on_click(cx.listener(|this, _, _, cx| this.set_tool(Tool::Highlighter, cx))),
+            );
+        // The tray: the tool well, the active tool's name (its letters morph as you switch),
+        // then the one-shot actions.
+        let bar = island_bar()
+            .child(well)
+            .child(
+                div()
+                    .w(px(64.))
+                    .pl(px(10.))
+                    .text_size(px(T_SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(MUTED))
+                    .child(motion::morph_text(
+                        &self.labels.tool_name,
+                        "tool-name",
+                        tool_name,
+                    )),
             )
             .child(sep())
             .child(
@@ -335,7 +390,9 @@ impl Editor {
             );
         div()
             .w_full()
-            .h(px(68.))
+            .flex_none()
+            .pb(px(14.))
+            .pt(px(2.))
             .flex()
             .items_center()
             .justify_center()
@@ -886,7 +943,7 @@ impl Editor {
             .top(px(by - 2.0))
             .w(px(bw + 4.0))
             .h(px(bh + 4.0))
-            .rounded(px(7.))
+            .rounded(px(9.))
             .border_2()
             .border_color(c(ACCENT))
             .child(grip(true))
@@ -977,7 +1034,7 @@ impl Editor {
                 .h(px(28.))
                 .px(px(8.))
                 .gap(px(6.))
-                .rounded(px(7.))
+                .rounded(px(9.))
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -985,7 +1042,7 @@ impl Editor {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(TEXT))
                 .when(open == Some(menu), |d| d.bg(c(0x2e2e33)))
-                .child(veil(7., Hover::Ink))
+                .child(veil(9., Hover::Ink))
                 .child(body)
                 .child(icon("chevron-down", 12.0, MUTED))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1011,7 +1068,7 @@ impl Editor {
                 .id(idn)
                 .h(px(28.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(R_CONTROL))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1019,7 +1076,7 @@ impl Editor {
                 .cursor_pointer()
                 .text_size(px(T_BODY))
                 .text_color(c(TEXT))
-                .child(veil(6., Hover::Ink))
+                .child(veil(R_CONTROL, Hover::Ink))
                 .child(body)
                 .when(selected, |d| d.child(icon("check", 12.0, ACCENT)))
         };
@@ -1165,10 +1222,10 @@ impl Editor {
                     .min_w(px(120.))
                     .p(px(4.))
                     .rounded(px(10.))
-                    .bg(c(0x1c1c1f))
+                    .bg(c(PANEL))
                     .border_1()
                     .border_color(ca(HAIRLINE))
-                    .shadow_lg()
+                    .shadow(style::float())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(body),
             )
@@ -1185,11 +1242,11 @@ impl Editor {
                     .px(px(4.))
                     .gap(px(2.))
                     .items_center()
-                    .rounded(px(11.))
-                    .bg(c(0x1c1c1f))
+                    .rounded(px(R_CONTROL + 2.))
+                    .bg(c(PANEL))
                     .border_1()
                     .border_color(ca(HAIRLINE))
-                    .shadow_lg()
+                    .shadow(style::float())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(trigger(
                         "tx-style",
@@ -1452,7 +1509,7 @@ impl Editor {
                 .mt(px(-7.))
                 .size(px(14.))
                 .rounded_full()
-                .bg(c(0x1c1c1f))
+                .bg(c(PANEL))
                 .border_2()
                 .border_color(c(0xffffff))
                 .cursor(match h {
@@ -1532,7 +1589,7 @@ impl Editor {
                     .gap(px(6.))
                     .items_center()
                     .rounded(px(10.))
-                    .bg(c(0x2a2a2e))
+                    .bg(c(STACK))
                     .child(
                         div()
                             .text_size(px(T_BODY))
@@ -1559,7 +1616,7 @@ impl Editor {
                     .items_center()
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .child(veil(10., Hover::Raise).selected(self.crop_aspect_open, 0x2a2a2e))
+                    .child(veil(10., Hover::Raise).selected(self.crop_aspect_open, STACK))
                     .child(icon("layout-template", 15.0, MUTED))
                     .child(
                         div()
@@ -1590,7 +1647,7 @@ impl Editor {
                         .w(px(160.))
                         .p(px(4.))
                         .rounded(px(10.))
-                        .floating(0x121214)
+                        .floating(0x181818)
                         .children(CropAspect::ALL.into_iter().enumerate().map(|(i, a)| {
                             h_flex()
                                 .id(("aspect", i))
@@ -1598,10 +1655,10 @@ impl Editor {
                                 .px(px(10.))
                                 .items_center()
                                 .justify_between()
-                                .rounded(px(7.))
+                                .rounded(px(9.))
                                 .cursor_pointer()
                                 .text_size(px(T_LABEL))
-                                .child(veil(7., Hover::Raise))
+                                .child(veil(9., Hover::Raise))
                                 .child(a.label())
                                 .when(self.crop_aspect == a, |d| {
                                     d.child(icon("check", 13.0, MUTED))
@@ -1738,7 +1795,7 @@ impl Editor {
                     .h_full()
                     .max_h(px(780.))
                     .rounded(px(18.))
-                    .floating(0x1c1c1f)
+                    .floating(PANEL)
                     .child(header)
                     .child(
                         div()
@@ -1834,6 +1891,12 @@ impl Editor {
             return;
         }
         if m.platform && !m.shift && !m.alt && !m.control {
+            if k == "\\" {
+                haptic::tap();
+                self.drawer_open = !self.drawer_open;
+                cx.notify();
+                return;
+            }
             if let Some(Sel::Zoom(i)) = self.sel {
                 match k {
                     "c" => return self.copy_zoom(i, cx),

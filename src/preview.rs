@@ -186,6 +186,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 sc.zoom = p.zoom.scale;
                 sc.offset = p.zoom.position;
                 sc.camera_layout = p.camera.layout;
+                sc.camera_look = p.camera.look();
                 sc.camera_variant = p.camera.layout_variant;
                 sc.camera_visible = false;
                 sc

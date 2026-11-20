@@ -190,7 +190,11 @@ pub fn window_at(list: &[WindowInfo], p: (f32, f32)) -> Option<&WindowInfo> {
 /// Bring the app that owns `window_id` to the front, so Cue's own windows do not cover a window
 /// about to be recorded. Does nothing when the window is gone. Main thread only.
 pub fn raise_owner(window_id: u32) {
-    let Some(pid) = windows().into_iter().find(|w| w.id == window_id).map(|w| w.pid) else {
+    let Some(pid) = windows()
+        .into_iter()
+        .find(|w| w.id == window_id)
+        .map(|w| w.pid)
+    else {
         return;
     };
     if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {

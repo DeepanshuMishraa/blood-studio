@@ -6,15 +6,17 @@ use crate::settings::{
     AppSettings, EditorCommand, GlobalAction, HudEdge, Mods, SOUND_CHOICES, Settings, Shortcut,
     SoundEvent, ThemePref, sound_name,
 };
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// Height of an entry in the settings index.
+const NAV_ROW: f32 = 44.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
+    Appearance,
     Shortcuts,
     Sounds,
     Capture,
@@ -80,7 +82,7 @@ pub fn open_settings(cx: &mut App) {
     };
     let _ = cx.open_window(opts, |window, cx| {
         let view = cx.new(|cx| SettingsView {
-            tab: Tab::Shortcuts,
+            tab: Tab::Appearance,
             title_text: Default::default(),
             recording: None,
             notice: None,
@@ -240,24 +242,29 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = self.tab == tab;
+        // An entry in the index: the word set large, lit when it's the open page.
         h_flex()
             .id(label)
-            .h(px(32.))
-            .px_2()
-            .gap_2()
+            .h(px(NAV_ROW))
+            .pl(px(14.))
+            .gap(px(10.))
             .items_center()
-            .rounded(px(8.))
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(8., Hover::Ink).disabled(on))
-            .child(icon(ic, 15.0, if on { TEXT } else { MUTED }))
+            .group("nav-row")
+            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                haptic::play(haptic::Haptic::Tick)
+            })
             .child(
                 div()
-                    .text_size(px(T_LABEL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .text_size(px(T_HEADING))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(if on { TEXT } else { FAINT }))
+                    .when(!on, |d| {
+                        d.group_hover("nav-row", |s| s.text_color(c(MUTED)))
+                    })
                     .child(label),
             )
+            .when(on, |d| d.child(icon(ic, 15.0, SIGNAL)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
                 this.recording = None;
@@ -314,7 +321,7 @@ impl SettingsView {
             .h(px(30.))
             .min_w(px(132.))
             .px(px(6.))
-            .rounded(px(8.))
+            .rounded(px(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
@@ -324,8 +331,8 @@ impl SettingsView {
                 if recording {
                     d.bg(c(ACCENT_DIM)).border_color(c(ACCENT))
                 } else {
-                    d.raised_on(0x27272a)
-                        .child(veil(7., Hover::Ring(c(0x52525b), 1.)))
+                    d.raised_on(STACK)
+                        .child(veil(9., Hover::Ring(c(0x4a4a4a), 1.)))
                 }
             })
             .child(
@@ -367,13 +374,13 @@ impl SettingsView {
         let clear = div()
             .id(("clear", id_n))
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .when(!has, |d| d.invisible())
-            .child(veil(6., Hover::Raise))
+            .child(veil(R_CONTROL, Hover::Raise))
             .child(icon("x", 13.0, FAINT))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Remove shortcut").build(window, cx)
@@ -444,31 +451,155 @@ impl SettingsView {
     fn group(title: &'static str, sub: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
         let n = rows.len();
         v_flex()
-            .gap_2()
+            .gap(px(10.))
             .child(
                 v_flex()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(T_LABEL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT))
-                            .child(title),
-                    )
+                    .gap(px(4.))
+                    .child(eyebrow(title))
                     .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(sub)),
             )
             .child(
                 v_flex()
-                    .px(px(14.))
+                    .px(px(16.))
                     .py(px(4.))
-                    .rounded(px(12.))
-                    .floating(0x1f1f22)
+                    .rounded(px(R_PLATE + 2.))
+                    .floating(PANEL)
                     .children(rows.into_iter().enumerate().map(move |(i, r)| {
                         div()
                             .when(i + 1 < n, |d| d.border_b_1().border_color(ca(HAIRLINE)))
                             .child(r)
                     })),
             )
+    }
+
+    /// Theme: three tiles, each a tiny Cue window painted in that palette. System shows both,
+    /// split down the middle; the live mode is named under it so it's clear what it resolved to.
+    fn appearance_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pref = settings(cx).theme;
+        let showing = if super::theme::is_light() {
+            "Light"
+        } else {
+            "Dark"
+        };
+        let tiles = [
+            ("System", "monitor", ThemePref::System),
+            ("Light", "sun", ThemePref::Light),
+            ("Dark", "moon", ThemePref::Dark),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, ic, p))| {
+            let on = pref == p;
+            let art = match p {
+                ThemePref::Light => mini_window(super::theme::LIGHT_PALETTE).into_any_element(),
+                ThemePref::Dark => mini_window(super::theme::DARK_PALETTE).into_any_element(),
+                ThemePref::System => h_flex()
+                    .size_full()
+                    .child(
+                        div().w(relative(0.5)).h_full().overflow_hidden().child(
+                            div()
+                                .w(px(TILE_W))
+                                .h_full()
+                                .child(mini_window(super::theme::LIGHT_PALETTE)),
+                        ),
+                    )
+                    .child(
+                        div().w(relative(0.5)).h_full().overflow_hidden().child(
+                            div()
+                                .w(px(TILE_W))
+                                .h_full()
+                                .ml(px(-TILE_W / 2.))
+                                .child(mini_window(super::theme::DARK_PALETTE)),
+                        ),
+                    )
+                    .into_any_element(),
+            };
+            v_flex()
+                .id(("theme", i))
+                .flex_1()
+                .gap(px(10.))
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    if !on {
+                        haptic::play(haptic::Haptic::Tick)
+                    }
+                })
+                .child(
+                    div()
+                        .relative()
+                        .w(px(TILE_W))
+                        .h(px(TILE_H))
+                        .p(px(3.))
+                        .rounded(px(R_PLATE))
+                        .border_2()
+                        .border_color(if on { c(SIGNAL) } else { ca(0x00000000) })
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(R_PLATE - 4.))
+                                .overflow_hidden()
+                                .shadow(style::lift())
+                                .child(art),
+                        )
+                        .child(veil(
+                            R_PLATE,
+                            if on {
+                                Hover::None
+                            } else {
+                                Hover::Ring(ca(0xffffff40), 2.)
+                            },
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(icon(ic, 13.0, if on { TEXT } else { MUTED }))
+                        .child(
+                            div()
+                                .text_size(px(T_BODY))
+                                .font_weight(if on {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(c(if on { TEXT } else { MUTED }))
+                                .child(label),
+                        ),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    update_settings(cx, |s| s.theme = p);
+                    super::theme::sync(cx);
+                }))
+        });
+        v_flex().gap_6().child(
+            v_flex()
+                .gap(px(10.))
+                .child(
+                    v_flex()
+                        .gap(px(4.))
+                        .child(eyebrow("Theme"))
+                        .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(
+                            if pref == ThemePref::System {
+                                format!(
+                                    "Following macOS, showing {showing} now. Cue switches the moment macOS does."
+                                )
+                            } else {
+                                "Cue stays this way whatever macOS is set to.".to_string()
+                            },
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .px(px(16.))
+                        .py(px(18.))
+                        .gap(px(12.))
+                        .rounded(px(R_PLATE + 2.))
+                        .floating(PANEL)
+                        .children(tiles),
+                ),
+        )
     }
 
     fn shortcuts_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -523,14 +654,14 @@ impl SettingsView {
                         .id("reset-shortcuts")
                         .h(px(30.))
                         .px_3()
-                        .rounded(px(8.))
+                        .rounded(px(R_CONTROL))
                         .flex()
                         .items_center()
                         .gap_2()
-                        .raised_on(0x27272a)
+                        .raised_on(STACK)
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                        .child(veil(8., Hover::Ink))
+                        .child(veil(R_CONTROL, Hover::Ink))
                         .child(icon("rotate-ccw", 13.0, MUTED))
                         .child(div().text_size(px(T_BODY)).child("Restore defaults"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -581,6 +712,14 @@ impl SettingsView {
         let f = ((f32::from(x) - f32::from(b.origin.x)) / f32::from(b.size.width).max(1.0))
             .clamp(0.0, 1.0);
         let f = (f * 20.0).round() / 20.0;
+        // Each 5% step clicks under the finger; the ends land with a firmer bump.
+        if f != settings(cx).sounds.volume {
+            haptic::play(if f == 0.0 || f == 1.0 {
+                haptic::Haptic::Edge
+            } else {
+                haptic::Haptic::Tick
+            });
+        }
         update_settings(cx, |s| s.sounds.volume = f);
         cx.notify();
     }
@@ -604,14 +743,14 @@ impl SettingsView {
                     ),
             )
             .child(
-                Switch::new("sounds-on")
-                    .color(c(TEXT))
-                    .checked(enabled)
-                    .on_change(cx.listener(|_, v: &bool, _, cx| {
-                        let v = *v;
+                div()
+                    .id("sounds-on")
+                    .cursor_pointer()
+                    .child(switch("sounds-on", enabled))
+                    .on_click(move |_, _, cx| {
                         haptic::tap();
-                        update_settings(cx, |s| s.sounds.enabled = v);
-                    })),
+                        update_settings(cx, |s| s.sounds.enabled = !enabled);
+                    }),
             )
             .into_any_element();
         let vol = div()
@@ -645,14 +784,14 @@ impl SettingsView {
                                     div()
                                         .id(("play", ev as usize))
                                         .size(px(28.))
-                                        .rounded(px(7.))
+                                        .rounded(px(9.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
                                         .when(cur2.is_none(), |d| d.invisible())
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                        .child(veil(7., Hover::Raise))
+                                        .child(veil(9., Hover::Raise))
                                         .child(icon("play", 12.0, MUTED))
                                         .on_click(move |_, _, _| {
                                             if let Some(f) = &cur2 {
@@ -669,11 +808,11 @@ impl SettingsView {
                                         .gap_2()
                                         .items_center()
                                         .justify_between()
-                                        .rounded(px(8.))
-                                        .raised_on(0x27272a)
+                                        .rounded(px(R_CONTROL))
+                                        .raised_on(STACK)
                                         .cursor_pointer()
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                        .child(veil(7., Hover::Ink).selected(open, 0x3f3f46))
+                                        .child(veil(9., Hover::Ink).selected(open, STACK_HOVER))
                                         .child(div().text_size(px(T_BODY)).child(label))
                                         .child(icon(
                                             if open { "chevron-up" } else { "chevron-down" },
@@ -706,14 +845,14 @@ impl SettingsView {
                                 .px_3()
                                 .gap_1()
                                 .items_center()
-                                .rounded(px(13.))
+                                .rounded(px(R_PLATE))
                                 .cursor_pointer()
-                                .raised_on(if sel { ACCENT_DIM } else { 0x27272a })
+                                .raised_on(if sel { ACCENT_DIM } else { STACK })
                                 .when(sel, |d| d.border_color(c(ACCENT)))
                                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                 .text_size(px(T_SMALL))
                                 .text_color(c(if sel { ACCENT } else { TEXT }))
-                                .child(veil(12., Hover::Ink))
+                                .child(veil(R_PLATE - 2., Hover::Ink))
                                 .child(name)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     if let Some(f) = file {
@@ -750,7 +889,7 @@ impl SettingsView {
                     .id(("cd", i))
                     .h(px(26.))
                     .px_3()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -758,7 +897,7 @@ impl SettingsView {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
-                    .child(veil(7., Hover::None).selected(on, STACK))
+                    .child(veil(9., Hover::None).selected(on, STACK))
                     .child(label)
                     .on_click(
                         cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.countdown = secs)),
@@ -791,25 +930,26 @@ impl SettingsView {
                           on: bool,
                           set: fn(&mut Settings, bool),
                           cx: &mut Context<Self>| {
+            let _ = &cx;
+            // The whole row is the switch's target, not just the knob.
             h_flex()
-                .min_h(px(48.))
+                .id(id)
+                .min_h(px(52.))
+                .gap(px(16.))
                 .items_center()
                 .justify_between()
+                .cursor_pointer()
                 .child(
                     v_flex()
+                        .gap(px(2.))
                         .child(div().text_size(px(T_LABEL)).child(title))
                         .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(sub)),
                 )
-                .child(
-                    Switch::new(id)
-                        .checked(on)
-                        .color(c(TEXT))
-                        .on_change(cx.listener(move |_, v: &bool, _, cx| {
-                            let v = *v;
-                            haptic::tap();
-                            update_settings(cx, |s| set(s, v));
-                        })),
-                )
+                .child(switch(id, on))
+                .on_click(move |_, _, cx| {
+                    haptic::tap();
+                    update_settings(cx, |s| set(s, !on));
+                })
                 .into_any_element()
         };
         let auto_copy = toggle_row(
@@ -839,7 +979,7 @@ impl SettingsView {
                     .id(("edge", i))
                     .h(px(26.))
                     .px_3()
-                    .rounded(px(7.))
+                    .rounded(px(9.))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -847,7 +987,7 @@ impl SettingsView {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .text_color(c(if on { TEXT } else { MUTED }))
                     .hover(|st| st.text_color(c(TEXT)))
-                    .child(veil(7., Hover::None).selected(on, STACK))
+                    .child(veil(9., Hover::None).selected(on, STACK))
                     .child(label)
                     .on_click(
                         cx.listener(move |_, _, _, cx| update_settings(cx, |s| s.hud_edge = edge)),
@@ -867,56 +1007,6 @@ impl SettingsView {
             )
             .child(edge_seg)
             .into_any_element();
-        let mut theme_seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
-        for (i, (label, ic, pref)) in [
-            ("System", "monitor", ThemePref::System),
-            ("Light", "sun", ThemePref::Light),
-            ("Dark", "moon", ThemePref::Dark),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = s.theme == pref;
-            theme_seg = theme_seg.child(
-                h_flex()
-                    .id(("theme", i))
-                    .h(px(26.))
-                    .px_3()
-                    .gap(px(6.))
-                    .rounded(px(7.))
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(T_BODY))
-                    .text_color(c(if on { TEXT } else { MUTED }))
-                    .hover(|st| st.text_color(c(TEXT)))
-                    .child(veil(7., Hover::None).selected(on, STACK))
-                    .child(icon(ic, 13.0, if on { TEXT } else { MUTED }))
-                    .child(label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if !on {
-                            haptic::tap();
-                        }
-                        update_settings(cx, |s| s.theme = pref);
-                        super::theme::sync(cx);
-                    })),
-            );
-        }
-        let theme_row = h_flex()
-            .min_h(px(48.))
-            .items_center()
-            .justify_between()
-            .child(
-                v_flex()
-                    .child(div().text_size(px(T_LABEL)).child("Theme"))
-                    .child(
-                        div()
-                            .text_size(px(T_SMALL))
-                            .text_color(c(FAINT))
-                            .child("System follows macOS as it switches between light and dark."),
-                    ),
-            )
-            .child(theme_seg)
-            .into_any_element();
         let path = Settings::path().display().to_string();
         let info = h_flex()
             .min_h(px(44.))
@@ -930,14 +1020,11 @@ impl SettingsView {
                     .child(path),
             )
             .into_any_element();
-        v_flex()
-            .gap_6()
-            .child(Self::group("Appearance", "How Cue looks.", vec![theme_row]))
-            .child(Self::group(
-                "Capture",
-                "Defaults for new captures.",
-                vec![row, auto_copy, cam_preview, edge_row, info],
-            ))
+        v_flex().gap_6().child(Self::group(
+            "Capture",
+            "Defaults for new captures.",
+            vec![row, auto_copy, cam_preview, edge_row, info],
+        ))
     }
 }
 
@@ -951,11 +1038,13 @@ impl Render for SettingsView {
             .try_global::<AppSettings>()
             .and_then(|s| s.problem.clone());
         let body = match self.tab {
+            Tab::Appearance => self.appearance_tab(cx).into_any_element(),
             Tab::Shortcuts => self.shortcuts_tab(cx).into_any_element(),
             Tab::Sounds => self.sounds_tab(cx).into_any_element(),
             Tab::Capture => self.capture_tab(cx).into_any_element(),
         };
         let title = match self.tab {
+            Tab::Appearance => "Appearance",
             Tab::Shortcuts => "Shortcuts",
             Tab::Sounds => "Sounds",
             Tab::Capture => "Capture",
@@ -995,68 +1084,204 @@ impl Render for SettingsView {
                     cx.notify();
                 }),
             )
+            // The index: pages as words down the left edge, a ember tick gliding to the
+            // open one. The page itself is an island to the right.
             .child(
                 v_flex()
-                    .w(px(200.))
+                    .w(px(212.))
                     .h_full()
-                    .pt(px(52.))
-                    .px(px(12.))
-                    .gap_1()
-                    .bg(c(0x111113))
-                    .border_r_1()
-                    .border_color(ca(HAIRLINE))
-                    .child(list_pill(
-                        match self.tab {
-                            Tab::Shortcuts => 0,
-                            Tab::Sounds => 1,
-                            Tab::Capture => 2,
-                        },
-                        52.,
-                        32.,
-                        4.,
-                        12.,
-                        8.,
-                    ))
-                    .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
-                    .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
-                    .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
-            )
-            .child(
-                v_flex()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .px(px(28.))
-                    .pt(px(44.))
-                    .pb(px(28.))
-                    .gap_5()
+                    .flex_none()
+                    .pt(px(64.))
+                    .px(px(14.))
+                    .gap(px(14.))
                     .child(
                         div()
-                            .text_size(px(T_HEADING))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(motion::morph_text(
-                                &self.title_text,
-                                "settings-title",
-                                title,
-                            )),
+                            .pl(px(14.))
+                            .font_family(MONO)
+                            .text_size(px(T_MICRO))
+                            .text_color(c(FAINT))
+                            .child("SETTINGS"),
                     )
-                    .children(problem.map(|p| {
-                        div()
-                            .p_3()
-                            .rounded(px(10.))
-                            .bg(c(0x2a1a12))
-                            .border_1()
-                            .border_color(c(0x7c2d12))
-                            .text_size(px(T_BODY))
-                            .text_color(c(0xfdba74))
-                            .child(p)
-                    }))
-                    .child(div().child(body).with_animation(
-                        SharedString::from(format!("tab-in-{title}")),
-                        Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                        |d, t| d.opacity(t).mt(px(6. * (1. - t))),
-                    )),
+                    .child(
+                        v_flex()
+                            .relative()
+                            .child(glide(
+                                "settings-tick",
+                                0.,
+                                match self.tab {
+                                    Tab::Appearance => 0.,
+                                    Tab::Shortcuts => 1.,
+                                    Tab::Sounds => 2.,
+                                    Tab::Capture => 3.,
+                                } * NAV_ROW,
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(NAV_ROW / 2. - 9.))
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded_full()
+                                    .bg(c(SIGNAL)),
+                            ))
+                            .child(self.nav(Tab::Appearance, "sun-moon", "Appearance", cx))
+                            .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
+                            .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
+                            .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .my(px(12.))
+                    .mr(px(12.))
+                    .rounded(px(R_SHEET))
+                    .floating(PANEL)
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(600.))
+                            .mx_auto()
+                            .px(px(28.))
+                            .pt(px(26.))
+                            .pb(px(28.))
+                            .gap(px(22.))
+                            .child(
+                                div()
+                                    .text_size(px(T_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(MUTED))
+                                    .child(motion::morph_text(
+                                        &self.title_text,
+                                        "settings-title",
+                                        title,
+                                    )),
+                            )
+                            .children(problem.map(|p| {
+                                h_flex()
+                                    .p_3()
+                                    .gap(px(10.))
+                                    .items_start()
+                                    .rounded(px(R_PLATE))
+                                    .floating(PANEL)
+                                    .text_size(px(T_BODY))
+                                    .text_color(c(TEXT))
+                                    .child(icon("triangle-alert", 14.0, ORANGE))
+                                    .child(p)
+                            }))
+                            .child(
+                                div().child(body).with_animation(
+                                    SharedString::from(format!("tab-in-{title}")),
+                                    Animation::new(Duration::from_millis(220))
+                                        .with_easing(ease_out_quint()),
+                                    |d, t| d.opacity(t).mt(px(8. * (1. - t))),
+                                ),
+                            ),
+                    ),
             )
     }
+}
+
+/// Theme tile size.
+const TILE_W: f32 = 150.0;
+const TILE_H: f32 = 98.0;
+
+/// A tiny Cue editor in palette `p`: traffic lights, the spine, the inspector, the canvas and a
+/// timeline with an ember clip. Painted with raw colours so each tile shows its own palette
+/// whichever mode is live.
+fn mini_window(p: super::theme::Palette) -> impl IntoElement {
+    let bar = |w: f32, color: u32| {
+        div()
+            .w(relative(w))
+            .h(px(3.))
+            .rounded(px(1.5))
+            .bg(raw(color))
+    };
+    v_flex()
+        .size_full()
+        .bg(raw(p.desk))
+        .p(px(6.))
+        .gap(px(5.))
+        .child(
+            h_flex()
+                .gap(px(3.))
+                .child(div().size(px(5.)).rounded_full().bg(raw(0xff5f57)))
+                .child(div().size(px(5.)).rounded_full().bg(raw(0xfebc2e)))
+                .child(div().size(px(5.)).rounded_full().bg(raw(0x28c840))),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .gap(px(4.))
+                // Spine.
+                .child(
+                    v_flex()
+                        .w(px(10.))
+                        .h_full()
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .rounded(px(3.))
+                        .bg(raw(p.plate))
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .rounded(px(1.5))
+                                .bg(raw(p.key))
+                                .border_1()
+                                .border_color(raw(p.signal)),
+                        )
+                        .child(div().h(px(6.)).rounded(px(1.5)).bg(raw(p.well)))
+                        .child(div().h(px(6.)).rounded(px(1.5)).bg(raw(p.well))),
+                )
+                // Inspector.
+                .child(
+                    v_flex()
+                        .w(px(34.))
+                        .h_full()
+                        .p(px(4.))
+                        .gap(px(3.))
+                        .rounded(px(3.))
+                        .bg(raw(p.plate))
+                        .child(bar(0.7, p.text))
+                        .child(bar(0.9, p.faint))
+                        .child(
+                            div().h(px(5.)).rounded(px(2.)).bg(raw(p.well)).child(
+                                div()
+                                    .w(relative(0.6))
+                                    .h_full()
+                                    .rounded(px(2.))
+                                    .bg(raw(p.muted)),
+                            ),
+                        )
+                        .child(bar(0.5, p.faint)),
+                )
+                // Canvas.
+                .child(div().flex_1().h_full().rounded(px(3.)).bg(linear_gradient(
+                    135.,
+                    linear_color_stop(raw(p.signal).opacity(0.85), 0.),
+                    linear_color_stop(raw(0x6a7ef0), 1.),
+                ))),
+        )
+        // Timeline.
+        .child(
+            v_flex()
+                .h(px(16.))
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded(px(3.))
+                .bg(raw(p.plate))
+                .child(
+                    div()
+                        .w(relative(0.35))
+                        .ml(relative(0.4))
+                        .h(px(4.))
+                        .rounded(px(1.))
+                        .bg(raw(p.signal)),
+                )
+                .child(div().w_full().h(px(4.)).rounded(px(1.)).bg(raw(0x6a7ef0))),
+        )
 }

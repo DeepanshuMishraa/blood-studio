@@ -336,11 +336,7 @@ impl Rig {
             let Some(mesh) = self.model.meshes.get(mi) else {
                 continue;
             };
-            let into = if lid[i] {
-                &mut lid_pts
-            } else {
-                &mut body_pts
-            };
+            let into = if lid[i] { &mut lid_pts } else { &mut body_pts };
             for prim in &mesh.prims {
                 let step = (prim.pos.len() / 800).max(1);
                 for p in prim.pos.iter().step_by(step) {
@@ -373,7 +369,11 @@ impl Rig {
             2
         };
         let mut up = Vec3::ZERO;
-        up[thin] = if lid_c[thin] >= body_c[thin] { 1.0 } else { -1.0 };
+        up[thin] = if lid_c[thin] >= body_c[thin] {
+            1.0
+        } else {
+            -1.0
+        };
         let plane = body_c + up * (ext[thin] * 0.5);
         let height = |p: Vec3| (p - plane).dot(up);
         let mut near: Vec<Vec3> = lid_pts
@@ -384,7 +384,10 @@ impl Rig {
         if near.len() < 12 {
             let mut order = lid_pts.clone();
             order.sort_by(|a, b| height(*a).total_cmp(&height(*b)));
-            near = order.into_iter().take(lid_pts.len().clamp(12, 80)).collect();
+            near = order
+                .into_iter()
+                .take(lid_pts.len().clamp(12, 80))
+                .collect();
         }
         let pivot = centroid(&near);
         let mut axis = principal_axis(&near, pivot);
@@ -398,14 +401,11 @@ impl Rig {
             let d = p - pivot;
             d - axis * d.dot(axis)
         };
-        let tip = lid_pts
-            .iter()
-            .copied()
-            .max_by(|a, b| {
-                perp(*a)
-                    .length_squared()
-                    .total_cmp(&perp(*b).length_squared())
-            })?;
+        let tip = lid_pts.iter().copied().max_by(|a, b| {
+            perp(*a)
+                .length_squared()
+                .total_cmp(&perp(*b).length_squared())
+        })?;
         let rel = perp(tip);
         let mut toward = body_c - pivot;
         toward -= axis * toward.dot(axis);
@@ -506,11 +506,7 @@ impl Rig {
             let mut lo = f32::MAX;
             let mut hi = f32::MIN;
             for p in pts {
-                let q = if spun {
-                    spin.transform_point3(*p)
-                } else {
-                    *p
-                };
+                let q = if spun { spin.transform_point3(*p) } else { *p };
                 let t = (q - pivot).dot(flat);
                 lo = lo.min(t);
                 hi = hi.max(t);
@@ -944,7 +940,9 @@ mod tests {
         let mut body_top = f32::MIN;
         for (i, node) in r.model.nodes.iter().enumerate() {
             let Some(mi) = node.mesh else { continue };
-            let Some(mesh) = r.model.meshes.get(mi) else { continue };
+            let Some(mesh) = r.model.meshes.get(mi) else {
+                continue;
+            };
             for prim in &mesh.prims {
                 let step = (prim.pos.len() / 400).max(1);
                 for p in prim.pos.iter().step_by(step) {
@@ -961,7 +959,9 @@ mod tests {
         let mut body_z = (f32::MAX, f32::MIN);
         for (i, node) in r.model.nodes.iter().enumerate() {
             let Some(mi) = node.mesh else { continue };
-            let Some(mesh) = r.model.meshes.get(mi) else { continue };
+            let Some(mesh) = r.model.meshes.get(mi) else {
+                continue;
+            };
             for prim in &mesh.prims {
                 let step = (prim.pos.len() / 300).max(1);
                 for p in prim.pos.iter().step_by(step) {
@@ -985,10 +985,7 @@ mod tests {
             shut_h < open_h * 0.45,
             "closed lid should lie flat: {shut_h} vs open {open_h}"
         );
-        assert!(
-            (hi1.x - lo1.x) > (hi0.x - lo0.x) * 0.9,
-            "width should hold"
-        );
+        assert!((hi1.x - lo1.x) > (hi0.x - lo0.x) * 0.9, "width should hold");
     }
 
     fn checker(w: u32, h: u32) -> tiny_skia::Pixmap {
@@ -1062,11 +1059,36 @@ mod tests {
             ("macbook", Kind::MacBookPro14M4, 0.0, (0.0, 0.0, 0.0)),
             ("macbook-half", Kind::MacBookPro14M4, 0.45, (0.0, 0.0, 0.0)),
             ("macbook-closed", Kind::MacBookPro14M4, 1.0, (0.0, 0.0, 0.0)),
-            ("macbook-closed-top", Kind::MacBookPro14M4, 1.0, (-68.0, 26.0, 0.0)),
-            ("macbook-closed-above", Kind::MacBookPro14M4, 1.0, (-88.0, 6.0, 0.0)),
-            ("macbook-closed-front", Kind::MacBookPro14M4, 1.0, (-14.0, 0.0, 0.0)),
-            ("macbook-closed-side", Kind::MacBookPro14M4, 1.0, (-6.0, 86.0, 0.0)),
-            ("macbook-mid", Kind::MacBookPro14M4, 0.72, (-18.0, 32.0, 0.0)),
+            (
+                "macbook-closed-top",
+                Kind::MacBookPro14M4,
+                1.0,
+                (-68.0, 26.0, 0.0),
+            ),
+            (
+                "macbook-closed-above",
+                Kind::MacBookPro14M4,
+                1.0,
+                (-88.0, 6.0, 0.0),
+            ),
+            (
+                "macbook-closed-front",
+                Kind::MacBookPro14M4,
+                1.0,
+                (-14.0, 0.0, 0.0),
+            ),
+            (
+                "macbook-closed-side",
+                Kind::MacBookPro14M4,
+                1.0,
+                (-6.0, 86.0, 0.0),
+            ),
+            (
+                "macbook-mid",
+                Kind::MacBookPro14M4,
+                0.72,
+                (-18.0, 32.0, 0.0),
+            ),
             ("macbook-tilt", Kind::MacBookPro14M4, 0.0, (8.0, -22.0, 0.0)),
         ];
         for (name, k, fold, tilt) in cases {

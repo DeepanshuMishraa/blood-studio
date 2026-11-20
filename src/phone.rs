@@ -264,10 +264,7 @@ mod tests {
 
     #[test]
     fn separate_touches_each_count() {
-        let taps = Activity::taps(&[
-            change(1.0, 0.01, 0.2, 0.2),
-            change(3.0, 0.01, 0.8, 0.9),
-        ]);
+        let taps = Activity::taps(&[change(1.0, 0.01, 0.2, 0.2), change(3.0, 0.01, 0.8, 0.9)]);
         assert_eq!(taps.len(), 2);
         assert!(taps[1].x > 0.7);
     }

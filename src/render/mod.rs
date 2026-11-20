@@ -43,12 +43,27 @@ pub struct CursorPose {
     pub angle: f32,
 }
 
+/// How a zoom frames its focus point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Aim {
+    /// Put the point in the middle of the canvas, as far as the frame's edges allow. For a
+    /// moving point (the cursor), so it stays in the middle of the shot.
+    #[default]
+    Centre,
+    /// Put the point where it sits on the frame, proportionally: a point at the frame's
+    /// top-left corner lands in the canvas's top-left corner, its centre in the centre. For a
+    /// point someone placed, so every spot on the picker reaches the matching spot on screen.
+    Place,
+}
+
 /// Per-frame dynamic state computed by the timeline.
 pub struct Scene {
     pub time: f64,
     pub zoom: f32,
-    /// Source-normalised point the zoom centres on (None: canvas centre).
+    /// Source-normalised point the zoom looks at (None: canvas centre).
     pub focus: Option<(f32, f32)>,
+    /// How the zoom frames `focus`. Ignored without a focus.
+    pub aim: Aim,
     /// Extra translation in reference pixels (static/manual position).
     pub offset: (f32, f32),
     /// 0..1: how far into a zoom we are, drives camera shrink.
@@ -57,6 +72,8 @@ pub struct Scene {
     pub rotation: Option<Rotation3d>,
     pub cursor: Option<CursorDraw>,
     pub camera_visible: bool,
+    /// The camera's look this frame: a timeline layer's own, or the video's.
+    pub camera_look: CameraLook,
     pub camera_layout: CameraLayout,
     /// Index into `camera_layout.variants()`.
     pub camera_variant: u8,
@@ -70,11 +87,13 @@ impl Scene {
             time: 0.0,
             zoom: 1.0,
             focus: None,
+            aim: Aim::Centre,
             offset: (0.0, 0.0),
             zoom_amount: 0.0,
             rotation: None,
             cursor: None,
             camera_visible: true,
+            camera_look: Camera::default().look(),
             camera_layout: CameraLayout::Default,
             camera_variant: 0,
             fold: None,
@@ -193,7 +212,8 @@ impl Renderer {
 
     fn placement(&self, p: &Project, scene: &Scene, w: f32, h: f32) -> Placement {
         let s = w.min(h) / 1080.0;
-        let cam = &p.camera;
+        let shrink_by = shrink(&p.camera, scene);
+        let cam = &scene.camera_look;
         let canvas = R::new(0.0, 0.0, w, h);
         let has_cam = cam.visible && scene.camera_visible;
         let none = Placement {
@@ -208,7 +228,7 @@ impl Renderer {
         let pad = cam.padding * s;
         match scene.camera_layout {
             CameraLayout::Default => {
-                let side = cam.size / 100.0 * w.min(h) * 0.9 * shrink(cam, scene);
+                let side = cam.size / 100.0 * w.min(h) * 0.9 * shrink_by;
                 let (cw, ch) = shape_size(cam.shape, side);
                 let rect = anchor_rect(canvas.inset(pad), cw, ch, cam.anchor);
                 Placement {
@@ -311,13 +331,18 @@ impl Renderer {
                 let rig = crate::device::rig(&self.assets.path(""), crate::device::Kind::of(d))?;
                 Some((d, rig))
             });
+            // The focus point, and the frame it sits on, in canvas pixels before the zoom.
             let focus = scene.focus.map(|f| match &mockup {
                 Some((d, rig)) => {
-                    mockup_frame(app, scene, *d, rig, screen, area, wf.min(hf)).focus(f)
+                    let m = mockup_frame(app, scene, *d, rig, screen, area, wf.min(hf));
+                    (m.focus(f), m.dev0)
                 }
-                None => flat_frame(app, screen, area, wf.min(hf)).focus(f),
+                None => {
+                    let flat = flat_frame(app, screen, area, wf.min(hf));
+                    (flat.focus(f), flat.dev0)
+                }
             });
-            let cam = Cam::new(area, focus, scene.zoom);
+            let cam = Cam::new(area, focus, scene.aim, scene.zoom);
             (area, screen, mockup, cam)
         });
         if let Some((area, _, _, cam)) = &framed
@@ -1009,7 +1034,7 @@ impl Renderer {
             cover.h / cam_px.height() as f32,
         );
         let mut tx = cover.x;
-        if cam.mirror {
+        if scene.camera_look.mirror {
             tx = cover.x + cover.w;
             sxy.0 = -sxy.0;
         }
@@ -1582,14 +1607,28 @@ struct Cam {
 }
 
 impl Cam {
-    /// Centres `focus` (canvas pixels before the zoom) as far as the scene's edges allow.
-    fn new(area: R, focus: Option<(f32, f32)>, zoom: f32) -> Cam {
+    /// Frames `focus` (canvas pixels before the zoom, on the frame `dev`) the way `aim` says.
+    /// Either way the pan stops where the frame meets the canvas edge, not where the padding
+    /// does, so a corner can always be brought flush with the canvas corner.
+    fn new(area: R, focus: Option<((f32, f32), R)>, aim: Aim, zoom: f32) -> Cam {
         let z = zoom.max(1.0);
         let pivot = (area.cx(), area.cy());
-        let t = focus.map_or((0.0, 0.0), |(fx, fy)| {
+        // Pan along one axis that puts point `f` of the frame span (dev_pos, dev_len) at the
+        // aimed spot of the area span (area_pos, area_len).
+        let pan = |f: f32, dev_pos: f32, dev_len: f32, area_pos: f32, area_len: f32, pivot: f32| {
+            let t = match aim {
+                Aim::Centre => pivot - f,
+                Aim::Place => {
+                    let u = ((f - dev_pos) / dev_len.max(1e-6)).clamp(0.0, 1.0);
+                    (area_pos + u * area_len - pivot) / z + pivot - f
+                }
+            };
+            clamp_pan(t, dev_pos, dev_len, area_pos, area_len, z, pivot)
+        };
+        let t = focus.map_or((0.0, 0.0), |((fx, fy), dev)| {
             (
-                clamp_pan(pivot.0 - fx, area.x, area.w, area.x, area.w, z, pivot.0),
-                clamp_pan(pivot.1 - fy, area.y, area.h, area.y, area.h, z, pivot.1),
+                pan(fx, dev.x, dev.w, area.x, area.w, pivot.0),
+                pan(fy, dev.y, dev.h, area.y, area.h, pivot.1),
             )
         });
         Cam { pivot, t, z }
@@ -1733,7 +1772,7 @@ fn mockup_frame<'a>(
     }
 }
 
-/// Translation (before scaling about `pivot`) clamped so the scaled device still covers the area.
+/// Translation (before scaling about `pivot`) clamped to where the scaled device meets the area's edges.
 fn clamp_pan(
     t: f32,
     dev_pos: f32,
@@ -1743,14 +1782,13 @@ fn clamp_pan(
     z: f32,
     pivot: f32,
 ) -> f32 {
-    let scaled_len = dev_len * z;
-    if scaled_len <= area_len {
-        return 0.0; // device smaller than the area: keep it centred
-    }
     // Edge positions after transform: pivot + (edge + t - pivot) * z.
-    let lo = (area_pos + area_len - pivot) / z + pivot - (dev_pos + dev_len); // right edge must stay >= area end
-    let hi = (area_pos - pivot) / z + pivot - dev_pos; // left edge must stay <= area start
-    t.clamp(lo.min(hi), hi.max(lo))
+    // `a`: the device's far edge meets the area's far edge. `b`: its near edge meets the near
+    // edge. A device larger than the area pans between them and always covers it; a smaller
+    // one pans between them and always stays inside it.
+    let a = (area_pos + area_len - pivot) / z + pivot - (dev_pos + dev_len);
+    let b = (area_pos - pivot) / z + pivot - dev_pos;
+    t.clamp(a.min(b), a.max(b))
 }
 
 fn rotate_quad(w: f64, h: f64, rx: f64, ry: f64, rz: f64) -> [(f64, f64); 4] {
@@ -2179,39 +2217,56 @@ mod tests {
     }
 
     #[test]
-    fn zoom_is_a_camera_over_the_padded_scene() {
-        // Scale zooms the whole scene, wallpaper included: aimed at the frame's top-left
-        // corner, the padding around that corner stays in view instead of the frame being
-        // dragged flush to the canvas edge.
+    fn placed_zoom_at_a_corner_reaches_that_corner() {
+        // A placed focus on the frame's top-left corner brings the frame's corner flush with
+        // the canvas corner, whether the zoomed frame overfills the canvas or not.
         let mut p = demo_project();
         p.appearance.background.fill = Fill::Color(Rgb(0, 0, 0));
         p.appearance.background.padding = 20.0;
         p.appearance.shadow.opacity = 0.0;
         let screen = flat(480, 270, [0, 0, 255, 255]);
-        let mut scene = Scene::still();
-        scene.zoom = 2.0;
-        scene.focus = Some((0.0, 0.0));
-        let out = renderer()
-            .compose(
-                &p,
-                (480, 270),
-                &Inputs {
-                    screen: Some(&screen),
-                    camera: None,
-                    mask: None,
-                },
-                &scene,
-            )
-            .unwrap();
+        let compose = |zoom: f32| {
+            let mut scene = Scene::still();
+            scene.zoom = zoom;
+            scene.focus = Some((0.0, 0.0));
+            scene.aim = Aim::Place;
+            renderer()
+                .compose(
+                    &p,
+                    (480, 270),
+                    &Inputs {
+                        screen: Some(&screen),
+                        camera: None,
+                        mask: None,
+                    },
+                    &scene,
+                )
+                .unwrap()
+        };
+        // 2×: the frame overfills the canvas and covers it from the corner on.
+        let big = compose(2.0);
         assert_eq!(
-            out.pixel(2, 2).unwrap().blue(),
-            0,
-            "padding shows at the corner"
+            big.pixel(2, 2).unwrap().blue(),
+            255,
+            "frame flush at the corner"
         );
         assert_eq!(
-            out.pixel(300, 200).unwrap().blue(),
+            big.pixel(470, 260).unwrap().blue(),
             255,
-            "zoomed frame fills the rest"
+            "frame fills the rest"
+        );
+        // 1.2×: the frame is still smaller than the canvas; it slides into the corner and the
+        // background fills in on the far side.
+        let small = compose(1.2);
+        assert_eq!(
+            small.pixel(2, 2).unwrap().blue(),
+            255,
+            "frame flush at the corner"
+        );
+        assert_eq!(
+            small.pixel(470, 260).unwrap().blue(),
+            0,
+            "background on the far side"
         );
     }
 

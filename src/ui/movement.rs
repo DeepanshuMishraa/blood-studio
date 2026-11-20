@@ -6,7 +6,6 @@
 use super::*;
 use crate::cursor::CursorTrack;
 use crate::project::{Cursor, CursorMotion, Source, SourceKind};
-use gpui_kit::prelude::FluentBuilder as _;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,7 +19,7 @@ const RATE: f64 = 120.0;
 const LEFT: f32 = 0.16;
 const RIGHT: f32 = 0.84;
 const BOX: f32 = 56.0;
-const MARK_BLUE: u32 = 0x0a9cf5;
+const MARK_SIGNAL: u32 = super::SIGNAL;
 const PAD: u32 = 0x3a3a3d;
 /// Ghost copies drawn for the motion blur hint.
 const GHOSTS: usize = 6;
@@ -191,7 +190,7 @@ impl Render for MovementPreview {
             .relative()
             .w_full()
             .h(px(150.))
-            .rounded(px(12.))
+            .rounded(px(R_PLATE - 2.))
             // A raised well, lighter than the panel, like the reference.
             .bg(c(PAD))
             .overflow_hidden()
@@ -224,7 +223,7 @@ impl Render for MovementPreview {
                     .size(px(9.))
                     .rounded_full()
                     // The marks stay blue whatever the app accent, as in the reference.
-                    .bg(c(MARK_BLUE))
+                    .bg(c(MARK_SIGNAL))
             }))
             .child(div().absolute().size_full().with_animation(
                 "movement-loop",

@@ -59,7 +59,8 @@ fn open_library(cx: &mut App) {
     let opts = WindowOptions {
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,
-            traffic_light_position: Some(point(px(16.), px(16.))),
+            // Centred on the library's 52pt toolbar.
+            traffic_light_position: Some(point(px(18.), px(19.))),
             title: None,
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

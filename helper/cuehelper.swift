@@ -2051,7 +2051,10 @@ func runPhoneRecord(_ id: String, out: String) async {
 struct Main {
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
-        _ = NSApplication.shared  // required for NSEvent monitors
+        let app = NSApplication.shared  // required for NSEvent monitors
+        // This process is a command helper launched by Cue, not a second user-facing app.
+        // Webshot opts into accessory mode below because WebKit needs occlusion updates.
+        app.setActivationPolicy(.prohibited)
         switch CommandLine.arguments.dropFirst().first {
         case "list": await runList()
         case "screenshot": await runScreenshot()

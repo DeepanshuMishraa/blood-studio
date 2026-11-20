@@ -2,7 +2,7 @@
 
 use crate::cursor::CursorTrack;
 use crate::project::*;
-use crate::render::{CursorDraw, CursorPose, Ripple, Scene};
+use crate::render::{Aim, CursorDraw, CursorPose, Ripple, Scene};
 
 /// Everything time-varying that is derived from the recording rather than stored in the project.
 #[derive(Default)]
@@ -20,6 +20,8 @@ struct BlockEffect {
     /// Zoom factor multiplied onto the base scale.
     zoom: f32,
     focus: Option<(f32, f32)>,
+    /// How `focus` is framed: placed by hand, or followed (the cursor).
+    aim: Aim,
     /// 0..1: how far into the block's ease we are.
     amount: f32,
     /// Pan added to the base position, in reference pixels.
@@ -32,6 +34,7 @@ impl BlockEffect {
     const NONE: BlockEffect = BlockEffect {
         zoom: 1.0,
         focus: None,
+        aim: Aim::Centre,
         amount: 0.0,
         offset: (0.0, 0.0),
         rotation: Rotation3d::ZERO,
@@ -46,6 +49,13 @@ impl BlockEffect {
             focus: match (a.focus, b.focus) {
                 (Some(fa), Some(fb)) => Some((l(fa.0, fb.0), l(fa.1, fb.1))),
                 (f, None) | (None, f) => f,
+            },
+            // The side whose focus carries (or the nearer side when both have one).
+            aim: match (a.focus, b.focus) {
+                (Some(_), None) => a.aim,
+                (None, Some(_)) => b.aim,
+                _ if k < 0.5 => a.aim,
+                _ => b.aim,
             },
             amount: l(a.amount, b.amount),
             offset: (l(a.offset.0, b.offset.0), l(a.offset.1, b.offset.1)),
@@ -133,13 +143,22 @@ fn block_effect(p: &Project, tracks: &Tracks, t: f64) -> BlockEffect {
     let (mut wsum, mut amount, mut scale, mut fx, mut fy, mut has_focus) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, false);
     let (mut ox, mut oy) = (0.0f32, 0.0f32);
+    // Weight of blocks whose focus someone placed, against all blocks with a focus.
+    let (mut placed_w, mut focus_w) = (0.0f32, 0.0f32);
     let mut rot = Rotation3d::ZERO;
     for b in p.zoom.blocks.iter().filter(|b| !b.disabled) {
         let a = block_weight(b, t);
         if a <= 0.0 {
             continue;
         }
+        let placed = b.start_keyframe().focus.is_some() || b.to.is_some_and(|k| k.focus.is_some());
         let k = block_pose(b, t, follow);
+        if k.focus.is_some() {
+            focus_w += a;
+            if placed {
+                placed_w += a;
+            }
+        }
         wsum += a;
         amount = amount.max(a);
         scale += k.scale * a;
@@ -162,6 +181,11 @@ fn block_effect(p: &Project, tracks: &Tracks, t: f64) -> BlockEffect {
     BlockEffect {
         zoom: 1.0 + (scale / wsum - 1.0) * amount,
         focus: has_focus.then(|| (fx / wsum, fy / wsum)),
+        aim: if placed_w * 2.0 > focus_w {
+            Aim::Place
+        } else {
+            Aim::Centre
+        },
         amount,
         offset: (ox * k, oy * k),
         rotation: Rotation3d {
@@ -247,8 +271,9 @@ pub fn layout_at(p: &Project, out_t: f64) -> (CameraLayout, u8) {
         .unwrap_or((p.camera.layout, p.camera.layout_variant))
 }
 
-pub fn camera_visible(p: &Project, tracks: &Tracks, src_t: f64) -> bool {
-    if !p.camera.visible {
+/// Whether the camera shows at source time `src_t`, given the look in effect then.
+pub fn camera_visible(p: &Project, tracks: &Tracks, src_t: f64, look: &CameraLook) -> bool {
+    if !look.visible {
         return false;
     }
     if p.camera.hide_during_silence {
@@ -333,16 +358,19 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
         });
 
     let (camera_layout, camera_variant) = layout_at(p, out_t);
+    let camera_look = p.camera.look_at(out_t);
     (
         Scene {
             time: out_t,
             zoom,
             focus,
+            aim: fx.aim,
             offset,
             zoom_amount: amount,
             rotation,
             cursor,
-            camera_visible: camera_visible(p, tracks, src_t),
+            camera_visible: camera_visible(p, tracks, src_t, &camera_look),
+            camera_look,
             camera_layout,
             camera_variant,
             fold: device_fold(p, src_t),
@@ -380,6 +408,17 @@ mod tests {
             ..ZoomBlock::default()
         }];
         p
+    }
+
+    #[test]
+    fn placed_focus_is_framed_in_place_and_followed_focus_centred() {
+        let t = Tracks::default();
+        let mut p = rec();
+        assert_eq!(scene_at(&p, &t, 4.0).0.aim, Aim::Place);
+        // Without a cursor track a following block has no focus; the aim only matters with one.
+        p.zoom.blocks[0].focus = None;
+        let s = scene_at(&p, &t, 4.0).0;
+        assert_eq!((s.focus, s.aim), (None, Aim::Centre));
     }
 
     #[test]
@@ -550,6 +589,7 @@ mod tests {
             end: 3.0,
             layout: CameraLayout::Fullscreen,
             variant: 0,
+            look: None,
         });
         assert_eq!(
             scene_at(&p, &Tracks::default(), 2.5).0.camera_layout,
@@ -562,6 +602,60 @@ mod tests {
     }
 
     #[test]
+    fn camera_layer_look_applies_to_its_span_only() {
+        let mut p = rec();
+        let mut look = p.camera.look();
+        look.size = 70.0;
+        look.anchor = (0, 0);
+        p.camera.clips.push(CameraClip {
+            start: 2.0,
+            end: 3.0,
+            layout: CameraLayout::Default,
+            variant: 0,
+            look: Some(look),
+        });
+        p.camera.clips.push(CameraClip {
+            start: 6.0,
+            end: 7.0,
+            layout: CameraLayout::Default,
+            variant: 0,
+            look: Some(CameraLook {
+                visible: false,
+                ..p.camera.look()
+            }),
+        });
+        let t = Tracks::default();
+        let inside = scene_at(&p, &t, 2.5).0;
+        assert_eq!(
+            (inside.camera_look.size, inside.camera_look.anchor),
+            (70.0, (0, 0))
+        );
+        assert_eq!(scene_at(&p, &t, 4.0).0.camera_look, p.camera.look());
+        // A layer that hides the camera hides it for its span alone.
+        assert!(!scene_at(&p, &t, 6.5).0.camera_visible);
+        assert!(scene_at(&p, &t, 8.0).0.camera_visible);
+    }
+
+    #[test]
+    fn editing_a_layer_look_starts_from_the_video_and_leaves_it_alone() {
+        let mut p = rec();
+        p.camera.size = 33.0;
+        p.camera.clips.push(CameraClip {
+            start: 2.0,
+            end: 3.0,
+            layout: CameraLayout::Default,
+            variant: 0,
+            look: None,
+        });
+        p.camera.edit_look(Some(0), |l| l.roundness = 5.0);
+        let l = p.camera.clips[0].look.expect("layer has its own look");
+        assert_eq!((l.size, l.roundness), (33.0, 5.0));
+        assert_eq!(p.camera.roundness, 40.0, "video look untouched");
+        p.camera.edit_look(None, |l| l.size = 999.0);
+        assert_eq!(p.camera.size, 90.0, "clamped");
+    }
+
+    #[test]
     fn camera_clip_carries_its_own_variant() {
         let mut p = rec();
         p.camera.layout = CameraLayout::SplitScreen;
@@ -571,6 +665,7 @@ mod tests {
             end: 3.0,
             layout: CameraLayout::ShortForm,
             variant: 1,
+            look: None,
         });
         let inside = scene_at(&p, &Tracks::default(), 2.5).0;
         assert_eq!(

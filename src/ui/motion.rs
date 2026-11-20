@@ -9,22 +9,23 @@
 //! Timings are short and asymmetric, like AppKit: things respond quickly and settle slowly.
 //! Reduced Motion (System Settings → Accessibility → Display) makes every change immediate.
 
-use super::style::{self, lift};
+use super::style::{self, lift, pressed};
 use super::{STACK, ca};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const HOVER_IN: Duration = Duration::from_millis(110);
-const HOVER_OUT: Duration = Duration::from_millis(240);
-const PRESS_IN: Duration = Duration::from_millis(45);
-const PRESS_OUT: Duration = Duration::from_millis(260);
-const SELECT: Duration = Duration::from_millis(200);
+// Asymmetric, like a real key: it goes down at once and comes back up with a soft landing.
+const HOVER_IN: Duration = Duration::from_millis(120);
+const HOVER_OUT: Duration = Duration::from_millis(220);
+const PRESS_IN: Duration = Duration::from_millis(60);
+const PRESS_OUT: Duration = Duration::from_millis(240);
+const SELECT: Duration = Duration::from_millis(180);
 
 /// Ink veil strength: hover, then the extra added while pressed.
-const INK_HOVER: f32 = 0.055;
-const INK_PRESS: f32 = 0.07;
+const INK_HOVER: f32 = 0.06;
+const INK_PRESS: f32 = 0.05;
 
 /// What hovering a control reveals.
 #[derive(Clone, Copy)]
@@ -182,22 +183,35 @@ fn cover() -> Style {
     }
 }
 
-/// Paint `Elevation::raised_on(base)` at opacity `k`.
-fn paint_raised(window: &mut Window, b: Bounds<Pixels>, r: Corners<Pixels>, base: u32, k: f32) {
+/// Paint `Elevation::raised_on(base)` at opacity `k`, held down by `down` (0..1): the keycap
+/// sinks half a point and its lip and shadows turn into the pressed set.
+fn paint_raised(
+    window: &mut Window,
+    b: Bounds<Pixels>,
+    r: Corners<Pixels>,
+    base: u32,
+    k: f32,
+    down: f32,
+) {
     if k <= 0.001 {
         return;
     }
-    let shadows = scaled(lift(), k);
-    window.paint_drop_shadows(b, r, &shadows);
+    let b = Bounds::new(point(b.origin.x, b.origin.y + px(0.5 * down)), b.size);
+    let up = scaled(lift(), k * (1. - down));
+    let held = scaled(pressed(), k * down);
+    window.paint_drop_shadows(b, r, &up);
+    window.paint_drop_shadows(b, r, &held);
+    let face = style::mix(base, 0x000000, 0.06 * down);
     window.paint_quad(quad(
         b,
         r,
-        style::gradient(base).opacity(k),
+        style::gradient(face).opacity(k),
         px(1.),
-        ca(0xffffff0f).opacity(k),
+        ca(0xffffff10).opacity(k * (1. - 0.6 * down)),
         BorderStyle::Solid,
     ));
-    window.paint_inset_shadows(b, r, &shadows);
+    window.paint_inset_shadows(b, r, &up);
+    window.paint_inset_shadows(b, r, &held);
 }
 
 impl Element for Veil {
@@ -341,16 +355,17 @@ impl Element for Veil {
 
         let r = self.corners.unwrap_or(Corners::all(self.radius));
         if let Some(base) = sel_prev {
-            paint_raised(window, bounds, r, base, 1. - st);
+            paint_raised(window, bounds, r, base, 1. - st, p);
         }
         if let Some(base) = sel {
-            paint_raised(window, bounds, r, base, st);
+            paint_raised(window, bounds, r, base, st, p);
         }
         // Hover yields to the selected fill as it arrives.
         let hk = if sel.is_some() { h * (1. - st) } else { h };
         match self.hover {
             Hover::None => {}
-            Hover::Raise => paint_raised(window, bounds, r, STACK, hk),
+            // A key rises out of the surface under the pointer and goes down when pressed.
+            Hover::Raise => paint_raised(window, bounds, r, STACK, hk.max(p), p),
             Hover::Ink => {}
             // Drawn over the control's own border, just outside the veil's (padding) box.
             Hover::Ring(col, w) => window.paint_quad(quad(
@@ -718,7 +733,19 @@ impl Element for SegmentPill {
                 size(bounds.size.width - px(2. * side), px(item)),
             ),
         };
-        paint_raised(window, pill, Corners::all(px(self.radius)), STACK, 1.);
+        paint_raised(window, pill, Corners::all(px(self.radius)), STACK, 1., 0.);
+        // A short ember tick under the selected segment: where you are, at a glance.
+        if matches!(self.track, Track::Row { .. }) && pill.size.width > px(28.) {
+            let w = px(10.);
+            let tick = Bounds::new(
+                point(
+                    pill.origin.x + (pill.size.width - w) / 2.,
+                    pill.origin.y + pill.size.height - px(3.),
+                ),
+                size(w, px(1.5)),
+            );
+            window.paint_quad(fill(tick, super::c(super::SIGNAL)).corner_radii(px(1.)));
+        }
     }
 }
 

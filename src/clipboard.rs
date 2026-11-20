@@ -2,7 +2,9 @@
 //! round trip, which failed silently from the app bundle.
 
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
+};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use std::path::{Path, PathBuf};
 

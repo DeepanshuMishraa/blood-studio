@@ -189,10 +189,8 @@ pub fn render_still(
             .ok_or(ExportError::Compose("screenshot file missing"))?,
         SourceKind::Recording => {
             let t = p.segments.first().map(|s| s.start).unwrap_or(0.0);
-            let (w, h) = still_decode_size(
-                (p.source.width, p.source.height),
-                (size.0 * 2, size.1 * 2),
-            );
+            let (w, h) =
+                still_decode_size((p.source.width, p.source.height), (size.0 * 2, size.1 * 2));
             Arc::new(
                 media::frame_at(&store::screen_video(dir), t, w, h)
                     .ok_or(ExportError::Compose("could not decode a frame"))?,
@@ -203,6 +201,7 @@ pub fn render_still(
     scene.zoom = p.zoom.scale;
     scene.offset = p.zoom.position;
     scene.camera_layout = p.camera.layout;
+    scene.camera_look = p.camera.look();
     scene.camera_variant = p.camera.layout_variant;
     scene.camera_visible = false;
     renderer
@@ -1026,9 +1025,7 @@ mod tests {
     #[test]
     fn smaller_frames_mean_smaller_estimates() {
         let base = VideoSettings::default();
-        assert!(
-            base.estimated_bytes((1280, 720), 10.0) < base.estimated_bytes((1920, 1080), 10.0)
-        );
+        assert!(base.estimated_bytes((1280, 720), 10.0) < base.estimated_bytes((1920, 1080), 10.0));
         assert_eq!(base.estimated_bytes((1920, 1080), 0.0), 0);
         let gif = VideoSettings {
             format: VideoFormat::Gif,

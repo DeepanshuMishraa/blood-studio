@@ -30,8 +30,15 @@ fn write_at(path: &std::path::Path, port: u16) -> std::io::Result<()> {
         "port": port,
     });
     let bytes = serde_json::to_vec_pretty(&body).map_err(std::io::Error::other)?;
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("mcp.json");
-    let tmp = path.with_file_name(format!("{name}.{}.{}.tmp", std::process::id(), unique_tmp()));
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mcp.json");
+    let tmp = path.with_file_name(format!(
+        "{name}.{}.{}.tmp",
+        std::process::id(),
+        unique_tmp()
+    ));
     std::fs::write(&tmp, bytes)?;
     #[cfg(unix)]
     {
@@ -76,7 +83,8 @@ mod tests {
         let path = dir.join("mcp.json");
         let _ = std::fs::remove_dir_all(&dir);
         write_at(&path, 47821).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(body["port"], 47821);
         assert_eq!(body["url"], "http://127.0.0.1:47821/mcp");
         assert!(body.get("token").is_none());

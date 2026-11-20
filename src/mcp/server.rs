@@ -41,10 +41,8 @@ pub struct RecServer {
 
 impl ServerHandler for RecServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(
-            ServerCapabilities::builder().enable_tools().build(),
-        )
-        .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(
@@ -61,7 +59,10 @@ impl ServerHandler for RecServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.to_string();
-        let args = request.arguments.map(serde_json::Value::Object).unwrap_or_default();
+        let args = request
+            .arguments
+            .map(serde_json::Value::Object)
+            .unwrap_or_default();
         match tools::call(&self.bridge, &name, args).await {
             Ok(result) => Ok(result.into()),
             Err(message) => Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into()),

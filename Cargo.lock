@@ -1225,6 +1225,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "dirs 7.0.0",
+ "dither-core",
  "fontdue",
  "futures-channel",
  "futures-core",
@@ -1417,6 +1418,12 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
+
+[[package]]
+name = "dither-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4c917c00c6debb438290e016d856df1c6e11220730d3a68c352fb90d42fbc6d"
 
 [[package]]
 name = "dlib"
