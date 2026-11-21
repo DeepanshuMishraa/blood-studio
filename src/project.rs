@@ -538,6 +538,156 @@ impl Default for Cursor {
     }
 }
 
+// ---------------------------------------------------------------- audio
+
+/// One source's level in the mix: switched on or off, at `volume` percent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub on: bool,
+    pub volume: f32,
+}
+
+impl Level {
+    pub const FULL: Level = Level {
+        on: true,
+        volume: 100.0,
+    };
+    /// Loudest a recorded track or the master can go, in percent.
+    pub const MAX_BOOST: f32 = 200.0;
+
+    /// Linear gain; 0 when switched off.
+    pub fn gain(self) -> f32 {
+        if self.on {
+            (self.volume / 100.0).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// How the microphone track is processed before it is mixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceMode {
+    /// Rumble below the voice removed; otherwise as recorded.
+    #[default]
+    Standard,
+    /// Compressed and lifted so quiet speech carries.
+    Loud,
+    /// Steady background noise (fans, hum, hiss) suppressed.
+    NoiseReduction,
+    /// Denoised, presence lifted, levelled: a broadcast voice.
+    Podcast,
+    /// More body, softer top end.
+    Warm,
+    /// Untouched.
+    Off,
+}
+
+impl VoiceMode {
+    pub const ALL: [VoiceMode; 6] = [
+        VoiceMode::Standard,
+        VoiceMode::Loud,
+        VoiceMode::NoiseReduction,
+        VoiceMode::Podcast,
+        VoiceMode::Warm,
+        VoiceMode::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VoiceMode::Standard => "Standard",
+            VoiceMode::Loud => "Loud",
+            VoiceMode::NoiseReduction => "Noise reduction",
+            VoiceMode::Podcast => "Podcast",
+            VoiceMode::Warm => "Warm",
+            VoiceMode::Off => "Off",
+        }
+    }
+
+    /// ffmpeg filter chain applied to the mic track; `None` leaves it untouched.
+    pub fn filter(self) -> Option<&'static str> {
+        match self {
+            VoiceMode::Standard => Some("highpass=f=70"),
+            VoiceMode::Loud => Some(
+                "highpass=f=70,acompressor=threshold=0.1:ratio=4:attack=5:release=120:makeup=3,alimiter=limit=0.95",
+            ),
+            VoiceMode::NoiseReduction => Some("highpass=f=80,afftdn=nr=18:nf=-35:tn=1"),
+            VoiceMode::Podcast => Some(
+                "highpass=f=80,afftdn=nr=12:nf=-35:tn=1,equalizer=f=180:t=q:w=1.2:g=2,equalizer=f=3500:t=q:w=1.4:g=3,acompressor=threshold=0.125:ratio=3:attack=8:release=150:makeup=2.5,alimiter=limit=0.95",
+            ),
+            VoiceMode::Warm => Some("equalizer=f=220:t=q:w=1:g=4,equalizer=f=7000:t=q:w=1:g=-3"),
+            VoiceMode::Off => None,
+        }
+    }
+
+    /// One line on what the mode does, for the inspector.
+    pub fn hint(self) -> &'static str {
+        match self {
+            VoiceMode::Standard => "Cuts low rumble; otherwise your voice as recorded.",
+            VoiceMode::Loud => "Compresses and lifts quiet speech so it carries.",
+            VoiceMode::NoiseReduction => "Suppresses steady fan, hum and hiss under your voice.",
+            VoiceMode::Podcast => "Denoised, levelled, with more presence: a broadcast voice.",
+            VoiceMode::Warm => "More body and a softer top end.",
+            VoiceMode::Off => "No processing: the microphone exactly as recorded.",
+        }
+    }
+
+    /// Rough response shape, low to high frequency, 0..1, for the inspector's tile glyph.
+    pub fn curve(self) -> [f32; 7] {
+        match self {
+            VoiceMode::Standard => [0.35, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+            VoiceMode::Loud => [0.4, 0.62, 0.72, 0.78, 0.8, 0.8, 0.78],
+            VoiceMode::NoiseReduction => [0.2, 0.45, 0.55, 0.55, 0.48, 0.35, 0.25],
+            VoiceMode::Podcast => [0.25, 0.6, 0.58, 0.62, 0.75, 0.68, 0.5],
+            VoiceMode::Warm => [0.5, 0.72, 0.62, 0.52, 0.45, 0.38, 0.32],
+            VoiceMode::Off => [0.5; 7],
+        }
+    }
+}
+
+/// A music bed under the whole video. `file` is a name inside the project folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Music {
+    pub file: String,
+    pub level: Level,
+}
+
+impl Music {
+    pub const DEFAULT_VOLUME: f32 = 50.0;
+    /// Seconds the music fades out over at the end of the video.
+    pub const FADE_OUT: f64 = 1.5;
+}
+
+/// The soundtrack mix: recorded tracks, voice processing, music, and the master level.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Audio {
+    pub master: Level,
+    pub mic: Level,
+    pub voice: VoiceMode,
+    pub system: Level,
+    pub music: Option<Music>,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Audio {
+            master: Level::FULL,
+            mic: Level::FULL,
+            voice: VoiceMode::default(),
+            system: Level::FULL,
+            music: None,
+        }
+    }
+}
+
+impl Audio {
+    /// The music bed, when one is chosen and switched on.
+    pub fn active_music(&self) -> Option<&Music> {
+        self.music.as_ref().filter(|m| m.level.on && self.master.on)
+    }
+}
+
 // ---------------------------------------------------------------- camera
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,13 +775,34 @@ pub struct Camera {
     /// % of canvas short side
     pub size: f32,
     pub padding: f32,
-    /// 3x3 anchor grid cell, (col,row) in 0..=2.
-    pub anchor: (u8, u8),
+    /// Where the camera sits inside the padded canvas: fractions (across, down), 0..=1.
+    #[serde(deserialize_with = "anchor_compat")]
+    pub anchor: (f32, f32),
     pub border: Option<CameraBorder>,
     pub style: CameraStyle,
     pub removal: BackgroundRemoval,
     /// Per-clip layout overrides from the timeline (start, end, layout).
     pub clips: Vec<CameraClip>,
+}
+
+/// An anchor with both fractions inside 0..=1.
+pub fn clamp_anchor((x, y): (f32, f32)) -> (f32, f32) {
+    (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+}
+
+/// Read a camera anchor. Projects saved before free positioning stored a 3x3 grid cell as
+/// integers 0..=2; those map onto the same spots as fractions.
+fn anchor_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(f32, f32), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Cell(u8, u8),
+        Frac(f32, f32),
+    }
+    Ok(match Raw::deserialize(d)? {
+        Raw::Cell(c, r) => (c.min(2) as f32 / 2.0, r.min(2) as f32 / 2.0),
+        Raw::Frac(x, y) => clamp_anchor((x, y)),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -658,8 +829,9 @@ pub struct CameraLook {
     /// % of canvas short side
     pub size: f32,
     pub padding: f32,
-    /// 3x3 anchor grid cell, (col,row) in 0..=2.
-    pub anchor: (u8, u8),
+    /// Where the camera sits inside the padded canvas: fractions (across, down), 0..=1.
+    #[serde(deserialize_with = "anchor_compat")]
+    pub anchor: (f32, f32),
 }
 
 impl CameraLook {
@@ -669,7 +841,7 @@ impl CameraLook {
             size: self.size.clamp(10.0, 90.0),
             padding: self.padding.clamp(0.0, 100.0),
             roundness: self.roundness.clamp(0.0, 100.0),
-            anchor: (self.anchor.0.min(2), self.anchor.1.min(2)),
+            anchor: clamp_anchor(self.anchor),
             ..self
         }
     }
@@ -740,7 +912,7 @@ impl Default for Camera {
             roundness: 40.0,
             size: 40.0,
             padding: 20.0,
-            anchor: (2, 2),
+            anchor: (1.0, 1.0),
             border: None,
             style: CameraStyle::Background,
             removal: BackgroundRemoval::default(),
@@ -1105,6 +1277,8 @@ pub struct Project {
     pub cursor: Cursor,
     pub camera: Camera,
     pub zoom: Zoom,
+    #[serde(default)]
+    pub audio: Audio,
     pub segments: Vec<Segment>,
     pub annotations: Vec<Annotation>,
     pub next_id: u64,
@@ -1135,6 +1309,7 @@ impl Project {
                 },
                 ..Zoom::default()
             },
+            audio: Audio::default(),
             segments: if duration > 0.0 {
                 vec![Segment {
                     start: 0.0,
@@ -1274,7 +1449,7 @@ impl Project {
         self.camera.size = self.camera.size.clamp(10.0, 90.0);
         self.camera.padding = self.camera.padding.clamp(0.0, 100.0);
         self.camera.roundness = self.camera.roundness.clamp(0.0, 100.0);
-        self.camera.anchor = (self.camera.anchor.0.min(2), self.camera.anchor.1.min(2));
+        self.camera.anchor = clamp_anchor(self.camera.anchor);
         for c in &mut self.camera.clips {
             c.look = c.look.map(CameraLook::clamped);
         }
@@ -1283,6 +1458,14 @@ impl Project {
         self.camera.removal.pop_out = self.camera.removal.pop_out.clamp(0.0, 100.0);
         self.camera.removal.replacement_blur =
             self.camera.removal.replacement_blur.clamp(0.0, 100.0);
+
+        let au = &mut self.audio;
+        for l in [&mut au.master, &mut au.mic, &mut au.system] {
+            l.volume = l.volume.clamp(0.0, Level::MAX_BOOST);
+        }
+        if let Some(m) = au.music.as_mut() {
+            m.level.volume = m.level.volume.clamp(0.0, 100.0);
+        }
 
         self.zoom.scale = self.zoom.scale.clamp(1.0, 4.0);
         self.zoom.auto_scale = self.zoom.auto_scale.clamp(1.1, 4.0);
@@ -1469,6 +1652,24 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_anchor_reads_old_grid_cells_and_free_fractions() {
+        let mut v = serde_json::to_value(Camera::default()).unwrap();
+        // Saved before free positioning: a 3x3 cell.
+        v["anchor"] = serde_json::json!([2, 1]);
+        let old: Camera = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(old.anchor, (1.0, 0.5));
+        v["anchor"] = serde_json::json!([0.3, 0.75]);
+        let free: Camera = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(free.anchor, (0.3, 0.75));
+        // Round-trips as fractions, and out-of-range values are pulled in.
+        let again: Camera = serde_json::from_value(serde_json::to_value(&free).unwrap()).unwrap();
+        assert_eq!(again.anchor, (0.3, 0.75));
+        v["anchor"] = serde_json::json!([1.4, -0.2]);
+        let wild: Camera = serde_json::from_value(v).unwrap();
+        assert_eq!(wild.anchor, (1.0, 0.0));
+    }
 
     fn demo() -> Project {
         Project::new(

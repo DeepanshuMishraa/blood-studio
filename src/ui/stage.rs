@@ -75,6 +75,12 @@ fn island(radius: f32) -> Div {
     div().relative().rounded(px(radius)).floating(PANEL)
 }
 
+/// A spine island: a plate with a whisper of grain. Spine islands never change size, so
+/// their grain is worked out once and costs only its paint.
+fn key_island() -> Div {
+    island(R_PLATE).child(dither::grain(0.035, ca(0xffffff0c)).radius(R_PLATE))
+}
+
 impl Editor {
     /// Open `panel` in the drawer, or fold the drawer away if it already shows it.
     fn pick_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -94,28 +100,12 @@ impl Editor {
             .position(|(p, _)| *p == self.panel)
             .unwrap_or(0);
         let open = self.drawer_open;
-        // A ember tick on the spine's outer edge marks the open panel; it dims when the
-        // drawer is folded, so the spine still says what the drawer would show.
-        let tick = glide(
-            "spine-tick",
-            0.,
-            index as f32 * (KEY + GAP),
-            div()
-                .absolute()
-                .left(px(-1.))
-                .top(px(PAD + KEY / 2. - 8.))
-                .w(px(3.))
-                .h(px(16.))
-                .rounded_full()
-                .bg(c(if open { SIGNAL } else { FAINT })),
-        );
-        let panel_keys = island(R_PLATE)
+        let panel_keys = key_island()
             .p(px(PAD))
             .flex()
             .flex_col()
             .gap(px(GAP))
             .child(list_pill(index, PAD, KEY, GAP, PAD, R_CONTROL))
-            .child(tick)
             .children(panels.into_iter().map(|(panel, name)| {
                 let sel = self.panel == panel;
                 let tip = SharedString::from(format!(
@@ -127,8 +117,6 @@ impl Editor {
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_panel(panel, cx)))
             }));
 
-        let is_shot = self.project.source.kind == SourceKind::Screenshot;
-        let motion = self.project.mode == Mode::Motion;
         let crop = spine_key(
             "spine-crop",
             "crop-fill",
@@ -140,35 +128,8 @@ impl Editor {
             d.child(veil(R_CONTROL, Hover::None).selected(true, STACK))
         })
         .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx)));
-        let canvas_keys = island(R_PLATE)
-            .p(px(PAD))
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .child(crop)
-            // Stills choose how they're shown: a still frame, or a short motion piece.
-            .when(is_shot, |d| {
-                d.child(div().mx(px(8.)).my(px(2.)).h(px(1.)).bg(ca(HAIRLINE)))
-                    .child(
-                        v_flex()
-                            .relative()
-                            .gap(px(GAP))
-                            .child(list_pill(usize::from(motion), 0., KEY, GAP, 0., R_CONTROL))
-                            .child(
-                                spine_key("spine-static", "image-fill", !motion, "Static".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(Mode::Static, cx)
-                                    })),
-                            )
-                            .child(
-                                spine_key("spine-motion", "sparkle-fill", motion, "Motion".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(Mode::Motion, cx)
-                                    })),
-                            ),
-                    )
-            });
-        let delete = island(R_PLATE).p(px(PAD)).child(
+        let canvas_keys = key_island().p(px(PAD)).child(crop);
+        let delete = key_island().p(px(PAD)).child(
             div()
                 .id("spine-delete")
                 .size(px(KEY))
@@ -214,6 +175,21 @@ impl Editor {
             .flex()
             .flex_col()
             .overflow_hidden()
+            // A faint ember glint in the top corner behind the title, like light catching
+            // the edge of the sheet. Fixed size; it fades out before it reaches any edge.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(200.))
+                    .h(px(84.))
+                    .child(
+                        dither::glow(0.9, c(SIGNAL).opacity(0.2))
+                            .cell(2.)
+                            .radius(R_PLATE + 2.),
+                    ),
+            )
             .child(
                 h_flex()
                     .pl(px(16.))
@@ -243,7 +219,7 @@ impl Editor {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                             .child(veil(8., Hover::Ink))
-                            .child(icon("panel-left-close", 15.0, FAINT))
+                            .child(icon("sidebar-fold-fill", 15.0, FAINT))
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new("Fold   ⌘\\")
                                     .build(window, cx)
@@ -254,7 +230,6 @@ impl Editor {
                             })),
                     ),
             )
-            .child(div().mx(px(16.)).h(px(1.)).bg(ca(HAIRLINE)))
             .child(
                 div()
                     .id("inspector-scroll")
@@ -274,48 +249,61 @@ impl Editor {
                         ),
                     ),
             );
+        // Nothing clips the sheet: a clip cut its soft shadow into a hard dark box at the
+        // corners. The slot's width runs to zero so the stage takes the room, while the sheet
+        // itself slides a little toward the spine and fades; folded, it is invisible, which
+        // also takes it out of hit-testing.
+        let dur = Duration::from_millis(if open { 300 } else { 220 });
+        let k_of = move |t: f32| if open { t } else { 1. - t };
+        let sheet = div()
+            .absolute()
+            .top_0()
+            .bottom(px(GUTTER))
+            .left(px(GUTTER))
+            .w(px(DRAWER_W))
+            .child(card)
+            .with_animation(
+                ("drawer-sheet", usize::from(open)),
+                Animation::new(dur).with_easing(ease_sheet),
+                move |d, t| {
+                    let k = k_of(t);
+                    d.ml(px(-28. * (1. - k)))
+                        .opacity(k.powf(0.6))
+                        .when(k <= 0.001, |d| d.invisible())
+                },
+            );
         div()
             .id("drawer")
+            .relative()
             .h_full()
             .flex_none()
-            .pb(px(GUTTER))
-            .overflow_hidden()
-            .child(div().pl(px(GUTTER)).h_full().child(card))
+            .child(sheet)
             .with_animation(
-                ("drawer", usize::from(open)),
-                Animation::new(Duration::from_millis(if open { 300 } else { 220 }))
-                    .with_easing(ease_sheet),
-                move |d, t| {
-                    let k = if open { t } else { 1. - t };
-                    d.w(px((DRAWER_W + GUTTER) * k)).opacity(k.powf(0.5))
-                },
+                ("drawer-slot", usize::from(open)),
+                Animation::new(dur).with_easing(ease_sheet),
+                move |d, t| d.w(px((DRAWER_W + GUTTER) * k_of(t))),
             )
     }
 
     /// The top edge: the capture's name on the left, the way out on the right.
     fn marquee(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // One line: the name, then a tinted badge saying what it is. Each kind has its own
-        // tint, so a still and a recording read apart at a glance.
-        let (kind, tint, glyph) = match self.project.source.kind {
-            SourceKind::Screenshot => ("Still", 0x5aa9ff, "image"),
-            _ => ("Recording", SIGNAL, "video"),
+        // One line: the name, then what it is as a quiet status: a small dot in the kind's
+        // colour and the word in secondary text. No box, no border; the dot alone tells a
+        // still from a recording at a glance.
+        let (kind, tint) = match self.project.source.kind {
+            SourceKind::Screenshot => ("Still", MUTED),
+            _ => ("Recording", SIGNAL),
         };
         let name = self.project.name.clone();
         let badge = h_flex()
-            .h(px(20.))
-            .px(px(7.))
-            .gap(px(5.))
+            .gap(px(6.))
             .items_center()
-            .rounded(px(6.))
-            .bg(c(tint).opacity(0.16))
-            .border_1()
-            .border_color(c(tint).opacity(0.28))
-            .child(icon(glyph, 11.0, tint))
+            .child(div().size(px(6.)).rounded_full().bg(c(tint)))
             .child(
                 div()
                     .text_size(px(T_SMALL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(tint))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(MUTED))
                     .child(kind),
             );
         let chip = h_flex()
@@ -421,7 +409,56 @@ impl Editor {
                     .build(window, cx)
             })
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
+        // Stills choose how they're shown: a still frame, or a short motion piece. One quiet
+        // two-word switch, centred in the title bar, a keycap sliding under the chosen word.
+        let motion = self.project.mode == Mode::Motion;
+        let mode_word = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .w(px(76.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(T_BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(if on { TEXT } else { MUTED }))
+                .when(!on, |d| d.hover(|s| s.text_color(c(TEXT))))
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    if !on {
+                        haptic::play(haptic::Haptic::Tick)
+                    }
+                })
+                .child(label)
+        };
+        let mode_switch = (self.project.source.kind == SourceKind::Screenshot).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .id("mode-switch")
+                        .relative()
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .rounded(px(8.))
+                        .sunken()
+                        .child(segment_pill(usize::from(motion), 2, 2., 2., 6.))
+                        .child(mode_word("mode-still", "Still", !motion).on_click(
+                            cx.listener(|this, _, _, cx| this.set_mode(Mode::Static, cx)),
+                        ))
+                        .child(mode_word("mode-motion", "Motion", motion).on_click(
+                            cx.listener(|this, _, _, cx| this.set_mode(Mode::Motion, cx)),
+                        )),
+                )
+        });
         h_flex()
+            .relative()
             .h(px(52.))
             .w_full()
             .flex_none()
@@ -429,6 +466,7 @@ impl Editor {
             .pr(px(GUTTER + 2.))
             .items_center()
             .justify_between()
+            .children(mode_switch)
             .child(chip)
             .child(
                 h_flex()
@@ -485,7 +523,15 @@ impl Render for Editor {
                     .child(self.drawer(cx))
                     .child(self.preview(cx)),
             )
-            .child(deck)
+            // The deck's top edge is measured so the canvas is kept above it (see `preview`).
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(deck)
+                    .child(self.track(bkey("deck", 0))),
+            )
             .children(self.overlays(cx))
     }
 }

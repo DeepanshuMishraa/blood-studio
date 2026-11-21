@@ -246,13 +246,8 @@ impl Editor {
             Tool::Pen => "Pen",
             Tool::Highlighter => "Marker",
         };
-        let sep = || {
-            h_flex()
-                .mx(px(4.))
-                .h(px(18.))
-                .child(div().w(px(1.)).h_full().bg(ca(0x00000059)))
-                .child(div().w(px(1.)).h_full().bg(ca(0xffffff0d)))
-        };
+        // Groups part by space, not rules.
+        let sep = || div().w(px(10.));
         let shapes_on = matches!(self.tool, Tool::Shape(_));
         // Always the shape the button will draw: the active one, else the last used.
         let shape_icon = match self.tool {
@@ -1509,9 +1504,18 @@ impl Editor {
                 .mt(px(-7.))
                 .size(px(14.))
                 .rounded_full()
-                .bg(c(PANEL))
-                .border_2()
-                .border_color(c(0xffffff))
+                // Not theme colours: the handles sit on the picture and on the dialog, so a
+                // white face with a dark rim and a shadow reads on light and dark alike.
+                .bg(raw(0xffffff))
+                .border_1()
+                .border_color(raw(0x000000).opacity(0.45))
+                .shadow(vec![BoxShadow {
+                    color: raw(0x000000).opacity(0.35),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
                 .cursor(match h {
                     CropHandle::N | CropHandle::S => CursorStyle::ResizeUpDown,
                     CropHandle::E | CropHandle::W => CursorStyle::ResizeLeftRight,
@@ -1560,7 +1564,16 @@ impl Editor {
                         .w(relative(r.w))
                         .h(relative(r.h))
                         .border_2()
-                        .border_color(c(0xffffff))
+                        .border_color(raw(0xffffff))
+                        // A dark hairline outside the white frame keeps it visible on a light
+                        // picture or a white dialog.
+                        .shadow(vec![BoxShadow {
+                            color: raw(0x000000).opacity(0.45),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        }])
                         .cursor_move()
                         .on_mouse_down(
                             MouseButton::Left,

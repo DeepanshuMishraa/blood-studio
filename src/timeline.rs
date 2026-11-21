@@ -606,7 +606,7 @@ mod tests {
         let mut p = rec();
         let mut look = p.camera.look();
         look.size = 70.0;
-        look.anchor = (0, 0);
+        look.anchor = (0.0, 0.0);
         p.camera.clips.push(CameraClip {
             start: 2.0,
             end: 3.0,
@@ -628,7 +628,7 @@ mod tests {
         let inside = scene_at(&p, &t, 2.5).0;
         assert_eq!(
             (inside.camera_look.size, inside.camera_look.anchor),
-            (70.0, (0, 0))
+            (70.0, (0.0, 0.0))
         );
         assert_eq!(scene_at(&p, &t, 4.0).0.camera_look, p.camera.look());
         // A layer that hides the camera hides it for its span alone.

@@ -37,6 +37,10 @@ pub enum Param {
     EdgeSoftness,
     EdgeInset,
     CamBorderThickness,
+    MasterVolume,
+    MicVolume,
+    SystemVolume,
+    MusicVolume,
 }
 
 impl Param {
@@ -68,6 +72,10 @@ impl Param {
             PopOut => "Pop-out amount",
             EdgeSoftness => "Edge softness",
             EdgeInset => "Edge inset",
+            MasterVolume => "Master volume",
+            MicVolume => "Mic volume",
+            SystemVolume => "System volume",
+            MusicVolume => "Background volume",
         }
     }
 
@@ -95,6 +103,8 @@ impl Param {
             Roundness => (0.0, 100.0),
             CamSize => (10.0, 90.0),
             CamPadding => (0.0, 100.0),
+            MasterVolume | MicVolume | SystemVolume => (0.0, Level::MAX_BOOST),
+            MusicVolume => (0.0, 100.0),
         }
     }
 
@@ -112,7 +122,8 @@ impl Param {
             ZoomScale | AutoZoomScale | CursorSize | BrowserSize | Weight => format!("{v:.2}x"),
             Padding | BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity
             | ClickVolume | ShrinkSize | Roundness | CamSize | PopOut | CamBgBlur
-            | EdgeSoftness | EdgeInset | MotionBlur => {
+            | EdgeSoftness | EdgeInset | MotionBlur | MasterVolume | MicVolume | SystemVolume
+            | MusicVolume => {
                 format!("{}%", v.round() as i32)
             }
             Tilt => format!("{}%", v.round() as i32),
@@ -158,6 +169,14 @@ impl Param {
             EdgeSoftness => c.removal.edge_softness,
             EdgeInset => c.removal.edge_inset,
             CamBorderThickness => c.border.as_ref().map(|b| b.thickness).unwrap_or(6.0),
+            MasterVolume => p.audio.master.volume,
+            MicVolume => p.audio.mic.volume,
+            SystemVolume => p.audio.system.volume,
+            MusicVolume => p
+                .audio
+                .music
+                .as_ref()
+                .map_or(Music::DEFAULT_VOLUME, |m| m.level.volume),
         }
     }
 
@@ -210,6 +229,14 @@ impl Param {
             CamBorderThickness => {
                 if let Some(b) = p.camera.border.as_mut() {
                     b.thickness = v;
+                }
+            }
+            MasterVolume => p.audio.master.volume = v,
+            MicVolume => p.audio.mic.volume = v,
+            SystemVolume => p.audio.system.volume = v,
+            MusicVolume => {
+                if let Some(m) = p.audio.music.as_mut() {
+                    m.level.volume = v;
                 }
             }
         }
@@ -360,6 +387,10 @@ mod tests {
             EdgeSoftness,
             EdgeInset,
             CamBorderThickness,
+            MasterVolume,
+            MicVolume,
+            SystemVolume,
+            MusicVolume,
         ] {
             let (lo, hi) = param.range();
             let v = param.get(&pr);

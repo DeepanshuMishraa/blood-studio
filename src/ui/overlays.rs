@@ -500,8 +500,9 @@ impl Editor {
             .into_any_element()
     }
 
+    /// A pause between groups of menu rows: space, not a rule.
     fn menu_sep() -> Div {
-        div().h(px(1.)).mx(px(10.)).my(px(5.)).bg(ca(HAIRLINE))
+        div().h(px(8.))
     }
 
     fn menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -937,17 +938,9 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .bg(ca(0x00000073))
-            // The room dims toward its edges in dithered steps, so the sheet sits in the light.
-            .child(
-                dither::ramp(
-                    dither_core::Direction::Radial,
-                    0.0,
-                    0.45,
-                    raw(0x000000).opacity(0.5),
-                )
-                .cell(4.),
-            )
+            // A plain, even dim (lighter on paper) and nothing else, the way a macOS sheet dims
+            // its window. The sheet's own shadow does the lifting.
+            .bg(raw(0x000000).opacity(if super::theme::is_light() { 0.22 } else { 0.5 }))
             .child(body)
     }
 
@@ -1196,32 +1189,23 @@ impl Editor {
                    t: ExportTarget,
                    cx: &mut Context<Self>| {
             let on = target == t;
-            let fg = if on { ACCENT } else { MUTED };
-            v_flex()
+            let fg = if on { TEXT } else { MUTED };
+            h_flex()
                 .id(id)
                 .flex_1()
+                .h(px(30.))
+                .gap(px(7.))
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
                 .cursor_pointer()
-                .child(
-                    h_flex()
-                        .h(px(44.))
-                        .gap(px(8.))
-                        .items_center()
-                        .justify_center()
-                        .child(icon(name, 16.0, fg))
-                        .child(
-                            div()
-                                .text_size(px(T_LABEL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(fg))
-                                .child(label),
-                        ),
-                )
+                .child(icon(name, 14.0, fg))
                 .child(
                     div()
-                        .h(px(2.))
-                        .mx(px(8.))
-                        .rounded_full()
-                        .when(on, |d| d.bg(c(ACCENT))),
+                        .text_size(px(T_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(fg))
+                        .child(label),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.export_target != t {
@@ -1391,9 +1375,20 @@ impl Editor {
             )
             .child(
                 h_flex()
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(ca(0xffffff12))
+                    .id("export-target")
+                    .relative()
+                    .mx(px(20.))
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded(px(8.))
+                    .sunken()
+                    .child(segment_pill(
+                        usize::from(target == ExportTarget::Clipboard),
+                        2,
+                        2.,
+                        2.,
+                        6.,
+                    ))
                     .child(tab("tab-file", "file", "File", ExportTarget::File, cx))
                     .child(tab(
                         "tab-clip",

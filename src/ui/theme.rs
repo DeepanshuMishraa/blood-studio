@@ -105,18 +105,20 @@ pub const DARK_PALETTE: Palette = Palette {
     orange: super::ORANGE,
 };
 
-/// Paper and ember: a warm off-white desk, white plates and keys, wells pressed a shade darker,
-/// warm ink text. Ember deepens a touch so thin marks hold their contrast on white, and the
-/// status colours deepen with it.
+/// Paper and ember: one family of neutral whites, the way macOS draws light mode. Plates and
+/// keys are pure white; the desk and wells sit only a breath below it, with no cream cast, so
+/// nothing reads as a second, dirtier white beside them. Depth comes from edges and shadows
+/// (see `style`), not from tinting surfaces. Ember deepens a touch so thin marks hold their
+/// contrast on white, and the status colours deepen with it.
 pub const LIGHT_PALETTE: Palette = Palette {
-    desk: 0xf2efea,
-    plate: 0xfdfcfa,
+    desk: 0xf6f6f6,
+    plate: 0xffffff,
     key: 0xffffff,
-    key_hover: 0xf3f0eb,
-    well: 0xe5e1db,
-    text: 0x1f1b17,
-    muted: 0x6c655e,
-    faint: 0x9c948b,
+    key_hover: 0xf4f4f4,
+    well: 0xf0f0f0,
+    text: 0x1d1d1d,
+    muted: 0x6b6b6b,
+    faint: 0x9b9b9b,
     signal: 0xe2581c,
     signal_lo: 0xb84412,
     signal_dim: 0xfce7dc,
@@ -177,7 +179,12 @@ pub fn map(hex: u32) -> u32 {
         // Text and icons: ink, keeping the dark-mode contrast order.
         (255 - v + 0x12).min(0xff)
     };
-    tint(out)
+    // Light mode stays neutral: a warm cast turns near-whites into cream next to white.
+    if is_light() {
+        (out << 16) | (out << 8) | out
+    } else {
+        tint(out)
+    }
 }
 
 /// Map a 0xRRGGBBAA for the current mode. Translucent white (hairlines, hovers) becomes
@@ -185,7 +192,7 @@ pub fn map(hex: u32) -> u32 {
 pub fn map_rgba(hex: u32) -> u32 {
     let (rgb, a) = (hex >> 8, hex & 0xff);
     if is_light() && rgb == 0xffffff && a < 0xc0 {
-        return (0x24180e << 8) | a; // warm ink, not neutral black
+        return (0x1d1d1d << 8) | a; // neutral ink, matching the light palette
     }
     (map(rgb) << 8) | a
 }

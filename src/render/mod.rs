@@ -253,7 +253,12 @@ impl Renderer {
             CameraLayout::Presenter => {
                 // Camera full-bleed behind, screen as a small inset.
                 let inset = R::new(0.0, 0.0, w * 0.46, h * 0.46);
-                let area = anchor_rect(canvas.inset(pad.max(24.0 * s)), inset.w, inset.h, (0, 2));
+                let area = anchor_rect(
+                    canvas.inset(pad.max(24.0 * s)),
+                    inset.w,
+                    inset.h,
+                    (0.0, 1.0),
+                );
                 Placement {
                     screen_area: Some(area),
                     camera: Some(CamPlace {
@@ -1193,30 +1198,15 @@ impl Renderer {
                             );
                         }
                     }
-                    3 => {
-                        let st = Stroke {
-                            width: wpx,
-                            ..Stroke::default()
-                        };
-                        canvas.stroke_path(
-                            &path,
-                            &paint_color(color(b.color, 0.35)),
-                            &st,
-                            Transform::identity(),
-                            None,
-                        );
-                        let st2 = Stroke {
-                            width: wpx * 0.35,
-                            ..Stroke::default()
-                        };
-                        canvas.stroke_path(
-                            &path,
-                            &paint_color(color(Rgb::WHITE, 0.9)),
-                            &st2,
-                            Transform::identity(),
-                            None,
-                        );
-                    }
+                    3 => draw_live_border(
+                        canvas,
+                        &path,
+                        rect.inset(b.thickness * s / 2.0),
+                        cp.radius,
+                        wpx,
+                        b.color,
+                        scene.time,
+                    ),
                     _ => {
                         let st = Stroke {
                             width: wpx,
@@ -1527,12 +1517,107 @@ fn blur_samples(
         .collect()
 }
 
+/// Seconds for the live border's comet to go once round the camera.
+const LIVE_BORDER_LAP: f64 = 3.2;
+
+/// The live camera border: a soft glass rim in `tint`, with a bright comet running round it
+/// clockwise, its tail fading out behind. `time` (output seconds) moves the comet, so stills
+/// and paused previews hold it in place and playback and export animate it.
+fn draw_live_border(
+    canvas: &mut Pixmap,
+    path: &Path,
+    outline: R,
+    radius: f32,
+    width: f32,
+    tint: Rgb,
+    time: f64,
+) {
+    let stroke = |w: f32| Stroke {
+        width: w,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    // Glass rim: a translucent band with a fine bright edge.
+    canvas.stroke_path(
+        path,
+        &paint_color(color(tint, 0.28)),
+        &stroke(width),
+        Transform::identity(),
+        None,
+    );
+    canvas.stroke_path(
+        path,
+        &paint_color(color(Rgb::WHITE, 0.22)),
+        &stroke((width * 0.25).max(1.0)),
+        Transform::identity(),
+        None,
+    );
+
+    // Comet: stacked bands, each one stroke running from a point along the tail up to the
+    // head. Bands that start nearer the head pile up there, so light fades smoothly from
+    // the head back along the tail without seams. A wide faint set under the front is the glow.
+    const BANDS: usize = 18;
+    const TAIL: f32 = 0.32;
+    let head = (time / LIVE_BORDER_LAP).rem_euclid(1.0) as f32;
+    let span = |from: f32| {
+        let steps = 48;
+        let mut pb = PathBuilder::new();
+        for i in 0..=steps {
+            let u = from + (head - from) * i as f32 / steps as f32;
+            let (x, y) = rounded_rect_point(outline, radius, u);
+            if i == 0 {
+                pb.move_to(x, y);
+            } else {
+                pb.line_to(x, y);
+            }
+        }
+        pb.finish()
+    };
+    let head_tint = tint.lerp(Rgb::WHITE, 0.8);
+    for j in 0..BANDS {
+        let k = j as f32 / BANDS as f32;
+        let Some(band) = span(head - TAIL * (1.0 - k)) else {
+            continue;
+        };
+        let near = j >= BANDS / 2;
+        if near {
+            canvas.stroke_path(
+                &band,
+                &paint_color(color(head_tint, 0.05)),
+                &stroke(width * 3.0),
+                Transform::identity(),
+                None,
+            );
+        }
+        canvas.stroke_path(
+            &band,
+            &paint_color(color(tint.lerp(Rgb::WHITE, 0.3 + 0.5 * k), 0.16)),
+            &stroke((width * (0.5 + 0.5 * k)).max(1.0)),
+            Transform::identity(),
+            None,
+        );
+    }
+    // The head itself: a small hot point.
+    let (hx, hy) = rounded_rect_point(outline, radius, head);
+    if let Some(dot) = PathBuilder::from_circle(hx, hy, (width * 0.7).max(1.0)) {
+        canvas.fill_path(
+            &dot,
+            &paint_color(color(Rgb::WHITE, 0.95)),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 /// Most cursor copies averaged per frame: about one per pixel of travel up to here.
 const MAX_BLUR_SAMPLES: usize = 96;
 
-pub fn anchor_rect(bounds: R, w: f32, h: f32, anchor: (u8, u8)) -> R {
-    let x = bounds.x + (bounds.w - w) * anchor.0 as f32 / 2.0;
-    let y = bounds.y + (bounds.h - h) * anchor.1 as f32 / 2.0;
+/// A `w`x`h` rect placed inside `bounds`: `anchor` (0..=1 each way) runs from flush left/top
+/// to flush right/bottom.
+pub fn anchor_rect(bounds: R, w: f32, h: f32, anchor: (f32, f32)) -> R {
+    let x = bounds.x + (bounds.w - w) * anchor.0.clamp(0.0, 1.0);
+    let y = bounds.y + (bounds.h - h) * anchor.1.clamp(0.0, 1.0);
     R::new(x, y, w, h)
 }
 

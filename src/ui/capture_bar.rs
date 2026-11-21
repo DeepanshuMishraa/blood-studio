@@ -43,7 +43,7 @@ fn mode_name(m: CaptureMode) -> &'static str {
     }
 }
 
-/// A status LED in a key's corner: lit ember with a dithered halo when `on`, gone when off.
+/// A status LED in a key's corner: a crisp ember dot when `on`, gone when off.
 fn led(on: bool) -> impl IntoElement {
     div()
         .absolute()
@@ -52,11 +52,6 @@ fn led(on: bool) -> impl IntoElement {
         .size(px(12.))
         .when(on, |d| {
             d.child(
-                dither::glow(0.9, c(SIGNAL).opacity(0.55))
-                    .cell(1.5)
-                    .radius(6.),
-            )
-            .child(
                 div()
                     .absolute()
                     .top(px(4.))
@@ -303,7 +298,7 @@ impl CaptureBar {
         cx.notify();
     }
 
-    /// A mode in the deck's head: icon and word. The gliding rule under it marks the choice.
+    /// A mode in the deck's head: icon and word. The sliding keycap behind it marks the choice.
     fn mode_tab(
         &self,
         id: &'static str,
@@ -325,7 +320,7 @@ impl CaptureBar {
                 haptic::play(haptic::Haptic::Tick)
             })
             .when(!on, |d| d.child(veil(R_CONTROL - 2., Hover::Ink)))
-            .child(icon(name, 13.0, if on { SIGNAL } else { FAINT }))
+            .child(icon(name, 13.0, if on { TEXT } else { FAINT }))
             .child(
                 div()
                     .text_size(px(T_BODY))
@@ -695,13 +690,8 @@ impl Render for CaptureBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let video = self.mode == CaptureMode::Video;
         // A groove between groups: dark line with a catch-light beside it, cut into the plate.
-        let vdiv = || {
-            h_flex()
-                .mx(px(6.))
-                .h(px(20.))
-                .child(div().w(px(1.)).h_full().bg(ca(0x00000059)))
-                .child(div().w(px(1.)).h_full().bg(ca(0xffffff0d)))
-        };
+        // Groups part by space, not rules.
+        let vdiv = || div().w(px(12.));
         let menu = self.menu;
         let timer_label = if self.timer == 0 {
             "Timer".to_string()
@@ -752,26 +742,12 @@ impl Render for CaptureBar {
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                                     .child(selection_veil(false, open))
                             })
-                            // Connection lamp: green when a device is ready, a slow dithered
-                            // breath while still looking.
-                            .child(
-                                div()
-                                    .relative()
-                                    .size(px(10.))
-                                    .rounded_full()
-                                    .when(ready, |d| d.bg(c(GREEN)))
-                                    .when(!ready, |d| {
-                                        d.sunken().child(
-                                            dither::field(
-                                                dither_core::Field::Ripple,
-                                                0.9,
-                                                c(MUTED),
-                                            )
-                                            .cell(1.)
-                                            .radius(5.),
-                                        )
-                                    }),
-                            )
+                            // Connection lamp: green when a device is ready, grey while looking.
+                            .child(div().size(px(8.)).rounded_full().bg(c(if ready {
+                                GREEN
+                            } else {
+                                FAINT
+                            })))
                             .child(
                                 div()
                                     .max_w(px(180.))
@@ -1056,23 +1032,18 @@ impl Render for CaptureBar {
                     }),
             ));
 
-        // The deck's head: modes as words, a ember rule gliding under the chosen one, and
-        // the way out at the far end.
+        // The deck's head: modes as words on a sliding keycap, and the way out at the far end.
         let tabs = h_flex()
             .relative()
             .gap(px(TAB_GAP))
-            .child(glide(
-                "mode-rule",
-                mode_index(self.mode) as f32 * (TAB_W + TAB_GAP),
+            // The chosen mode sits on a raised keycap that slides between the tabs, like every
+            // other switch in Cue; no underline.
+            .child(segment_pill(
+                mode_index(self.mode),
+                4,
                 0.,
-                div()
-                    .absolute()
-                    .bottom(px(-1.))
-                    .left(px((TAB_W - 20.) / 2.))
-                    .w(px(20.))
-                    .h(px(2.))
-                    .rounded_full()
-                    .bg(c(SIGNAL)),
+                TAB_GAP,
+                R_CONTROL - 2.,
             ))
             .child(self.mode_tab("m-shot", "image", CaptureMode::Screenshot, cx))
             .child(self.mode_tab("m-video", "video", CaptureMode::Video, cx))
@@ -1098,17 +1069,36 @@ impl Render for CaptureBar {
             .relative()
             .rounded(px(R_SHEET))
             .overlaid(BAR_BASE)
-            // Set to record: a short ember tally along the foot, clear of every label.
+            // Set to record: the bar's one dithered touch. Ember light rises from the foot in a
+            // fine dither that fades out before the keys, over a thin ember line. It lives in
+            // the bar's bottom margin, so no icon or label ever has dots on it.
             .when(recording_mode, |d| {
                 d.child(
                     div()
                         .absolute()
-                        .bottom(px(-1.))
-                        .left(px(40.))
-                        .right(px(40.))
-                        .h(px(2.))
-                        .rounded_full()
-                        .bg(c(SIGNAL))
+                        .bottom(px(1.))
+                        .left(px(28.))
+                        .right(px(28.))
+                        .h(px(9.))
+                        .child(
+                            dither::ramp(
+                                dither_core::Direction::Up,
+                                0.5,
+                                0.0,
+                                c(SIGNAL).opacity(0.55),
+                            )
+                            .cell(1.5),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(12.))
+                                .right(px(12.))
+                                .h(px(1.5))
+                                .rounded_full()
+                                .bg(c(SIGNAL)),
+                        )
                         .with_animation(
                             "tally-in",
                             Animation::new(Duration::from_millis(240))
@@ -1127,7 +1117,6 @@ impl Render for CaptureBar {
                     .child(tabs)
                     .child(close),
             )
-            .child(div().mx(px(14.)).h(px(1.)).bg(ca(HAIRLINE)))
             .child(controls);
 
         let phone_hint = (self.mode == CaptureMode::Phone

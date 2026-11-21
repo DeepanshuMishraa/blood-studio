@@ -197,7 +197,7 @@ fn paint_raised(
         return;
     }
     let b = Bounds::new(point(b.origin.x, b.origin.y + px(0.5 * down)), b.size);
-    let up = scaled(lift(), k * (1. - down));
+    let up = scaled(style::paper(lift()), k * (1. - down));
     let held = scaled(pressed(), k * down);
     window.paint_drop_shadows(b, r, &up);
     window.paint_drop_shadows(b, r, &held);
@@ -207,7 +207,7 @@ fn paint_raised(
         r,
         style::gradient(face).opacity(k),
         px(1.),
-        ca(0xffffff10).opacity(k * (1. - 0.6 * down)),
+        style::edge(0x10, 0x2e).opacity(k * (1. - 0.6 * down)),
         BorderStyle::Solid,
     ));
     window.paint_inset_shadows(b, r, &up);
@@ -591,6 +591,9 @@ fn ease_slide(t: f32) -> f32 {
 /// The selection pill of a segmented control, sliding between equal-width segments. Put it
 /// first in the control's children; `pad` and `gap` are the control's padding and gap.
 pub struct SegmentPill {
+    /// Where the pill was made. Part of its element id, so two pills under the same parent
+    /// never share animation state (they used to, and dragged each other back and forth).
+    origin: &'static std::panic::Location<'static>,
     index: usize,
     track: Track,
     radius: f32,
@@ -608,8 +611,10 @@ enum Track {
     },
 }
 
+#[track_caller]
 pub fn segment_pill(index: usize, count: usize, pad: f32, gap: f32, radius: f32) -> SegmentPill {
     SegmentPill {
+        origin: std::panic::Location::caller(),
         index,
         track: Track::Row {
             count: count.max(1),
@@ -621,6 +626,7 @@ pub fn segment_pill(index: usize, count: usize, pad: f32, gap: f32, radius: f32)
 }
 
 /// The selection pill of a sidebar list: slides between rows of equal height.
+#[track_caller]
 pub fn list_pill(
     index: usize,
     top: f32,
@@ -630,6 +636,7 @@ pub fn list_pill(
     radius: f32,
 ) -> SegmentPill {
     SegmentPill {
+        origin: std::panic::Location::caller(),
         index,
         track: Track::Column {
             top,
@@ -653,7 +660,8 @@ impl Element for SegmentPill {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some("segment-pill".into())
+        let o = self.origin;
+        Some(SharedString::from(format!("pill:{}:{}:{}", o.file(), o.line(), o.column())).into())
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -734,18 +742,6 @@ impl Element for SegmentPill {
             ),
         };
         paint_raised(window, pill, Corners::all(px(self.radius)), STACK, 1., 0.);
-        // A short ember tick under the selected segment: where you are, at a glance.
-        if matches!(self.track, Track::Row { .. }) && pill.size.width > px(28.) {
-            let w = px(10.);
-            let tick = Bounds::new(
-                point(
-                    pill.origin.x + (pill.size.width - w) / 2.,
-                    pill.origin.y + pill.size.height - px(3.),
-                ),
-                size(w, px(1.5)),
-            );
-            window.paint_quad(fill(tick, super::c(super::SIGNAL)).corner_radii(px(1.)));
-        }
     }
 }
 

@@ -8,8 +8,7 @@ pub mod params;
 
 pub use motion::{Hover, glide, list_pill, reveal, segment_pill, veil};
 pub use style::{
-    Elevation, MONO, R_CONTROL, R_PLATE, R_SHEET, SANS, T_BODY, T_HEADING, T_LABEL, T_MICRO,
-    T_SMALL, T_TITLE,
+    Elevation, MONO, R_CONTROL, R_PLATE, R_SHEET, SANS, T_BODY, T_LABEL, T_MICRO, T_SMALL, T_TITLE,
 };
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -230,22 +229,6 @@ pub fn switch_row(
             });
             on_toggle(!on, window, cx)
         })
-}
-
-/// Section heading: small, quiet, with a short rule after it, so groups read without boxes.
-pub fn eyebrow(text: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(T_SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(FAINT))
-                .child(text.into()),
-        )
-        .child(div().flex_1().h(px(1.)).bg(ca(HAIRLINE)))
 }
 
 /// Keyboard keycap glyph (⌘, ⇧, A): a tiny raised key.

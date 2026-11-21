@@ -32,6 +32,7 @@ impl Editor {
             Panel::Window => self.window_panel(cx).into_any_element(),
             Panel::Cursor => self.cursor_panel(cx).into_any_element(),
             Panel::Camera => self.camera_panel(cx).into_any_element(),
+            Panel::Sound => self.sound_panel(cx).into_any_element(),
             Panel::Layout => self.layout_panel(cx).into_any_element(),
         };
         v_flex().gap(px(18.)).child(body).into_any_element()
@@ -1304,24 +1305,14 @@ impl Editor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(style_tile(
-                        0,
-                        CursorShape::Pointer,
-                        "ui/Pointer-darkmode.png",
-                        cx,
-                    ))
+                    .child(style_tile(0, CursorShape::Pointer, "ui/Arrow.png", cx))
                     .child(style_tile(
                         1,
                         CursorShape::Circle,
-                        "ui/Circle-darkmode.png",
+                        "ui/CircleCursor.png",
                         cx,
                     ))
-                    .child(style_tile(
-                        2,
-                        CursorShape::Wedge,
-                        "ui/Wedge-darkmode.png",
-                        cx,
-                    )),
+                    .child(style_tile(2, CursorShape::Wedge, "ui/WedgeCursor.png", cx)),
             )
             .child(self.slider(Param::CursorSize, cx))
             .child(self.slider(Param::CursorRotate, cx))
@@ -1469,6 +1460,373 @@ impl Editor {
         let (press, _) = crate::export::click_sound_files(s);
         let vol = self.project.cursor.click_sound.map(|c| c.1).unwrap_or(25.0);
         crate::sound::play_file(press, (vol / 100.0).clamp(0.2, 1.0));
+    }
+
+    // ------------------------------------------------------------ sound
+
+    fn sound_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let au = &self.project.audio;
+        let src = &self.project.source;
+        let recording = self.is_video();
+        let has_mic = recording && src.has_mic;
+        let has_system = recording && src.has_system_audio;
+        let missing = |what: &'static str| {
+            if recording {
+                format!("This recording has no {what} track.")
+            } else {
+                "A still has no recorded sound. Add music below.".into()
+            }
+        };
+
+        let master = v_flex()
+            .gap_2()
+            .child(
+                self.toggle_row("audio-master", "Master audio", au.master.on, cx, |p, v| {
+                    p.audio.master.on = v
+                }),
+            )
+            .child(self.level_slider(Param::MasterVolume, au.master.on, cx))
+            .child(note(
+                "Sets the level of the whole soundtrack. Off exports a silent video.",
+            ));
+
+        let modes: Vec<_> = VoiceMode::ALL
+            .chunks(2)
+            .enumerate()
+            .map(|(row, pair)| {
+                h_flex().gap_2().children(
+                    pair.iter().enumerate().map(|(col, &m)| {
+                        self.voice_tile(row * 2 + col, m, au.voice == m, has_mic, cx)
+                    }),
+                )
+            })
+            .collect();
+        let mic = v_flex()
+            .gap_2()
+            .child(
+                self.gated_toggle("audio-mic", "Microphone", au.mic.on, has_mic, cx, |p, v| {
+                    p.audio.mic.on = v
+                }),
+            )
+            .child(self.level_slider(Param::MicVolume, has_mic && au.mic.on, cx))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(T_SMALL))
+                    .text_color(c(MUTED))
+                    .child("Voice"),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .children(modes)
+                    .when(!has_mic || !au.mic.on, |d| d.opacity(0.4)),
+            )
+            .child(note(if has_mic {
+                au.voice.hint().into()
+            } else {
+                missing("microphone")
+            }));
+
+        let system = v_flex()
+            .gap_2()
+            .child(self.gated_toggle(
+                "audio-system",
+                "System audio",
+                au.system.on,
+                has_system,
+                cx,
+                |p, v| p.audio.system.on = v,
+            ))
+            .child(self.level_slider(Param::SystemVolume, has_system && au.system.on, cx))
+            .when(!has_system, |d| d.child(note(missing("system audio"))));
+
+        let music_on = au.music.as_ref().is_some_and(|m| m.level.on);
+        let view = cx.entity().downgrade();
+        let music = v_flex()
+            .gap_2()
+            .child(switch_row(
+                "audio-music",
+                "Background music",
+                music_on,
+                move |v, _, cx| {
+                    view.update(cx, |this, cx| this.set_music_on(v, cx)).ok();
+                },
+            ))
+            .child(match &au.music {
+                Some(m) => v_flex()
+                    .gap_2()
+                    .child(self.music_player(m, cx))
+                    .child(self.level_slider(Param::MusicVolume, m.level.on, cx))
+                    .into_any_element(),
+                None => self.music_drop(cx),
+            })
+            .child(note(
+                "Loops under the whole video and fades out at the end.",
+            ));
+
+        v_flex()
+            .gap_4()
+            .child(self.section("audio-master", "Master", master, cx))
+            .child(self.section("audio-mic", "Microphone", mic, cx))
+            .child(self.section("audio-system", "System audio", system, cx))
+            .child(self.section("audio-music", "Background music", music, cx))
+    }
+
+    /// A volume slider, or an inert dimmed one when its track is off or missing.
+    fn level_slider(&self, param: Param, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        if enabled {
+            return self.slider(param, cx).into_any_element();
+        }
+        let (lo, hi) = param.range();
+        let v = self.param_value(param);
+        slider_body(
+            ((v - lo) / (hi - lo)).clamp(0.0, 1.0),
+            false,
+            param.label().into(),
+            param.fmt(v).into(),
+        )
+        .opacity(0.4)
+        .cursor_not_allowed()
+        .into_any_element()
+    }
+
+    /// `toggle_row`, or an inert dimmed switch when the recording lacks the track.
+    fn gated_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        available: bool,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Project, bool) + 'static,
+    ) -> AnyElement {
+        if available {
+            return self.toggle_row(id, label, on, cx, f);
+        }
+        div()
+            .h(px(32.))
+            .px(px(2.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .opacity(0.4)
+            .cursor_not_allowed()
+            .child(
+                div()
+                    .text_size(px(T_BODY))
+                    .text_color(c(MUTED))
+                    .child(label),
+            )
+            .child(switch(id, false))
+            .into_any_element()
+    }
+
+    /// A voice mode: its response shape as a small bar graph, with the name under it.
+    fn voice_tile(
+        &self,
+        i: usize,
+        m: VoiceMode,
+        selected: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        const BARS: usize = 19;
+        let curve = m.curve();
+        let ink = if selected { SIGNAL } else { MUTED };
+        let bars = (0..BARS).map(move |b| {
+            // Sample the 7-point shape smoothly across the bars.
+            let x = b as f32 / (BARS - 1) as f32 * (curve.len() - 1) as f32;
+            let k = (x.floor() as usize).min(curve.len() - 2);
+            let t = x - k as f32;
+            let t = t * t * (3.0 - 2.0 * t);
+            let h = curve[k] + (curve[k + 1] - curve[k]) * t;
+            div()
+                .flex_1()
+                .h(relative(h.clamp(0.06, 1.0)))
+                .rounded_t(px(1.))
+                .bg(c(ink))
+                .opacity(if selected { 0.9 } else { 0.35 })
+        });
+        let graph = h_flex()
+            .size_full()
+            .px(px(8.))
+            .pt(px(8.))
+            .gap(px(2.))
+            .items_end()
+            .children(bars);
+        let tile = self
+            .tile(("voice-mode", i), selected, 0., 50., graph)
+            .w_full();
+        let tile = if enabled {
+            tile.on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |p| p.audio.voice = m)))
+        } else {
+            tile.cursor_not_allowed()
+        };
+        v_flex().flex_1().gap(px(5.)).child(tile).child(
+            div()
+                .text_size(px(T_SMALL))
+                .text_color(c(if selected { TEXT } else { MUTED }))
+                .text_center()
+                .child(m.label()),
+        )
+    }
+
+    /// Empty music well: click to choose a file.
+    fn music_drop(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("music-add")
+            .relative()
+            .h(px(56.))
+            .w_full()
+            .rounded(px(R_CONTROL))
+            .sunken()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(R_CONTROL, Hover::Ink))
+            .child(icon("music", 15.0, MUTED))
+            .child(
+                div()
+                    .text_size(px(T_BODY))
+                    .text_color(c(MUTED))
+                    .child("Choose music…"),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.choose_music(cx)))
+            .into_any_element()
+    }
+
+    /// The chosen music: play/pause, its waveform filling as it plays, and remove.
+    fn music_player(&self, m: &Music, cx: &mut Context<Self>) -> AnyElement {
+        const BARS: usize = 56;
+        let playing = self.music_preview.is_some();
+        let secs = self.music_secs();
+        let progress = match (&self.music_preview, secs) {
+            (Some(mp), Some(s)) if s > 0.0 => {
+                (mp.started.elapsed().as_secs_f64() / s).clamp(0.0, 1.0) as f32
+            }
+            _ => 0.0,
+        };
+        let peaks = self
+            .music_peaks
+            .as_ref()
+            .filter(|(f, _)| *f == m.file)
+            .map(|(_, p)| p.clone());
+        let bars = (0..BARS).map(move |b| {
+            let level = match (&peaks, secs) {
+                (Some(p), Some(s)) => {
+                    let a = s * b as f64 / BARS as f64;
+                    p.level(a, a + s / BARS as f64)
+                }
+                // Still decoding: a flat line.
+                _ => 0.0,
+            };
+            let played = (b as f32 + 0.5) / BARS as f32 <= progress;
+            div()
+                .flex_1()
+                .h(relative((level * 0.9).max(0.08)))
+                .rounded(px(1.))
+                .bg(c(if played { SIGNAL } else { MUTED }))
+                .opacity(if played { 0.95 } else { 0.45 })
+        });
+        let button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .flex_none()
+                .size(px(28.))
+                .rounded(px(R_CONTROL - 3.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(R_CONTROL - 3., Hover::Ink))
+                .child(icon(glyph, 13.0, TEXT))
+        };
+        let name = m.file.clone();
+        h_flex()
+            .h(px(44.))
+            .w_full()
+            .px(px(8.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(R_CONTROL))
+            .sunken()
+            .when(!m.level.on, |d| d.opacity(0.5))
+            .child(
+                button(
+                    "music-play",
+                    if playing { "pause-fill" } else { "play-fill" },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_music_preview(cx))),
+            )
+            .child(
+                h_flex()
+                    .id("music-wave")
+                    .flex_1()
+                    .h(px(22.))
+                    .gap(px(1.5))
+                    .items_center()
+                    .children(bars)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+                    }),
+            )
+            .child(
+                button("music-remove", "x").on_click(cx.listener(|this, _, _, cx| {
+                    this.music_preview = None;
+                    this.edit(cx, |p| p.audio.music = None)
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// Background music switch: on with nothing chosen asks for a file first.
+    fn set_music_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.project.audio.music.is_none() {
+            if on {
+                self.choose_music(cx);
+            }
+            return;
+        }
+        if !on {
+            self.music_preview = None;
+        }
+        self.edit(cx, |p| {
+            if let Some(m) = p.audio.music.as_mut() {
+                m.level.on = on;
+            }
+        });
+    }
+
+    /// Ask for a music file, copy it into the project, and switch it on.
+    fn choose_music(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = pick_file(&crate::export::MUSIC_EXTENSIONS) else {
+            return;
+        };
+        match crate::export::import_music(&self.dir, &path) {
+            Ok(file) => {
+                self.music_preview = None;
+                self.edit(cx, |p| {
+                    let volume = p
+                        .audio
+                        .music
+                        .as_ref()
+                        .map_or(Music::DEFAULT_VOLUME, |m| m.level.volume);
+                    p.audio.music = Some(Music {
+                        file,
+                        level: Level { on: true, volume },
+                    });
+                });
+                self.load_music_peaks(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
     }
 
     // ------------------------------------------------------------ camera
@@ -1736,12 +2094,7 @@ impl Editor {
                     .text_color(c(MUTED))
                     .child("Position"),
             )
-            .child(self.pos_grid(
-                PosTarget::CameraAnchor,
-                (look.anchor.0 as f32, look.anchor.1 as f32),
-                true,
-                cx,
-            ));
+            .child(self.pos_grid(PosTarget::CameraAnchor, look.anchor, false, cx));
 
         let style_tile = |i: usize, s: CameraStyle, file: &'static str, cx: &mut Context<Self>| {
             let on = cam.style == s;
@@ -1990,6 +2343,14 @@ fn browser_glyph(b: BrowserChrome) -> Div {
             .child(div().h(px(11.)).w_full().bg(raw(bar)))
             .child(div().flex_1().bg(raw(body))),
     )
+}
+
+/// A faint explanatory line under a control.
+fn note(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(T_MICRO))
+        .text_color(c(FAINT))
+        .child(text.into())
 }
 
 /// Native open panel via osascript (blocks until the user answers).

@@ -354,9 +354,9 @@ pub struct CameraArgs {
     pub size: Option<f32>,
     #[serde(default)]
     pub padding: Option<f32>,
-    /// 3x3 anchor cell as [column, row], each 0..2.
+    /// Camera position as [across, down], each 0..1: [0,0] top-left, [1,1] bottom-right.
     #[serde(default)]
-    pub anchor: Option<[u8; 2]>,
+    pub anchor: Option<[f32; 2]>,
     /// {"preset":0,"thickness":4,"color":"#ffffff"}, or "none".
     #[serde(default)]
     pub border: Option<Value>,
@@ -1213,7 +1213,7 @@ async fn camera_set(bridge: &Bridge, args: CameraArgs) -> Result<CallToolResult,
             c.padding = v;
         }
         if let Some(v) = args.anchor {
-            c.anchor = (v[0].min(2), v[1].min(2));
+            c.anchor = crate::project::clamp_anchor((v[0], v[1]));
         }
         if let Some(v) = border {
             c.border = v;

@@ -109,7 +109,7 @@ impl Render for Toast {
                     .pr(px(18.))
                     .gap(px(10.))
                     .items_center()
-                    .rounded_full()
+                    .rounded(px(R_PLATE - 2.))
                     .overlaid(PANEL)
                     // The status colour bleeds in from the left as dithered light.
                     .child(
@@ -127,14 +127,14 @@ impl Render for Toast {
                                     c(badge).opacity(0.45),
                                 )
                                 .cell(2.)
-                                .radius(22.),
+                                .radius(R_PLATE - 2.),
                             ),
                     )
                     .child(
                         div()
                             .relative()
                             .size(px(28.))
-                            .rounded_full()
+                            .rounded(px(8.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -143,7 +143,7 @@ impl Render for Toast {
                                 d.sunken().child(
                                     dither::field(dither_core::Field::Ripple, 1.0, c(SIGNAL))
                                         .cell(1.5)
-                                        .radius(14.),
+                                        .radius(8.),
                                 )
                             })
                             .child(icon(glyph, 13.0, if busy { TEXT } else { 0xffffff })),

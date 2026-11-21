@@ -13,8 +13,8 @@
 use super::{c, ca};
 use gpui_kit::*;
 
-/// UI text: the system face, so Cue reads like the rest of the Mac.
-pub const SANS: &str = ".SystemUIFont";
+/// UI text: Geist, bundled with the app (see `install_fonts`), so Cue has its own voice.
+pub const SANS: &str = "Geist";
 /// Numbers and readouts: tabular figures that never jitter.
 pub const MONO: &str = "Geist Mono";
 
@@ -29,8 +29,6 @@ pub const T_BODY: f32 = 12.5;
 pub const T_LABEL: f32 = 13.0;
 /// Dialog and sheet titles.
 pub const T_TITLE: f32 = 16.0;
-/// Page headings and empty states.
-pub const T_HEADING: f32 = 22.0;
 
 // Radii. Concentric: a keycap inside a plate is the plate's radius minus its padding.
 /// Keycaps: buttons, fields, segments.
@@ -40,14 +38,19 @@ pub const R_PLATE: f32 = 16.0;
 /// Sheets and dialogs.
 pub const R_SHEET: f32 = 22.0;
 
-/// Bundled Geist Mono faces, registered at startup so readouts don't depend on installed fonts.
+/// Bundled Geist and Geist Mono faces, registered at startup so Cue never depends on installed
+/// fonts.
 const FONT_FILES: &[&str] = &[
+    "Geist-Regular.ttf",
+    "Geist-Medium.ttf",
+    "Geist-SemiBold.ttf",
+    "Geist-Bold.ttf",
     "GeistMono-Regular.ttf",
     "GeistMono-Medium.ttf",
     "GeistMono-SemiBold.ttf",
 ];
 
-/// Load the bundled fonts and make the system face the default for kit components.
+/// Load the bundled fonts and make Geist the default for kit components.
 pub fn install_fonts(cx: &mut App) {
     let dir = crate::resources::Resources::dir().join("fonts");
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = FONT_FILES
@@ -57,12 +60,12 @@ pub fn install_fonts(cx: &mut App) {
         .collect();
     if fonts.len() < FONT_FILES.len() {
         eprintln!(
-            "Some Geist Mono faces are missing from {}; readouts fall back to the system mono font.",
+            "Some Geist faces are missing from {}; text falls back to the system font.",
             dir.display()
         );
     }
     if let Err(e) = cx.text_system().add_fonts(fonts) {
-        eprintln!("Could not load Geist Mono: {e}. Readouts fall back to the system mono font.");
+        eprintln!("Could not load the Geist fonts: {e}. Text falls back to the system font.");
     }
     let theme = gpui_kit::component::theme::Theme::global_mut(cx);
     theme.font_family = SANS.into();
@@ -71,9 +74,9 @@ pub fn install_fonts(cx: &mut App) {
 
 fn shade(color: u32, alpha: f32) -> Hsla {
     let mut h: Hsla = rgb(color).into();
-    // Paper needs far less shadow to read the same depth, and a warm one, not grey.
+    // Paper needs far less shadow to read the same depth, and a neutral one, like the palette.
     let (color, k) = if color == 0x000000 && super::theme::is_light() {
-        (0x2a1a0c, 0.42)
+        (0x101010, 0.42)
     } else {
         (color, 1.0)
     };
@@ -162,13 +165,52 @@ pub fn well() -> Vec<BoxShadow> {
     ]
 }
 
-/// The lacquered face of a keycap or plate of colour `base`.
+/// The lacquered face of a keycap or plate of colour `base`: lit at the top, a shade deeper at
+/// the foot. The base is mapped to the live palette first, so a token like PANEL lands on its
+/// designed light colour instead of a grey derived from the dark one.
 pub fn gradient(base: u32) -> Background {
+    let b = super::theme::map(base);
+    let ch = |s: u32| (b >> s) & 0xff;
+    let chromatic = ch(16).max(ch(8)).max(ch(0)) - ch(16).min(ch(8)).min(ch(0)) > 24;
+    // Paper surfaces stay flat white: a gradient turns their foot into a greyer white beside
+    // pure white. Colour fills (ember, danger) keep the gentle lacquer.
+    let (lift, sink) = match (super::theme::is_light(), chromatic) {
+        (true, false) => (0.0, 0.0),
+        (true, true) => (0.10, 0.06),
+        _ => (0.06, 0.05),
+    };
     linear_gradient(
         180.,
-        linear_color_stop(c(mix(base, 0xffffff, 0.06)), 0.),
-        linear_color_stop(c(mix(base, 0x000000, 0.05)), 1.),
+        linear_color_stop(super::raw(mix(b, 0xffffff, lift)), 0.),
+        linear_color_stop(super::raw(mix(b, 0x000000, sink)), 1.),
     )
+}
+
+/// An outline. On graphite it's a light rim catching the light; on paper a warm ink line, a
+/// little heavier, since paper has no glow to define an edge.
+pub fn edge(dark: u8, light: u8) -> Hsla {
+    if super::theme::is_light() {
+        super::raw(0x3a2a1c).opacity(light as f32 / 255.0)
+    } else {
+        ca(0xffffff00 | dark as u32)
+    }
+}
+
+/// Shadows on paper. Tight shadows (contact, short cast) get stronger than the dark-mode
+/// `shade` scaling gives, so plates and keys clearly stand off a light desk. Wide ambient ones
+/// get much weaker: on white they spread into a grey haze around the plate, which macOS never
+/// draws in light mode.
+pub fn paper(mut shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
+    if super::theme::is_light() {
+        for s in &mut shadows {
+            if s.inset {
+                continue;
+            }
+            let k = if s.blur_radius > px(24.) { 0.3 } else { 1.6 };
+            s.color.a = (s.color.a * k).min(0.5);
+        }
+    }
+    shadows
 }
 
 pub trait Elevation: Styled + Sized {
@@ -181,15 +223,19 @@ pub trait Elevation: Styled + Sized {
     fn raised_on(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(ca(0xffffff10))
-            .shadow(lift())
+            .border_color(edge(0x10, 0x2e))
+            .shadow(paper(lift()))
     }
 
     /// Pressed into the surface: slider tracks, segmented backgrounds, input wells.
     fn sunken(self) -> Self {
         self.bg(c(super::theme::WELL))
             .border_1()
-            .border_color(ca(0x00000040))
+            .border_color(if super::theme::is_light() {
+                edge(0, 0x24)
+            } else {
+                ca(0x00000040)
+            })
             .shadow(well())
     }
 
@@ -197,16 +243,26 @@ pub trait Elevation: Styled + Sized {
     fn floating(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(ca(0xffffff14))
-            .shadow(float())
+            .border_color(edge(0x14, 0x22))
+            .shadow(paper(float()))
+    }
+
+    /// A grouped list in the page itself (settings sections, the agents list): one step up
+    /// from the window with a hairline edge and a contact shadow, not a floating plate. It sits
+    /// on the page, so it casts no wide shadow around it.
+    fn grouped(self) -> Self {
+        self.bg(c(super::PANEL))
+            .border_1()
+            .border_color(edge(0x10, 0x1c))
+            .shadow(paper(vec![drop(1.0, 2.0, 0.18)]))
     }
 
     /// A plate that is a window of its own over other apps (see `overlay`).
     fn overlaid(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(ca(0xffffff14))
-            .shadow(overlay())
+            .border_color(edge(0x14, 0x22))
+            .shadow(paper(overlay()))
     }
 }
 

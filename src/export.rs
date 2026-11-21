@@ -24,6 +24,8 @@ pub enum ExportError {
     Encoder(String),
     Io(std::io::Error),
     Clipboard(String),
+    /// Background music is on but its file (named here) is gone from the project folder.
+    MusicMissing(String),
     Cancelled,
 }
 
@@ -44,6 +46,10 @@ impl std::fmt::Display for ExportError {
                 "Could not write the export: {e}. Your project is unchanged."
             ),
             ExportError::Clipboard(m) => write!(f, "{m}"),
+            ExportError::MusicMissing(name) => write!(
+                f,
+                "The background music ({name}) is missing from the project folder, so nothing was exported. Choose the music again in Sound, or switch Background sound off."
+            ),
             ExportError::Cancelled => write!(
                 f,
                 "Export stopped. Your project is unchanged and no partial file was kept."
@@ -369,76 +375,238 @@ fn join_fades(p: &Project, i: usize) -> String {
     f
 }
 
-fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
-    audio_graph_from(p, 1, has_clicks, 0.0)
+/// Where each audio source sits among ffmpeg's inputs. `None`: not part of this mix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AudioInputs {
+    /// The screen recording, whose audio streams are system audio then mic.
+    screen: Option<usize>,
+    /// Raw click-sound track.
+    clicks: Option<usize>,
+    /// Background music, opened with `-stream_loop -1` so it covers the whole video.
+    music: Option<usize>,
 }
 
-/// Filter graph mixing the recording's audio tracks along the output timeline into `[aout]`.
-/// `input` is the ffmpeg input index of the screen recording; clicks, when present, are input 2.
-/// Output starts at output-timeline second `from`.
-fn audio_graph_from(p: &Project, input: usize, has_clicks: bool, from: f64) -> Option<String> {
-    let mut stream_labels = vec![];
+/// A recorded track to mix: its stream index in the screen recording, gain, and processing.
+struct RecordedTrack {
+    stream: usize,
+    gain: f32,
+    filter: Option<&'static str>,
+}
+
+/// The recording's audio tracks that are switched on and audible, in stream order.
+fn recorded_tracks(p: &Project) -> Vec<RecordedTrack> {
+    let a = &p.audio;
+    if !a.master.on || p.source.kind != SourceKind::Recording {
+        return vec![];
+    }
+    let mut v = vec![];
     let mut idx = 0;
     if p.source.has_system_audio {
-        stream_labels.push(idx);
+        if a.system.gain() > 0.0 {
+            v.push(RecordedTrack {
+                stream: idx,
+                gain: a.system.gain(),
+                filter: None,
+            });
+        }
         idx += 1;
     }
-    if p.source.has_mic {
-        stream_labels.push(idx);
+    if p.source.has_mic && a.mic.gain() > 0.0 {
+        v.push(RecordedTrack {
+            stream: idx,
+            gain: a.mic.gain(),
+            filter: a.voice.filter(),
+        });
     }
-    if stream_labels.is_empty() && !has_clicks {
+    v
+}
+
+/// `,volume=g` unless `g` is unity.
+fn gain_filter(g: f32) -> String {
+    if (g - 1.0).abs() < 1e-4 {
+        String::new()
+    } else {
+        format!(",volume={g:.3}")
+    }
+}
+
+#[cfg(test)]
+fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
+    audio_graph_from(
+        p,
+        AudioInputs {
+            screen: Some(1),
+            clicks: has_clicks.then_some(2),
+            music: None,
+        },
+        0.0,
+    )
+}
+
+/// Filter graph mixing the soundtrack along the output timeline into `[aout]`: the recorded
+/// tracks (trimmed, sped, levelled, the mic processed), clicks, and music, under the master
+/// level. Output starts at output-timeline second `from`. `None` when nothing is audible.
+fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<String> {
+    if !p.audio.master.on {
+        return None;
+    }
+    let tracks = inputs
+        .screen
+        .map(|_| recorded_tracks(p))
+        .unwrap_or_default();
+    let music = inputs.music.zip(p.audio.active_music());
+    if tracks.is_empty() && inputs.clicks.is_none() && music.is_none() {
         return None;
     }
     let mut g = String::new();
     let mut mix_inputs = vec![];
-    for (n, s) in stream_labels.iter().enumerate() {
-        let mut seg_labels = String::new();
-        for (i, seg) in p.segments.iter().enumerate() {
-            // The mic often starts a second or two after the video. Pad the gap with silence
-            // first; trimming on its own would shift the voice early and out of sync.
-            // atempo comes out a few ms short; padding/trimming to the exact output length
-            // stops that error from accumulating across segments and drifting from the video.
+    if let Some(input) = inputs.screen {
+        for (n, t) in tracks.iter().enumerate() {
+            let mut seg_labels = String::new();
+            for (i, seg) in p.segments.iter().enumerate() {
+                // The mic often starts a second or two after the video. Pad the gap with silence
+                // first; trimming on its own would shift the voice early and out of sync.
+                // atempo comes out a few ms short; padding/trimming to the exact output length
+                // stops that error from accumulating across segments and drifting from the video.
+                g.push_str(&format!(
+                    "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{},apad=whole_dur={len:.4},atrim=end={len:.4}{}[s{n}_{i}];",
+                    seg.start,
+                    seg.end,
+                    atempo_chain(seg.speed),
+                    join_fades(p, i),
+                    s = t.stream,
+                    len = seg.out_len(),
+                ));
+                seg_labels.push_str(&format!("[s{n}_{i}]"));
+            }
+            let processing = t.filter.map(|f| format!(",{f}")).unwrap_or_default();
             g.push_str(&format!(
-                "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{},apad=whole_dur={len:.4},atrim=end={len:.4}{}[s{n}_{i}];",
-                seg.start,
-                seg.end,
-                atempo_chain(seg.speed),
-                join_fades(p, i),
-                len = seg.out_len(),
+                "{seg_labels}concat=n={}:v=0:a=1{processing}{}[a{n}];",
+                p.segments.len(),
+                gain_filter(t.gain),
             ));
-            seg_labels.push_str(&format!("[s{n}_{i}]"));
+            mix_inputs.push(format!("[a{n}]"));
         }
+    }
+    if let Some(c) = inputs.clicks {
+        mix_inputs.push(format!("[{c}:a]"));
+    }
+    if let Some((m, music)) = music {
+        let total = p.out_duration();
+        let fade = Music::FADE_OUT.min(total / 2.0);
         g.push_str(&format!(
-            "{seg_labels}concat=n={}:v=0:a=1[a{n}];",
-            p.segments.len()
+            "[{m}:a]aresample={SAMPLE_RATE},atrim=end={total:.4},asetpts=PTS-STARTPTS{},afade=t=out:st={:.4}:d={fade:.4}[mus];",
+            gain_filter(music.level.gain()),
+            total - fade,
         ));
-        mix_inputs.push(format!("[a{n}]"));
+        mix_inputs.push("[mus]".into());
     }
-    if has_clicks {
-        mix_inputs.push("[2:a]".into());
-    }
+    let master = p.audio.master.gain();
+    // Boosting past unity can clip; a limiter keeps the peaks clean.
+    let limit = if master > 1.0 {
+        ",alimiter=limit=0.98"
+    } else {
+        ""
+    };
     let tail = if from > 0.0 {
         format!(",atrim=start={from:.4},asetpts=PTS-STARTPTS")
     } else {
         String::new()
     };
     g.push_str(&format!(
-        "{}amix=inputs={}:normalize=0:duration=longest{tail}[aout]",
+        "{}amix=inputs={}:normalize=0:duration=longest{}{limit}{tail}[aout]",
         mix_inputs.join(""),
-        mix_inputs.len()
+        mix_inputs.len(),
+        gain_filter(master),
     ));
     Some(g)
 }
 
-/// Play the recording's mixed audio (system + mic, with trims and speed) from output second
-/// `from` on the default output device. Kill the child to stop. `None` when there is no audio
-/// or ffmpeg is unavailable; playback then stays silent and nothing else is affected.
-pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::process::Child> {
-    let graph = audio_graph_from(p, 0, false, from)?;
-    let ff = media::ffmpeg_path()?;
-    let spawned = Command::new(ff)
+/// The background music file to mix, when music is on. An error when it is on but its file
+/// has gone from the project folder, so an export never quietly drops it.
+fn music_source(dir: &Path, p: &Project) -> Result<Option<PathBuf>, ExportError> {
+    let Some(m) = p.audio.active_music() else {
+        return Ok(None);
+    };
+    let path = store::music_file(dir, &m.file);
+    if path.exists() {
+        Ok(Some(path))
+    } else {
+        Err(ExportError::MusicMissing(m.file.clone()))
+    }
+}
+
+/// Audio files the Sound panel accepts as background music.
+pub const MUSIC_EXTENSIONS: [&str; 7] = ["mp3", "m4a", "aac", "wav", "aiff", "flac", "ogg"];
+
+/// Copy a music file into the project folder so the project keeps working if the original
+/// moves. Returns the name it is stored under.
+pub fn import_music(dir: &Path, from: &Path) -> Result<String, String> {
+    let ext = from
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| MUSIC_EXTENSIONS.contains(&e.as_str()))
+        .ok_or_else(|| {
+            format!(
+                "{} is not an audio file Cue can use. Choose an MP3, M4A, AAC, WAV, AIFF, FLAC or OGG file.",
+                from.display()
+            )
+        })?;
+    // A fresh name per import: undo can still reach an earlier pick, and its file stays.
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("music-{}.{ext}", &id[..8]);
+    std::fs::copy(from, store::music_file(dir, &name)).map_err(|e| {
+        format!(
+            "Could not copy {} into the project ({e}). The project is unchanged; check the file can be read and try again.",
+            from.display()
+        )
+    })?;
+    Ok(name)
+}
+
+/// Play a music file once at `gain` on the default output device. Kill the child to stop.
+pub fn spawn_music_preview(path: &Path, gain: f32) -> Result<std::process::Child, String> {
+    let ff = media::ffmpeg_path()
+        .ok_or("Can't play the music: ffmpeg was not found. Install it with Homebrew (brew install ffmpeg).")?;
+    Command::new(ff)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-        .arg(store::screen_video(dir))
+        .arg(path)
+        .args([
+            "-af",
+            &format!("volume={gain:.3}"),
+            "-f",
+            "audiotoolbox",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Can't play the music (ffmpeg {e}). The project is unchanged."))
+}
+
+/// Play the soundtrack (recorded tracks with trims and speed, plus music) from output second
+/// `from` on the default output device. Kill the child to stop. `None` when nothing is
+/// audible or ffmpeg is unavailable; playback then stays silent and nothing else is affected.
+pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::process::Child> {
+    let ff = media::ffmpeg_path()?;
+    let mut cmd = Command::new(ff);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    let mut inputs = AudioInputs::default();
+    let mut next = 0;
+    if !recorded_tracks(p).is_empty() {
+        cmd.arg("-i").arg(store::screen_video(dir));
+        inputs.screen = Some(next);
+        next += 1;
+    }
+    // A missing music file only silences the preview; export reports it (`music_source`).
+    if let Ok(Some(path)) = music_source(dir, p) {
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
+        inputs.music = Some(next);
+    }
+    let graph = audio_graph_from(p, inputs, from)?;
+    let spawned = cmd
         .args([
             "-filter_complex",
             &graph,
@@ -630,8 +798,27 @@ pub fn export_video(
         }
         _ => false,
     };
-    let graph = if s.format == VideoFormat::Mp4 && still.is_none() {
-        audio_graph(p, has_clicks)
+    // Input 0 is the frame pipe; audio sources follow in this order.
+    let music = if s.format == VideoFormat::Mp4 {
+        music_source(dir, p)?
+    } else {
+        None
+    };
+    let mut inputs = AudioInputs::default();
+    let mut next = 1;
+    if !recorded_tracks(p).is_empty() {
+        inputs.screen = Some(next);
+        next += 1;
+    }
+    if has_clicks {
+        inputs.clicks = Some(next);
+        next += 1;
+    }
+    if music.is_some() {
+        inputs.music = Some(next);
+    }
+    let graph = if s.format == VideoFormat::Mp4 {
+        audio_graph_from(p, inputs, 0.0)
     } else {
         None
     };
@@ -639,8 +826,10 @@ pub fn export_video(
     match s.format {
         VideoFormat::Mp4 => {
             if graph.is_some() {
-                cmd.arg("-i").arg(store::screen_video(dir));
-                if has_clicks {
+                if inputs.screen.is_some() {
+                    cmd.arg("-i").arg(store::screen_video(dir));
+                }
+                if inputs.clicks.is_some() {
                     cmd.args([
                         "-f",
                         "f32le",
@@ -651,8 +840,9 @@ pub fn export_video(
                         "-i",
                     ])
                     .arg(&clicks_path);
-                } else {
-                    // keep input numbering stable for the filter graph
+                }
+                if let Some(path) = &music {
+                    cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
                 }
                 cmd.args([
                     "-filter_complex",
@@ -1082,7 +1272,7 @@ mod tests {
             },
         );
         assert!(p.split_at(2.0));
-        let g = audio_graph_from(&p, 0, false, 1.5).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 1.5).unwrap();
         // Both tracks, both segments, each padded from t=0 before trimming.
         assert_eq!(g.matches("aresample=async=1:first_pts=0,atrim").count(), 4);
         assert!(g.contains("[0:a:0]") && g.contains("[0:a:1]") && !g.contains("[1:a"));
@@ -1093,7 +1283,7 @@ mod tests {
         // Deleting the middle makes a join: the outgoing side fades out, the incoming one in.
         assert!(p.split_at(3.0));
         assert!(p.remove_segment(1));
-        let g = audio_graph_from(&p, 0, false, 0.0).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
         assert_eq!(g.matches("afade=t=out:st=1.9600:d=0.0400").count(), 2);
         assert_eq!(g.matches("afade=t=in:d=0.0400").count(), 2);
     }
@@ -1123,6 +1313,112 @@ mod tests {
         // output length keeps later segments from drifting ahead of the video.
         assert!(g.contains("atempo=1.0000,apad=whole_dur=2.0000,atrim=end=2.0000"));
         assert!(g.contains("atempo=2.0000,apad=whole_dur=1.0000,atrim=end=1.0000"));
+    }
+
+    fn screen_at(i: usize) -> AudioInputs {
+        AudioInputs {
+            screen: Some(i),
+            ..AudioInputs::default()
+        }
+    }
+
+    fn source(kind: SourceKind, system: bool, mic: bool) -> Source {
+        Source {
+            kind,
+            width: 10,
+            height: 10,
+            fps: 30.0,
+            duration: 4.0,
+            has_camera: false,
+            camera_offset: 0.0,
+            has_system_audio: system,
+            has_mic: mic,
+            points_w: 10.0,
+            points_h: 10.0,
+        }
+    }
+
+    #[test]
+    fn levels_and_voice_mode_shape_the_mix() {
+        let mut p = Project::new("t".into(), source(SourceKind::Recording, true, true));
+        p.audio.system.on = false;
+        p.audio.mic.volume = 150.0;
+        p.audio.voice = VoiceMode::Warm;
+        p.audio.master.volume = 120.0;
+        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
+        // System audio is off, so only the mic (stream 1) is mixed, warmed and boosted.
+        assert!(!g.contains("[0:a:0]") && g.contains("[0:a:1]"));
+        assert!(g.contains(&format!(
+            "concat=n=1:v=0:a=1,{},volume=1.500[a0]",
+            VoiceMode::Warm.filter().unwrap()
+        )));
+        // The master boost is limited so it cannot clip.
+        assert!(g.ends_with(
+            "amix=inputs=1:normalize=0:duration=longest,volume=1.200,alimiter=limit=0.98[aout]"
+        ));
+
+        p.audio.voice = VoiceMode::Off;
+        p.audio.mic.volume = 100.0;
+        p.audio.master.volume = 100.0;
+        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
+        assert!(g.contains("concat=n=1:v=0:a=1[a0]"));
+        assert!(!g.contains("volume="));
+
+        p.audio.master.on = false;
+        assert!(audio_graph_from(&p, screen_at(0), 0.0).is_none());
+    }
+
+    #[test]
+    fn music_plays_under_a_still_and_fades_out() {
+        let mut p = Project::new("t".into(), source(SourceKind::Screenshot, false, false));
+        p.mode = Mode::Motion;
+        p.ensure_still_timeline();
+        let inputs = AudioInputs {
+            music: Some(1),
+            ..AudioInputs::default()
+        };
+        assert!(
+            audio_graph_from(&p, inputs, 0.0).is_none(),
+            "no music chosen"
+        );
+        p.audio.music = Some(Music {
+            file: "music.mp3".into(),
+            level: Level {
+                on: true,
+                volume: 40.0,
+            },
+        });
+        let g = audio_graph_from(&p, inputs, 0.0).unwrap();
+        let total = p.out_duration();
+        assert!(total > 0.0);
+        assert!(g.starts_with(&format!(
+            "[1:a]aresample=48000,atrim=end={total:.4},asetpts=PTS-STARTPTS,volume=0.400,afade=t=out:st={:.4}:d=1.5000[mus];",
+            total - Music::FADE_OUT
+        )));
+        assert!(g.contains("[mus]amix=inputs=1"));
+        // A still has no recorded tracks, even if a screen input were offered.
+        assert!(recorded_tracks(&p).is_empty());
+
+        p.audio.music.as_mut().unwrap().level.on = false;
+        assert!(audio_graph_from(&p, inputs, 0.0).is_none());
+    }
+
+    #[test]
+    fn missing_music_file_fails_the_export() {
+        let dir = std::env::temp_dir().join(format!("cue-music-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project::new("t".into(), source(SourceKind::Recording, false, false));
+        assert!(matches!(music_source(&dir, &p), Ok(None)));
+        p.audio.music = Some(Music {
+            file: "music.mp3".into(),
+            level: Level::FULL,
+        });
+        assert!(
+            matches!(music_source(&dir, &p), Err(ExportError::MusicMissing(n)) if n == "music.mp3")
+        );
+        std::fs::write(dir.join("music.mp3"), b"x").unwrap();
+        assert!(matches!(music_source(&dir, &p), Ok(Some(_))));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

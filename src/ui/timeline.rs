@@ -24,6 +24,32 @@ pub fn fmt_time(t: f64) -> String {
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
 
+/// `fmt_time(t)` split into the whole part ("1:05") and the tenths (".3"), so the two can be
+/// drawn differently.
+pub fn split_timecode(t: f64) -> (String, String) {
+    let s = fmt_time(t);
+    match s.rfind('.') {
+        Some(i) => (s[..i].to_string(), s[i..].to_string()),
+        None => (s, String::new()),
+    }
+}
+
+#[cfg(test)]
+mod timecode_tests {
+    use super::{fmt_time, split_timecode};
+
+    #[test]
+    fn split_keeps_every_character_and_puts_tenths_last() {
+        for t in [0.0, 0.05, 9.96, 59.95, 61.3, 3599.9] {
+            let (whole, tenths) = split_timecode(t);
+            assert_eq!(format!("{whole}{tenths}"), fmt_time(t), "t = {t}");
+            assert!(tenths.starts_with('.') && tenths.len() == 2, "{tenths:?}");
+            assert!(!whole.contains('.'));
+        }
+        assert_eq!(split_timecode(65.3), ("1:05".into(), ".3".into()));
+    }
+}
+
 impl Editor {
     pub fn src_to_out(&self, t: f64) -> f64 {
         self.project.out_time(t).unwrap_or(t)
@@ -399,11 +425,15 @@ impl Editor {
                     .text_size(px(T_TITLE + 2.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT))
-                    .child(motion::roll_text(
-                        &self.labels.timecode,
-                        "timecode",
-                        fmt_time(self.playhead),
-                    )),
+                    // Minutes and seconds roll over like a clock face; tenths just change. They
+                    // tick ~30 times a second while playing, faster than a roll can finish, so
+                    // rolling them restarted every frame and the readout shimmered.
+                    .child({
+                        let (whole, tenths) = split_timecode(self.playhead);
+                        h_flex()
+                            .child(motion::roll_text(&self.labels.timecode, "timecode", whole))
+                            .child(tenths)
+                    }),
             )
             .child(
                 div()
@@ -586,6 +616,27 @@ impl Editor {
                 h_flex()
                     .flex_1()
                     .items_center()
+                    .gap(px(4.))
+                    .child(
+                        self.tl_tool_btn(
+                            "tl-fold",
+                            if self.deck_collapsed {
+                                "deck-show-fill"
+                            } else {
+                                "deck-hide-fill"
+                            },
+                            false,
+                            if self.deck_collapsed {
+                                "Show tracks"
+                            } else {
+                                "Hide tracks"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.deck_collapsed = !this.deck_collapsed;
+                            cx.notify();
+                        })),
+                    )
                     .child(transport)
                     .child(timecode),
             )
@@ -1293,7 +1344,11 @@ impl Editor {
                 .w_full()
                 .rounded(px(R_SHEET))
                 .floating(PANEL)
-                .child(
+                // Folding the deck tucks the tracks away and keeps the transport row, giving the
+                // canvas the room; the tray grows back in when it unfolds.
+                .child(reveal(
+                    "deck-tray",
+                    !self.deck_collapsed,
                     div()
                         .mx(px(8.))
                         .mt(px(8.))
@@ -1301,7 +1356,7 @@ impl Editor {
                         .sunken()
                         .overflow_hidden()
                         .child(tracks),
-                )
+                ))
                 .child(toolbar),
         )
     }
@@ -1657,10 +1712,7 @@ pub fn layout_name(l: CameraLayout) -> &'static str {
 }
 
 /// A groove between groups of keys: a dark cut with a catch-light beside it.
+/// A pause between groups of toolbar keys: space, not a rule.
 fn groove() -> Div {
-    h_flex()
-        .mx(px(6.))
-        .h(px(18.))
-        .child(div().w(px(1.)).h_full().bg(ca(0x00000059)))
-        .child(div().w(px(1.)).h_full().bg(ca(0xffffff0d)))
+    div().w(px(14.))
 }

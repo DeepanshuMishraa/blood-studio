@@ -33,8 +33,7 @@ pub enum Shape {
     Glow { spread: f32 },
     /// A living field (plasma, aurora...) scaled to `peak` density.
     Field { field: Field, peak: f32, speed: f32 },
-    /// Even density everywhere. Only the tests use it: no surface carries grain any more.
-    #[cfg(test)]
+    /// Even density everywhere: grain.
     Flat(f32),
 }
 
@@ -46,7 +45,6 @@ impl Shape {
             Shape::Field { field, peak, speed } => {
                 (2u8, field as u8, peak.to_bits(), speed.to_bits()).hash(h)
             }
-            #[cfg(test)]
             Shape::Flat(d) => (3u8, d.to_bits()).hash(h),
         }
     }
@@ -68,7 +66,6 @@ impl Shape {
                 let (u, v) = (x as f32 / w.max(1) as f32, y as f32 / h.max(1) as f32);
                 field.sample(u, v, t * speed) * peak
             }
-            #[cfg(test)]
             Shape::Flat(d) => d,
         }
     }
@@ -92,6 +89,11 @@ pub fn ramp(dir: Direction, from: f32, to: f32, color: Hsla) -> Dither {
 /// A soft dithered glow from the centre.
 pub fn glow(spread: f32, color: Hsla) -> Dither {
     Dither::new(Shape::Glow { spread }, color)
+}
+
+/// Even grain at `density`. Keep it to small, fixed-size surfaces: it is many tiny quads.
+pub fn grain(density: f32, color: Hsla) -> Dither {
+    Dither::new(Shape::Flat(density), color).matrix(Matrix::Noise)
 }
 
 /// An animated field.
@@ -204,6 +206,22 @@ fn rasterize(
     runs
 }
 
+/// Grid sizes round up to a multiple of this many cells (see the paint code).
+const QUANTUM: usize = 16;
+
+fn quantize(n: usize) -> usize {
+    n.div_ceil(QUANTUM) * QUANTUM
+}
+
+/// The part of run `(x, y, len)` inside a `cols`x`rows` grid, as a length; None when none is.
+fn crop_run(x: u16, y: u16, len: u16, cols: usize, rows: usize) -> Option<u16> {
+    let (x, y, len) = (x as usize, y as usize, len as usize);
+    if y >= rows || x >= cols {
+        return None;
+    }
+    Some((len.min(cols - x)) as u16)
+}
+
 fn runs_for(d: &Dither, cols: usize, rows: usize, frame: u64) -> Runs {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     d.shape.hash_into(&mut h);
@@ -257,9 +275,21 @@ impl RenderOnce for Dither {
                 } else {
                     0
                 };
-                let runs = runs_for(&self, cols, rows, frame);
+                // Square-cornered layers rasterise at a grid rounded up to `QUANTUM` cells and
+                // are cropped as they paint, so a live resize (a sliding panel, a dragged
+                // clip) reuses one cached run list instead of re-rasterising every frame.
+                // Rounded ones need their exact grid for the corner mask.
+                let (gc, gr) = if self.radius > 0.0 {
+                    (cols, rows)
+                } else {
+                    (quantize(cols), quantize(rows))
+                };
+                let runs = runs_for(&self, gc, gr, frame);
                 let o = bounds.origin;
                 for &(x, y, len) in runs.iter() {
+                    let Some(len) = crop_run(x, y, len, cols, rows) else {
+                        continue;
+                    };
                     let b = Bounds::new(
                         point(o.x + px(x as f32 * cell), o.y + px(y as f32 * cell)),
                         size(px(len as f32 * cell), px(cell)),
@@ -278,7 +308,20 @@ impl RenderOnce for Dither {
 #[cfg(test)]
 mod tests {
     // Not a glob: gpui exports its own `test` attribute.
-    use super::{Direction, Matrix, Shape, inside_rounded, rasterize};
+    use super::{Direction, Matrix, Shape, crop_run, inside_rounded, quantize, rasterize};
+
+    #[test]
+    fn sizes_within_one_quantum_share_a_grid_and_paint_inside_their_own() {
+        // A panel sliding from 300 to 310 cells wide keeps one cached grid...
+        assert_eq!(quantize(300), quantize(304));
+        assert_eq!(quantize(16), 16);
+        assert!(quantize(17) >= 17);
+        // ...and runs are cropped to the live size: past the edge or below the last row, gone.
+        assert_eq!(crop_run(10, 0, 8, 14, 4), Some(4));
+        assert_eq!(crop_run(14, 0, 3, 14, 4), None);
+        assert_eq!(crop_run(0, 4, 3, 14, 4), None);
+        assert_eq!(crop_run(2, 1, 3, 14, 4), Some(3));
+    }
 
     #[test]
     fn rounded_mask_drops_only_corners() {

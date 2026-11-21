@@ -37,6 +37,7 @@ pub enum Panel {
     Window,
     Cursor,
     Camera,
+    Sound,
     Layout,
 }
 
@@ -183,7 +184,22 @@ struct PreviewAudio {
     started: Instant,
     /// Segments the audio was rendered with; a trim or speed change mid-play restarts it.
     segments: Vec<Segment>,
+    /// The mix it was rendered with; a level, mode or music change mid-play restarts it.
+    audio: Audio,
     child: std::process::Child,
+}
+
+/// The Sound panel's audition of the background music, from its start.
+pub struct MusicPreview {
+    pub started: Instant,
+    child: std::process::Child,
+}
+
+impl Drop for MusicPreview {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Drop for PreviewAudio {
@@ -234,6 +250,8 @@ pub struct Editor {
     pub panel: Panel,
     /// Whether the inspector drawer beside the spine is out. Closing it gives the stage the room.
     pub drawer_open: bool,
+    /// Whether the deck's tracks are folded away, leaving only the transport row.
+    pub deck_collapsed: bool,
     pub collapsed: HashSet<&'static str>,
     pub drag: Option<Drag>,
     pub bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
@@ -302,6 +320,10 @@ pub struct Editor {
     pub movement: Entity<super::movement::MovementPreview>,
     /// Audio envelope for the video track's waveform; `None` while loading or without audio.
     pub audio_peaks: Option<Arc<crate::media::AudioPeaks>>,
+    /// Envelope of the background music, keyed by its file name, for the Sound panel.
+    pub music_peaks: Option<(String, Arc<crate::media::AudioPeaks>)>,
+    /// The background music playing on its own from the Sound panel.
+    pub music_preview: Option<MusicPreview>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -423,6 +445,7 @@ impl Editor {
             has_pointer,
             panel,
             drawer_open: true,
+            deck_collapsed: false,
             collapsed: HashSet::new(),
             drag: None,
             bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -487,6 +510,8 @@ impl Editor {
             tab_input,
             movement: cx.new(|_| super::movement::MovementPreview::new()),
             audio_peaks: None,
+            music_peaks: None,
+            music_preview: None,
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();
@@ -501,7 +526,30 @@ impl Editor {
         ed._subs.push(refocus);
         ed.start_poll_loop(window, cx);
         ed.load_audio_peaks(cx);
+        ed.load_music_peaks(cx);
         ed
+    }
+
+    /// Decode the background music's envelope in the background for the Sound panel.
+    pub fn load_music_peaks(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = &self.project.audio.music else {
+            return;
+        };
+        if self.music_peaks.as_ref().is_some_and(|(f, _)| *f == m.file) {
+            return;
+        }
+        let name = m.file.clone();
+        let path = store::music_file(&self.dir, &name);
+        cx.spawn(async move |this, cx| {
+            let peaks = cx
+                .background_spawn(async move { crate::media::AudioPeaks::read(&path, 1) })
+                .await;
+            let _ = this.update(cx, |ed, cx| {
+                ed.music_peaks = peaks.map(|p| (name, Arc::new(p)));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Decode the recording's audio envelope in the background for the timeline waveform.
@@ -564,6 +612,7 @@ impl Editor {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, prev));
             self.changed(cx);
+            self.load_music_peaks(cx);
         }
     }
 
@@ -571,6 +620,7 @@ impl Editor {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.project, next));
             self.changed(cx);
+            self.load_music_peaks(cx);
         }
     }
 
@@ -767,11 +817,11 @@ impl Editor {
         // The running audio still follows the old timeline after a speed or trim edit, so
         // start a new run from the playhead to bring it back in step with the video.
         if let (Some(_), Some(a)) = (self.playing, &self.preview_audio) {
-            if a.segments != self.project.segments {
+            if a.segments != self.project.segments || a.audio != self.project.audio {
                 self.playing = Some((Instant::now(), self.playhead));
             }
         }
-        let want = self.playing.filter(|_| self.is_video());
+        let want = self.playing.filter(|_| self.has_timeline());
         match (want, &self.preview_audio) {
             (Some((started, _)), Some(a)) if a.started == started => {}
             (Some((started, from)), _) => {
@@ -779,12 +829,56 @@ impl Editor {
                     .map(|child| PreviewAudio {
                         started,
                         segments: self.project.segments.clone(),
+                        audio: self.project.audio.clone(),
                         child,
                     });
             }
             (None, Some(_)) => self.preview_audio = None,
             (None, None) => {}
         }
+    }
+
+    /// Start or stop auditioning the background music from the Sound panel.
+    pub fn toggle_music_preview(&mut self, cx: &mut Context<Self>) {
+        if self.music_preview.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(m) = &self.project.audio.music else {
+            return;
+        };
+        let path = store::music_file(&self.dir, &m.file);
+        match export::spawn_music_preview(&path, m.level.gain()) {
+            Ok(child) => {
+                self.playing = None;
+                self.music_preview = Some(MusicPreview {
+                    started: Instant::now(),
+                    child,
+                });
+            }
+            Err(e) => self.toast(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// Seconds of background music, once its envelope has loaded.
+    pub fn music_secs(&self) -> Option<f64> {
+        let (file, peaks) = self.music_peaks.as_ref()?;
+        let m = self.project.audio.music.as_ref()?;
+        (*file == m.file).then(|| peaks.levels.len() as f64 / crate::media::AudioPeaks::PER_SEC)
+    }
+
+    /// Stop the music audition when it ends or timeline playback takes over; redraw its
+    /// progress while it runs.
+    fn sync_music_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(mp) = self.music_preview.as_mut() else {
+            return;
+        };
+        let exited = mp.child.try_wait().ok().flatten().is_some();
+        if exited || self.playing.is_some() || self.project.audio.music.is_none() {
+            self.music_preview = None;
+        }
+        cx.notify();
     }
 
     /// Park the playhead on the keyframe of block `i` being edited, so edits show live.
@@ -890,6 +984,7 @@ impl Editor {
             cx.notify();
         }
         self.sync_preview_audio();
+        self.sync_music_preview(cx);
         if let Some((tone, _, at)) = &self.toast {
             let linger = match tone {
                 ToastTone::Success => Duration::from_millis(2200),
@@ -942,14 +1037,9 @@ impl Editor {
         let area = self.bounds.borrow().get(&bkey("preview", 0)).copied();
         let a = self.project.canvas_aspect();
         let aspect = a.w as f32 / a.h as f32;
-        let (aw, ah) = area
+        let area = area
             .map(|b| (f32::from(b.size.width), f32::from(b.size.height)))
             .unwrap_or((960.0, 540.0));
-        let (mut w, mut h) = (aw, aw / aspect);
-        if h > ah {
-            h = ah;
-            w = h * aspect;
-        }
         // Paused frames render at full Retina density. Playback trades a little density for
         // frame rate, but never drops to 1x, which reads as blurry on a Retina display.
         let full = window.scale_factor().min(2.0);
@@ -958,9 +1048,7 @@ impl Editor {
         } else {
             full
         };
-        let w = ((w * q).round() as u32).clamp(160, 4096) & !1;
-        let h = ((h * q).round() as u32).clamp(90, 4096) & !1;
-        (w, h)
+        preview_pixels(area, aspect, q)
     }
 
     fn send_request(&mut self, window: &Window) {
@@ -1042,7 +1130,13 @@ impl Editor {
     pub fn track(&self, key: u64) -> impl IntoElement {
         let map = self.bounds.clone();
         canvas(
-            move |b, _, _| map.borrow_mut().insert(key, b),
+            move |b, window, _| {
+                // Layout read from these bounds lags a frame; when they move (a window resize,
+                // a panel folding), draw once more so the last frame isn't left on stale ones.
+                if map.borrow_mut().insert(key, b) != Some(b) {
+                    window.request_animation_frame();
+                }
+            },
             |_, _, _, _| {},
         )
         .absolute()
@@ -1212,10 +1306,7 @@ impl Editor {
                 p.appearance.shadow.offset = ((fx - 0.5) * 2.0, (fy - 0.5) * 2.0)
             }),
             PosTarget::CameraAnchor => {
-                let a = (
-                    (fx * 3.0).floor().min(2.0) as u8,
-                    (fy * 3.0).floor().min(2.0) as u8,
-                );
+                let a = clamp_anchor((fx, fy));
                 let layer = self.camera_layer_sel();
                 self.edit_continuing(cx, |p| p.camera.edit_look(layer, |l| l.anchor = a));
             }
@@ -1437,5 +1528,67 @@ impl Editor {
             }
             Err(e) => self.toast(e.to_string(), cx),
         }
+    }
+}
+
+/// Pixel size of the preview frame: the canvas fitted into `area` (points) at `aspect`, at
+/// density `q`, in even dimensions. The long side is capped at `PREVIEW_MAX_PX` by scaling both
+/// sides together: the renderer fills whatever frame it is given, so clamping one side alone
+/// changed the aspect and cropped the canvas on large windows.
+fn preview_pixels(area: (f32, f32), aspect: f32, q: f32) -> (u32, u32) {
+    const PREVIEW_MAX_PX: f32 = 4096.0;
+    let (aw, ah) = area;
+    let (mut w, mut h) = (aw, aw / aspect);
+    if h > ah {
+        h = ah;
+        w = h * aspect;
+    }
+    let (w, h) = (w * q, h * q);
+    let s = (PREVIEW_MAX_PX / w.max(h)).min(1.0);
+    let w = ((w * s).round() as u32).max(160) & !1;
+    let h = ((h * s).round() as u32).max(90) & !1;
+    (w, h)
+}
+
+#[cfg(test)]
+mod preview_size_tests {
+    use super::preview_pixels;
+
+    /// The renderer fills the requested frame, so a frame off the canvas aspect crops it.
+    fn assert_aspect(size: (u32, u32), aspect: f32) {
+        let got = size.0 as f32 / size.1 as f32;
+        assert!(
+            (got - aspect).abs() < 0.01,
+            "{size:?} is {got}, want {aspect}"
+        );
+    }
+
+    #[test]
+    fn frame_keeps_canvas_aspect_on_a_wide_stage() {
+        // Both panels folded on a large display: the fitted canvas is wider than 4096px.
+        let aspect = 3024.0 / 1964.0;
+        let size = preview_pixels((2400.0, 1500.0), aspect, 2.0);
+        assert!(size.0 <= 4096 && size.1 <= 4096, "{size:?}");
+        assert_aspect(size, aspect);
+    }
+
+    #[test]
+    fn frame_keeps_canvas_aspect_on_a_tall_stage() {
+        let aspect = 9.0 / 16.0;
+        let size = preview_pixels((1600.0, 2600.0), aspect, 2.0);
+        assert!(size.0 <= 4096 && size.1 <= 4096, "{size:?}");
+        assert_aspect(size, aspect);
+    }
+
+    #[test]
+    fn frame_fits_the_stage_at_retina_density() {
+        assert_eq!(
+            preview_pixels((960.0, 540.0), 16.0 / 9.0, 2.0),
+            (1920, 1080)
+        );
+        assert_eq!(
+            preview_pixels((960.0, 800.0), 16.0 / 9.0, 2.0),
+            (1920, 1080)
+        );
     }
 }

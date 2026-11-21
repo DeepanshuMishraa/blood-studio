@@ -93,6 +93,45 @@ pub fn rounded_rect_path(r: R, radius: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// The point `u` (wrapping, 0..1) of the way round the outline of `rounded_rect_path(r, radius)`,
+/// measured by distance, clockwise from the start of the top edge.
+pub fn rounded_rect_point(r: R, radius: f32, u: f32) -> (f32, f32) {
+    let rad = radius.clamp(0.0, r.w.min(r.h) / 2.0);
+    let (sw, sh) = ((r.w - 2.0 * rad).max(0.0), (r.h - 2.0 * rad).max(0.0));
+    let arc = std::f32::consts::FRAC_PI_2 * rad;
+    let total = 2.0 * (sw + sh) + 4.0 * arc;
+    if total <= 0.0 {
+        return (r.x, r.y);
+    }
+    let mut d = u.rem_euclid(1.0) * total;
+    // Corner centres, clockwise from top-right, with each arc's starting angle.
+    let corners = [
+        (r.x + r.w - rad, r.y + rad, -std::f32::consts::FRAC_PI_2),
+        (r.x + r.w - rad, r.y + r.h - rad, 0.0),
+        (r.x + rad, r.y + r.h - rad, std::f32::consts::FRAC_PI_2),
+        (r.x + rad, r.y + rad, std::f32::consts::PI),
+    ];
+    // Each side: where it starts, its direction, its length; then the corner after it.
+    let sides = [
+        ((r.x + rad, r.y), (1.0, 0.0), sw),
+        ((r.x + r.w, r.y + rad), (0.0, 1.0), sh),
+        ((r.x + r.w - rad, r.y + r.h), (-1.0, 0.0), sw),
+        ((r.x, r.y + r.h - rad), (0.0, -1.0), sh),
+    ];
+    for (((sx, sy), (dx, dy), len), (cx, cy, a0)) in sides.into_iter().zip(corners) {
+        if d <= len {
+            return (sx + dx * d, sy + dy * d);
+        }
+        d -= len;
+        if d <= arc {
+            let a = a0 + if rad > 0.0 { d / rad } else { 0.0 };
+            return (cx + rad * a.cos(), cy + rad * a.sin());
+        }
+        d -= arc;
+    }
+    (r.x + rad, r.y)
+}
+
 pub fn ellipse_path(r: R) -> Option<Path> {
     PathBuilder::from_oval(r.skia()?)
 }
@@ -702,6 +741,35 @@ pub fn scaled(pm: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_rect_point_walks_the_outline_clockwise() {
+        let r = R::new(0.0, 0.0, 100.0, 60.0);
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        // Square corners, perimeter 320: top edge, then down the right side.
+        assert!(close(rounded_rect_point(r, 0.0, 0.0), (0.0, 0.0)));
+        assert!(close(rounded_rect_point(r, 0.0, 50.0 / 320.0), (50.0, 0.0)));
+        assert!(close(
+            rounded_rect_point(r, 0.0, 130.0 / 320.0),
+            (100.0, 30.0)
+        ));
+        assert!(close(rounded_rect_point(r, 0.0, 1.0), (0.0, 0.0)));
+        // Rounded: every point lies on the outline, at most `radius` in from the box edge.
+        for i in 0..200 {
+            let (x, y) = rounded_rect_point(r, 20.0, i as f32 / 200.0);
+            let on_edge = x.abs() < 0.01
+                || (x - 100.0).abs() < 0.01
+                || y.abs() < 0.01
+                || (y - 60.0).abs() < 0.01;
+            let corners = [(20.0, 20.0), (80.0, 20.0), (80.0, 40.0), (20.0, 40.0)];
+            let on_arc = corners.iter().any(|(cx, cy)| {
+                ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - 20.0 < 0.01
+                    && ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() > 19.99
+            });
+            assert!(on_edge || on_arc, "({x}, {y}) is off the outline");
+        }
+    }
 
     #[test]
     fn blit_scaled_matches_tiny_skia_pattern_fill() {

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Height of an entry in the settings index.
-const NAV_ROW: f32 = 44.0;
+const NAV_ROW: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -242,29 +242,31 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = self.tab == tab;
-        // An entry in the index: the word set large, lit when it's the open page.
+        // A sidebar row: Cue's own glyph, the name beside it, the selected row filled with the
+        // accent.
         h_flex()
             .id(label)
             .h(px(NAV_ROW))
-            .pl(px(14.))
-            .gap(px(10.))
+            .px(px(6.))
+            .gap(px(9.))
             .items_center()
+            .rounded(px(7.))
             .cursor_pointer()
-            .group("nav-row")
-            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                haptic::play(haptic::Haptic::Tick)
+            .when(on, |d| d.bg(c(SIGNAL)))
+            .when(!on, |d| d.child(veil(7., Hover::Ink)))
+            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                if !on {
+                    haptic::play(haptic::Haptic::Tick)
+                }
             })
+            .child(icon(ic, 16.0, if on { ON_ACCENT } else { MUTED }))
             .child(
                 div()
-                    .text_size(px(T_HEADING))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(if on { TEXT } else { FAINT }))
-                    .when(!on, |d| {
-                        d.group_hover("nav-row", |s| s.text_color(c(MUTED)))
-                    })
+                    .text_size(px(T_BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(if on { ON_ACCENT } else { TEXT }))
                     .child(label),
             )
-            .when(on, |d| d.child(icon(ic, 15.0, SIGNAL)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
                 this.recording = None;
@@ -448,22 +450,29 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// A section as System Settings draws one: a small bold heading and a quiet line under
+    /// it, then the rows in one rounded inset list split by hairlines.
     fn group(title: &'static str, sub: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
         let n = rows.len();
         v_flex()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 v_flex()
-                    .gap(px(4.))
-                    .child(eyebrow(title))
+                    .px(px(4.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(T_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
+                            .child(title),
+                    )
                     .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(sub)),
             )
             .child(
-                v_flex()
-                    .px(px(16.))
-                    .py(px(4.))
-                    .rounded(px(R_PLATE + 2.))
-                    .floating(PANEL)
+                inset_list()
+                    .px(px(14.))
+                    .py(px(2.))
                     .children(rows.into_iter().enumerate().map(move |(i, r)| {
                         div()
                             .when(i + 1 < n, |d| d.border_b_1().border_color(ca(HAIRLINE)))
@@ -578,8 +587,14 @@ impl SettingsView {
                 .gap(px(10.))
                 .child(
                     v_flex()
-                        .gap(px(4.))
-                        .child(eyebrow("Theme"))
+                        .px(px(4.))
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(T_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Theme"),
+                        )
                         .child(div().text_size(px(T_SMALL)).text_color(c(FAINT)).child(
                             if pref == ThemePref::System {
                                 format!(
@@ -591,12 +606,11 @@ impl SettingsView {
                         )),
                 )
                 .child(
-                    h_flex()
+                    inset_list()
+                        .flex_row()
                         .px(px(16.))
                         .py(px(18.))
                         .gap(px(12.))
-                        .rounded(px(R_PLATE + 2.))
-                        .floating(PANEL)
                         .children(tiles),
                 ),
         )
@@ -1084,102 +1098,80 @@ impl Render for SettingsView {
                     cx.notify();
                 }),
             )
-            // The index: pages as words down the left edge, a ember tick gliding to the
-            // open one. The page itself is an island to the right.
+            // Laid out like System Settings: a sidebar of pages under the traffic lights, and
+            // the open page to its right with its title in the toolbar row.
             .child(
                 v_flex()
-                    .w(px(212.))
+                    .w(px(208.))
                     .h_full()
                     .flex_none()
-                    .pt(px(64.))
-                    .px(px(14.))
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .pl(px(14.))
-                            .font_family(MONO)
-                            .text_size(px(T_MICRO))
-                            .text_color(c(FAINT))
-                            .child("SETTINGS"),
-                    )
-                    .child(
-                        v_flex()
-                            .relative()
-                            .child(glide(
-                                "settings-tick",
-                                0.,
-                                match self.tab {
-                                    Tab::Appearance => 0.,
-                                    Tab::Shortcuts => 1.,
-                                    Tab::Sounds => 2.,
-                                    Tab::Capture => 3.,
-                                } * NAV_ROW,
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(NAV_ROW / 2. - 9.))
-                                    .w(px(3.))
-                                    .h(px(18.))
-                                    .rounded_full()
-                                    .bg(c(SIGNAL)),
-                            ))
-                            .child(self.nav(Tab::Appearance, "sun-moon", "Appearance", cx))
-                            .child(self.nav(Tab::Shortcuts, "keyboard", "Shortcuts", cx))
-                            .child(self.nav(Tab::Sounds, "volume-2", "Sounds", cx))
-                            .child(self.nav(Tab::Capture, "timer", "Capture", cx)),
-                    ),
+                    .pt(px(52.))
+                    .px(px(10.))
+                    .gap(px(2.))
+                    .bg(c(PANEL))
+                    .border_r_1()
+                    .border_color(ca(HAIRLINE))
+                    .child(self.nav(Tab::Appearance, "appearance-fill", "Appearance", cx))
+                    .child(self.nav(Tab::Shortcuts, "keyboard-fill", "Shortcuts", cx))
+                    .child(self.nav(Tab::Sounds, "speaker-fill", "Sounds", cx))
+                    .child(self.nav(Tab::Capture, "video-camera-fill", "Capture", cx)),
             )
             .child(
-                div()
-                    .id("settings-scroll")
-                    .relative()
+                v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .my(px(12.))
-                    .mr(px(12.))
-                    .rounded(px(R_SHEET))
-                    .floating(PANEL)
-                    .overflow_y_scroll()
                     .child(
-                        v_flex()
+                        h_flex()
+                            .h(px(52.))
+                            .flex_none()
+                            .px(px(24.))
+                            .items_center()
+                            .text_size(px(T_TITLE))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT))
+                            .child(motion::morph_text(
+                                &self.title_text,
+                                "settings-title",
+                                title,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("settings-scroll")
+                            .flex_1()
+                            .min_h_0()
                             .w_full()
-                            .max_w(px(600.))
-                            .mx_auto()
-                            .px(px(28.))
-                            .pt(px(26.))
-                            .pb(px(28.))
-                            .gap(px(22.))
+                            .overflow_y_scroll()
                             .child(
-                                div()
-                                    .text_size(px(T_TITLE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(MUTED))
-                                    .child(motion::morph_text(
-                                        &self.title_text,
-                                        "settings-title",
-                                        title,
-                                    )),
-                            )
-                            .children(problem.map(|p| {
-                                h_flex()
-                                    .p_3()
-                                    .gap(px(10.))
-                                    .items_start()
-                                    .rounded(px(R_PLATE))
-                                    .floating(PANEL)
-                                    .text_size(px(T_BODY))
-                                    .text_color(c(TEXT))
-                                    .child(icon("triangle-alert", 14.0, ORANGE))
-                                    .child(p)
-                            }))
-                            .child(
-                                div().child(body).with_animation(
-                                    SharedString::from(format!("tab-in-{title}")),
-                                    Animation::new(Duration::from_millis(220))
-                                        .with_easing(ease_out_quint()),
-                                    |d, t| d.opacity(t).mt(px(8. * (1. - t))),
-                                ),
+                                v_flex()
+                                    .w_full()
+                                    .max_w(px(620.))
+                                    .mx_auto()
+                                    .px(px(24.))
+                                    .pt(px(8.))
+                                    .pb(px(28.))
+                                    .gap(px(22.))
+                                    .children(problem.map(|p| {
+                                        h_flex()
+                                            .p_3()
+                                            .gap(px(10.))
+                                            .items_start()
+                                            .rounded(px(R_PLATE))
+                                            .bg(c(PANEL))
+                                            .text_size(px(T_BODY))
+                                            .text_color(c(TEXT))
+                                            .child(icon("triangle-alert", 14.0, ORANGE))
+                                            .child(p)
+                                    }))
+                                    .child(
+                                        div().child(body).with_animation(
+                                            SharedString::from(format!("tab-in-{title}")),
+                                            Animation::new(Duration::from_millis(220))
+                                                .with_easing(ease_out_quint()),
+                                            |d, t| d.opacity(t).mt(px(8. * (1. - t))),
+                                        ),
+                                    ),
                             ),
                     ),
             )
@@ -1284,4 +1276,10 @@ fn mini_window(p: super::theme::Palette) -> impl IntoElement {
                 )
                 .child(div().w_full().h(px(4.)).rounded(px(1.)).bg(raw(0x6a7ef0))),
         )
+}
+
+/// The rounded container a settings section sits in: one step up from the window, a hairline
+/// edge and a soft shadow, as System Settings lists are, rather than a floating plate.
+fn inset_list() -> Div {
+    v_flex().rounded(px(10.)).grouped()
 }

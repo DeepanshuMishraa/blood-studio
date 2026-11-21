@@ -65,41 +65,45 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = !self.collapsed.contains(id);
-        // Heading is quiet type followed by a rule; the disclosure glyph turns rather than swaps.
+        // A disclosure row, as Finder's sidebar draws one: the title, then a chevron at the far
+        // end pointing down when open and right when folded. No rules: sections part by space.
         v_flex()
-            .pb(px(8.))
+            .pb(px(14.))
             .child(
                 h_flex()
                     .id(SharedString::from(format!("section-{id}")))
-                    .h(px(24.))
+                    .relative()
+                    .h(px(28.))
+                    .mx(px(-6.))
+                    .px(px(6.))
                     .gap(px(8.))
                     .items_center()
+                    .rounded(px(7.))
                     .cursor_pointer()
                     .group("section-head")
+                    .child(veil(7., Hover::Ink))
                     .child(
                         div()
-                            .text_size(px(T_SMALL))
+                            .flex_1()
+                            .text_size(px(T_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(if open { MUTED } else { FAINT }))
-                            .group_hover("section-head", |s| s.text_color(c(TEXT)))
+                            .text_color(c(if open { TEXT } else { MUTED }))
                             .child(title),
                     )
-                    .child(div().flex_1().h(px(1.)).bg(ca(HAIRLINE)))
-                    .child(
-                        h_flex().gap(px(6.)).items_center().children(action).child(
-                            div()
-                                .size(px(18.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover("section-head", |s| s.bg(ca(0xffffff0f)))
-                                .child(motion::swap_in(
-                                    SharedString::from(format!("chev-{id}-{open}")),
-                                    icon(if open { "minus" } else { "plus" }, 11.0, FAINT),
-                                )),
+                    .child(h_flex().gap(px(6.)).items_center().children(action).child(
+                        motion::swap_in(
+                            SharedString::from(format!("chev-{id}-{open}")),
+                            icon(
+                                if open {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                13.0,
+                                FAINT,
+                            ),
                         ),
-                    )
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         haptic::tap();
                         if !this.collapsed.remove(id) {
@@ -111,7 +115,7 @@ impl Editor {
             .child(reveal(
                 SharedString::from(format!("reveal-{id}")),
                 open,
-                div().pt(px(10.)).child(body),
+                div().pt(px(8.)).child(body),
             ))
             .into_any_element()
     }
@@ -399,15 +403,29 @@ impl Editor {
     pub(super) fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let canvas_rect = self.canvas_rect();
         let a = self.project.canvas_aspect();
+        // The picture is placed at the fitted canvas rect in points, not sized by `w_full` and
+        // `h_full`: GPUI gives `img` the image's own aspect ratio, so on a stage wider than the
+        // canvas its height followed the width and the canvas ran under the deck.
+        let fitted = self
+            .bounds_of(bkey("preview", 0))
+            .zip(canvas_rect)
+            .map(|(b, r)| (r.origin - b.origin, r.size));
         let img_el = match &self.frame {
+            // Rounded corners on the fitted picture, so the canvas sits on the stage like a
+            // print. Preview only: exports keep their square edges.
             Some(f) => img(f.clone())
-                .w_full()
-                .h_full()
+                .absolute()
+                .map(|i| match fitted {
+                    Some((at, size)) => i.left(at.x).top(at.y).w(size.width).h(size.height),
+                    None => i.size_full(),
+                })
+                .rounded(px(CANVAS_RADIUS))
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             None => div().into_any_element(),
         };
         let err = self.frame_error.clone();
+        let (bl, bt, br, bb) = self.canvas_box();
         div()
             .relative()
             .flex_1()
@@ -415,14 +433,34 @@ impl Editor {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            // The stage light and vignette live on the editor root (see `stage`); the preview
-            // only keeps the canvas clear of the islands around it.
-            .py(px(10.))
-            .px(px(24.))
+            .child(self.track(bkey("stage-area", 0)))
+            // The stage light: a soft dithered pool behind the canvas, showing only around
+            // its edges. A fixed size, so its dots are computed once and never on a resize.
             .child(
                 div()
-                    .relative()
-                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(STAGE_LIGHT.0))
+                            .h(px(STAGE_LIGHT.1))
+                            .child(dither::glow(1.0, ca(0xffffff16)).cell(3.)),
+                    ),
+            )
+            // The canvas box, at offsets worked out from measured bounds (see `canvas_box`) rather
+            // than left to the flex layout, which twice let the canvas run under the deck.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(bl))
+                    .top(px(bt))
+                    .right(px(br))
+                    .bottom(px(bb))
                     .child(self.track(bkey("preview", 0)))
                     // Out of flow, so the frame never sizes the area it is fitted into. In
                     // flow, a canvas taller than the area (padding 0 takes the window's aspect)
@@ -483,6 +521,10 @@ impl Editor {
         if is_video && self.project.source.has_camera {
             v.push((Panel::Camera, "webcam-fill"));
         }
+        // Anything that plays gets a soundtrack, even a still with no recorded audio.
+        if self.has_timeline() {
+            v.push((Panel::Sound, "speaker-fill"));
+        }
         v.push((Panel::Layout, "layout-fill"));
         v
     }
@@ -494,7 +536,64 @@ impl Editor {
             Panel::Window => "Window",
             Panel::Cursor => "Cursor",
             Panel::Camera => "Camera",
+            Panel::Sound => "Sound",
             Panel::Layout => "Canvas",
         }
+    }
+}
+
+/// Size of the dithered light pool behind the canvas.
+const STAGE_LIGHT: (f32, f32) = (980.0, 640.0);
+
+/// Corner radius of the canvas in the editor preview.
+const CANVAS_RADIUS: f32 = 12.0;
+
+/// Margins between the stage area's edges and the canvas box.
+const CANVAS_MARGIN: (f32, f32) = (24.0, 12.0);
+
+/// Insets (left, top, right, bottom) of the canvas box inside the stage area. `stage` is the
+/// stage area's measured (top, bottom) and `deck_top` the deck's measured top edge, both in
+/// window pixels. The bottom inset grows so the box always stops a margin above the deck, even
+/// if the stage area itself reaches under it.
+fn canvas_insets(stage: Option<(f32, f32)>, deck_top: Option<f32>) -> (f32, f32, f32, f32) {
+    let (mx, my) = CANVAS_MARGIN;
+    let under_deck = match (stage, deck_top) {
+        (Some((_, bottom)), Some(deck)) => (bottom - deck).max(0.0),
+        _ => 0.0,
+    };
+    (mx, my, mx, my + under_deck)
+}
+
+impl Editor {
+    /// Where the canvas box sits in the stage area: see `canvas_insets`.
+    fn canvas_box(&self) -> (f32, f32, f32, f32) {
+        let stage = self.bounds_of(bkey("stage-area", 0)).map(|b| {
+            let top = f32::from(b.origin.y);
+            (top, top + f32::from(b.size.height))
+        });
+        let deck_top = self
+            .bounds_of(bkey("deck", 0))
+            .map(|b| f32::from(b.origin.y));
+        canvas_insets(stage, deck_top)
+    }
+}
+
+#[cfg(test)]
+mod canvas_tests {
+    use super::{CANVAS_MARGIN, canvas_insets};
+
+    #[test]
+    fn canvas_keeps_its_margin_and_never_reaches_under_the_deck() {
+        let (mx, my) = CANVAS_MARGIN;
+        // Before anything is measured: plain margins.
+        assert_eq!(canvas_insets(None, None), (mx, my, mx, my));
+        // Stage area ends above the deck: plain margins.
+        assert_eq!(
+            canvas_insets(Some((52.0, 600.0)), Some(612.0)),
+            (mx, my, mx, my)
+        );
+        // Stage area reaches 40px under the deck: the box stops a margin above the deck.
+        let (_, _, _, bottom) = canvas_insets(Some((52.0, 640.0)), Some(600.0));
+        assert_eq!(640.0 - bottom, 600.0 - my);
     }
 }

@@ -112,6 +112,11 @@ pub fn screen_video(dir: &Path) -> PathBuf {
     dir.join("screen.mp4")
 }
 
+/// A music file copied into the project folder under `name`.
+pub fn music_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
+}
+
 pub fn camera_video(dir: &Path) -> PathBuf {
     dir.join("camera.mp4")
 }

@@ -552,6 +552,14 @@ impl Library {
                     })
                     .when(!has_thumb, |d| {
                         d.child(
+                            // Still preparing: a slow dithered shimmer, so the slot reads as busy.
+                            div().absolute().size_full().child(
+                                dither::field(dither_core::Field::Noise, 0.22, ca(0xffffff20))
+                                    .cell(3.)
+                                    .speed(0.4),
+                            ),
+                        )
+                        .child(
                             div()
                                 .absolute()
                                 .size_full()
@@ -769,8 +777,6 @@ impl Library {
             .pr(px(14.))
             .gap(px(8.))
             .items_center()
-            .border_b_1()
-            .border_color(ca(HAIRLINE))
             .child(switch)
             .child(div().flex_1())
             .when(page == Page::Captures, |d| {
@@ -1156,7 +1162,7 @@ impl Library {
                                     .px(px(6.))
                                     .py(px(2.))
                                     .rounded(px(R_PLATE))
-                                    .floating(PANEL)
+                                    .grouped()
                                     .children(rows),
                             ),
                     ),
@@ -1393,6 +1399,7 @@ fn empty_state() -> impl IntoElement {
         .gap(px(8.))
         .child(
             div()
+                .relative()
                 .size(px(52.))
                 .mb(px(6.))
                 .rounded(px(14.))
@@ -1400,6 +1407,15 @@ fn empty_state() -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .raised()
+                // A small ember glow behind the glyph: the only colour on an empty page.
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(-26.))
+                        .left(px(-26.))
+                        .size(px(104.))
+                        .child(dither::glow(0.85, c(SIGNAL).opacity(0.35)).cell(2.)),
+                )
                 .child(icon("aperture", 24.0, MUTED)),
         )
         .child(
