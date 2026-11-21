@@ -257,6 +257,7 @@ pub fn icon(name: &str, size: f32, color: u32) -> Svg {
         .text_color(c(color))
 }
 pub mod camera_bubble;
+pub mod captions_panel;
 pub mod capture_bar;
 pub mod dither;
 pub mod editor;

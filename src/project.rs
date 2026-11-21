@@ -1281,6 +1281,8 @@ pub struct Project {
     pub audio: Audio,
     pub segments: Vec<Segment>,
     pub annotations: Vec<Annotation>,
+    #[serde(default)]
+    pub captions: crate::captions::Captions,
     pub next_id: u64,
 }
 
@@ -1321,6 +1323,7 @@ impl Project {
                 vec![]
             },
             annotations: vec![],
+            captions: crate::captions::Captions::default(),
             next_id: 1,
         }
     }
@@ -1458,6 +1461,8 @@ impl Project {
         self.camera.removal.pop_out = self.camera.removal.pop_out.clamp(0.0, 100.0);
         self.camera.removal.replacement_blur =
             self.camera.removal.replacement_blur.clamp(0.0, 100.0);
+
+        self.captions.style = self.captions.style.clamped();
 
         let au = &mut self.audio;
         for l in [&mut au.master, &mut au.mic, &mut au.system] {

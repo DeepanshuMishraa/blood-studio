@@ -1,5 +1,6 @@
 //! CPU compositor shared by the live preview and the exporter, so both match exactly.
 
+pub mod captions;
 pub mod gfx;
 pub mod wallpaper;
 
@@ -435,6 +436,7 @@ impl Renderer {
         }
 
         self.draw_annotations(&mut canvas, p, scene);
+        captions::draw(&mut canvas, &self.fonts, p, scene.time);
         Some(canvas)
     }
 

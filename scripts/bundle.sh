@@ -37,6 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSCameraUsageDescription</key><string>Cue records your camera next to your screen, and reads the screen of an iPhone connected by cable.</string>
 <key>NSMicrophoneUsageDescription</key><string>Cue records your microphone with your screen.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Cue captures your screen.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Cue turns your microphone recording into captions, on this Mac.</string>
 </dict></plist>
 PLIST
 

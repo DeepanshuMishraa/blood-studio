@@ -486,6 +486,8 @@ pub struct Settings {
     /// Screen edge the recording controls sit on.
     pub hud_edge: HudEdge,
     pub theme: ThemePref,
+    /// Caption styles saved from the editor, newest first.
+    pub caption_styles: Vec<crate::captions::SavedStyle>,
 }
 
 /// App theme. System follows macOS as it changes.
@@ -522,6 +524,7 @@ impl Default for Settings {
             camera_preview: true,
             hud_edge: HudEdge::Right,
             theme: ThemePref::System,
+            caption_styles: vec![],
         }
     }
 }

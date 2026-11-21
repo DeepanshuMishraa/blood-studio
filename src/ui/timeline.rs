@@ -1051,6 +1051,58 @@ impl Editor {
 
         let has_texts = self.project.annotations.iter().any(|a| a.time.is_some());
         let has_clips = !self.project.camera.clips.is_empty();
+        // Caption lines as chips; the one under the playhead lights up. Click one to jump to it.
+        let caption_lines = crate::captions::lines(&self.project);
+        let has_captions = !caption_lines.is_empty();
+        let playhead = self.playhead;
+        let caption_chips: Vec<_> = caption_lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let x = self.x_of(l.start);
+                let w = (self.x_of(l.end) - x - 3.0).max(6.0);
+                let on = playhead >= l.start && playhead < l.end;
+                let start = l.start;
+                let text = l
+                    .words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                div()
+                    .id(("caption-chip", i))
+                    .absolute()
+                    .left(px(x))
+                    .w(px(w))
+                    .top(px(3.))
+                    .bottom(px(3.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(if on { ca(0xff7a3d30) } else { ca(0xffffff0d) })
+                    .border_1()
+                    .border_color(if on { ca(0xff7a3d90) } else { ca(0xffffff10) })
+                    .hover(|s| s.bg(ca(0xffffff18)))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .whitespace_nowrap()
+                            .text_color(c(if on { TEXT } else { MUTED }))
+                            .child(text),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            haptic::tap();
+                            this.seek(start, cx);
+                        }),
+                    )
+            })
+            .collect();
         // Row labels only earn their space once there's more than one kind of row.
         let gutter = if has_texts || has_clips {
             GUTTER_LABELS
@@ -1226,6 +1278,17 @@ impl Editor {
                     .into_any_element(),
                 BAR_H,
             ))
+            .when(has_captions, |d| {
+                d.child(row(
+                    "Captions",
+                    div()
+                        .relative()
+                        .size_full()
+                        .children(caption_chips)
+                        .into_any_element(),
+                    28.0,
+                ))
+            })
             .child(row(
                 "",
                 div()

@@ -111,6 +111,24 @@ impl Editor {
                 }
             }
             ColorTarget::Annotation => Rgb::WHITE,
+            ColorTarget::CaptionFill => self.project.captions.style.fill,
+            ColorTarget::CaptionStroke => self
+                .project
+                .captions
+                .style
+                .stroke
+                .map_or(Rgb::BLACK, |s| s.color),
+            ColorTarget::CaptionBg => self
+                .project
+                .captions
+                .style
+                .backdrop
+                .map_or(Rgb::BLACK, |b| b.color),
+            ColorTarget::CaptionActive => match self.project.captions.style.active {
+                crate::captions::Active::Fill(c) => c,
+                crate::captions::Active::Marker { swatch, .. } => swatch,
+                crate::captions::Active::Plain => Rgb::WHITE,
+            },
         }
     }
 
@@ -145,6 +163,22 @@ impl Editor {
                 }
             }
             ColorTarget::Annotation => {}
+            ColorTarget::CaptionFill => p.captions.style.fill = col,
+            ColorTarget::CaptionStroke => {
+                if let Some(s) = p.captions.style.stroke.as_mut() {
+                    s.color = col;
+                }
+            }
+            ColorTarget::CaptionBg => {
+                if let Some(b) = p.captions.style.backdrop.as_mut() {
+                    b.color = col;
+                }
+            }
+            ColorTarget::CaptionActive => match &mut p.captions.style.active {
+                crate::captions::Active::Fill(c) => *c = col,
+                crate::captions::Active::Marker { swatch, .. } => *swatch = col,
+                crate::captions::Active::Plain => {}
+            },
         };
         if continuing {
             self.edit_continuing(cx, f);

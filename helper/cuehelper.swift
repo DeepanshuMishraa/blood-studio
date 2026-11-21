@@ -12,6 +12,9 @@
 //   segment --in CAMERA.mp4 --out MASK.bin
 //          (stdin: "pause", "resume", "stop"; or SIGINT to stop)
 //   camera-preview --camera ID --out FILE.png   (single still)
+//   transcribe --in AUDIO [--locale en-US]
+//          (on-device speech to text; {"event":"progress","fraction":F} while working, then
+//          {"event":"transcript","locale":"en-US","words":[{"text","start","end"},...]})
 //   camera-stream --camera ID [--size N]        (binary frames on stdout until stdin closes:
 //          "RCAM" u32le side, then side*side*4 BGRA bytes; square, mirrored)
 import AVFoundation
@@ -21,6 +24,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
+import Speech
 import Vision
 import WebKit
 
@@ -2045,6 +2049,66 @@ func runPhoneRecord(_ id: String, out: String) async {
     await rec.stop()
 }
 
+// MARK: - transcribe
+
+/// Transcribe an audio file on device with SpeechTranscriber, word by word with timings.
+func runTranscribe() async {
+    guard let path = arg("--in") else { fail("transcribe needs --in AUDIO") }
+    guard #available(macOS 26.0, *) else {
+        fail("Transcripts need macOS 26 or later; this Mac's speech model is too old.")
+    }
+    let url = URL(fileURLWithPath: path)
+    let wanted = arg("--locale").map { Locale(identifier: $0) } ?? Locale.current
+    guard SpeechTranscriber.isAvailable else {
+        fail("On-device speech recognition isn't available on this Mac.")
+    }
+    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
+        fail("Speech recognition doesn't support \(wanted.identifier). Pick another language and try again.")
+    }
+    let transcriber = SpeechTranscriber(
+        locale: locale,
+        transcriptionOptions: [],
+        reportingOptions: [],
+        attributeOptions: [.audioTimeRange]
+    )
+    do {
+        if let req = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            emit(["event": "progress", "stage": "download", "fraction": 0.0])
+            try await req.downloadAndInstall()
+        }
+        let file = try AVAudioFile(forReading: url)
+        let total = Double(file.length) / file.processingFormat.sampleRate
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let collect = Task { () throws -> [[String: Any]] in
+            var words: [[String: Any]] = []
+            for try await result in transcriber.results {
+                for run in result.text.runs {
+                    guard let range = run.audioTimeRange else { continue }
+                    let text = String(result.text[run.range].characters)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text.isEmpty { continue }
+                    let start = range.start.seconds
+                    let end = range.end.seconds
+                    words.append(["text": text, "start": start, "end": end])
+                    if total > 0 {
+                        emit(["event": "progress", "stage": "transcribe", "fraction": min(1.0, end / total)])
+                    }
+                }
+            }
+            return words
+        }
+        if let last = try await analyzer.analyzeSequence(from: file) {
+            try await analyzer.finalizeAndFinish(through: last)
+        } else {
+            try await analyzer.cancelAndFinishNow()
+        }
+        let words = try await collect.value
+        emit(["event": "transcript", "locale": locale.identifier, "words": words])
+    } catch {
+        fail("Transcription failed: \(error.localizedDescription)")
+    }
+}
+
 // MARK: - main
 
 @main
@@ -2067,6 +2131,7 @@ struct Main {
         case "serve": await runServe()
         case "phone-watch": await runPhoneWatch()
         case "warm-vision": runWarmVision()
+        case "transcribe": await runTranscribe()
         default: fail("Usage: cue-helper list|screenshot|record|segment|camera-preview")
         }
     }

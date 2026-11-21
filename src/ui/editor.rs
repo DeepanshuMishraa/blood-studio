@@ -38,6 +38,7 @@ pub enum Panel {
     Cursor,
     Camera,
     Sound,
+    Captions,
     Layout,
 }
 
@@ -59,6 +60,7 @@ pub enum PosTarget {
     ZoomFocus,
     ShadowOffset,
     CameraAnchor,
+    Captions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,6 +189,24 @@ struct PreviewAudio {
     /// The mix it was rendered with; a level, mode or music change mid-play restarts it.
     audio: Audio,
     child: std::process::Child,
+}
+
+/// Which half of the Captions panel is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionTab {
+    #[default]
+    Transcript,
+    Style,
+}
+
+/// The microphone transcription for this recording.
+#[derive(Clone, Debug, Default)]
+pub enum Transcribing {
+    #[default]
+    Idle,
+    /// Running in the background; the shared value is progress, 0..1.
+    Running(Arc<std::sync::Mutex<f32>>),
+    Failed(String),
 }
 
 /// The Sound panel's audition of the background music, from its start.
@@ -324,6 +344,13 @@ pub struct Editor {
     pub music_peaks: Option<(String, Arc<crate::media::AudioPeaks>)>,
     /// The background music playing on its own from the Sound panel.
     pub music_preview: Option<MusicPreview>,
+    pub caption_tab: CaptionTab,
+    pub transcribing: Transcribing,
+    /// The caption style editor is open (in place of the style list).
+    pub caption_editing: bool,
+    pub caption_menu: bool,
+    pub caption_search: Entity<gpui_kit::component::input::InputState>,
+    pub caption_name: Entity<gpui_kit::component::input::InputState>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -366,6 +393,14 @@ impl Editor {
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL"));
         let tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("TAB"));
+        let caption_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search transcript"));
+        let caption_name = cx.new(|cx| InputState::new(window, cx).placeholder("Style name"));
+        subs.push(cx.subscribe_in(&caption_search, window, |_, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
         let hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#FFFFFF"));
         let crop_w_input = cx.new(|cx| InputState::new(window, cx));
         let crop_h_input = cx.new(|cx| InputState::new(window, cx));
@@ -512,6 +547,12 @@ impl Editor {
             audio_peaks: None,
             music_peaks: None,
             music_preview: None,
+            caption_tab: CaptionTab::default(),
+            transcribing: Transcribing::default(),
+            caption_editing: false,
+            caption_menu: false,
+            caption_search,
+            caption_name,
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();
@@ -838,6 +879,39 @@ impl Editor {
         }
     }
 
+    /// Transcribe the microphone track in the background; the transcript lands in the project.
+    pub fn start_transcription(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.transcribing, Transcribing::Running(_)) {
+            return;
+        }
+        let progress = Arc::new(std::sync::Mutex::new(0.0f32));
+        self.transcribing = Transcribing::Running(progress.clone());
+        let dir = self.dir.clone();
+        let project = self.project.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::captions::transcribe(&dir, &project, &|f| {
+                        if let Ok(mut p) = progress.lock() {
+                            *p = f;
+                        }
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |ed, cx| match result {
+                Ok(t) => {
+                    ed.transcribing = Transcribing::Idle;
+                    ed.edit(cx, |p| p.captions.transcript = Some(t));
+                }
+                Err(e) => {
+                    ed.transcribing = Transcribing::Failed(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Start or stop auditioning the background music from the Sound panel.
     pub fn toggle_music_preview(&mut self, cx: &mut Context<Self>) {
         if self.music_preview.take().is_some() {
@@ -985,6 +1059,18 @@ impl Editor {
         }
         self.sync_preview_audio();
         self.sync_music_preview(cx);
+        // Opening Captions on a recording with no transcript starts one.
+        match self.transcribing {
+            Transcribing::Running(_) if self.panel == Panel::Captions => cx.notify(),
+            Transcribing::Idle
+                if self.panel == Panel::Captions
+                    && self.project.captions.transcript.is_none()
+                    && self.project.source.has_mic =>
+            {
+                self.start_transcription(cx)
+            }
+            _ => {}
+        }
         if let Some((tone, _, at)) = &self.toast {
             let linger = match tone {
                 ToastTone::Success => Duration::from_millis(2200),
@@ -1310,6 +1396,9 @@ impl Editor {
                 let layer = self.camera_layer_sel();
                 self.edit_continuing(cx, |p| p.camera.edit_look(layer, |l| l.anchor = a));
             }
+            PosTarget::Captions => self.edit_continuing(cx, |p| {
+                p.captions.style.position = clamp_anchor((fx, fy));
+            }),
         }
     }
 

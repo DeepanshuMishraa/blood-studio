@@ -1,5 +1,6 @@
 mod app;
 mod camera;
+mod captions;
 mod clipboard;
 mod cursor;
 mod device;

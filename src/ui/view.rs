@@ -525,6 +525,10 @@ impl Editor {
         if self.has_timeline() {
             v.push((Panel::Sound, "speaker-fill"));
         }
+        // Captions come from the microphone track.
+        if is_video && self.project.source.has_mic {
+            v.push((Panel::Captions, "captions-fill"));
+        }
         v.push((Panel::Layout, "layout-fill"));
         v
     }
@@ -537,6 +541,7 @@ impl Editor {
             Panel::Cursor => "Cursor",
             Panel::Camera => "Camera",
             Panel::Sound => "Sound",
+            Panel::Captions => "Captions",
             Panel::Layout => "Canvas",
         }
     }

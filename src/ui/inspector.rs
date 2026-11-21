@@ -22,6 +22,10 @@ pub enum ColorTarget {
     CamGradFrom,
     CamGradTo,
     Annotation,
+    CaptionFill,
+    CaptionStroke,
+    CaptionBg,
+    CaptionActive,
 }
 
 impl Editor {
@@ -33,6 +37,7 @@ impl Editor {
             Panel::Cursor => self.cursor_panel(cx).into_any_element(),
             Panel::Camera => self.camera_panel(cx).into_any_element(),
             Panel::Sound => self.sound_panel(cx).into_any_element(),
+            Panel::Captions => self.captions_panel(cx).into_any_element(),
             Panel::Layout => self.layout_panel(cx).into_any_element(),
         };
         v_flex().gap(px(18.)).child(body).into_any_element()

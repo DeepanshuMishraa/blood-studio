@@ -508,6 +508,9 @@ pub struct Fonts {
     pub bold: Option<fontdue::Font>,
     pub mono: Option<fontdue::Font>,
     pub rounded: Option<fontdue::Font>,
+    /// Caption faces from macOS: a book serif and a handwritten one.
+    pub serif: Option<fontdue::Font>,
+    pub hand: Option<fontdue::Font>,
 }
 
 /// Load one face. Faces fontdue parses but can't draw (e.g. the variable SFNS.ttf rasterizes
@@ -544,6 +547,10 @@ impl Fonts {
             mono: geist("GeistMono-Medium.ttf")
                 .or_else(|| load_font("/System/Library/Fonts/Menlo.ttc", 0)),
             rounded: load_font("/System/Library/Fonts/SFNSRounded.ttf", 0),
+            serif: load_font("/System/Library/Fonts/Supplemental/Georgia.ttf", 0)
+                .or_else(|| load_font("/System/Library/Fonts/NewYork.ttf", 0)),
+            hand: load_font("/System/Library/Fonts/Noteworthy.ttc", 0)
+                .or_else(|| load_font("/System/Library/Fonts/Supplemental/ChalkboardSE.ttc", 0)),
         }
     }
 }

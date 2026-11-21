@@ -41,6 +41,11 @@ pub enum Param {
     MicVolume,
     SystemVolume,
     MusicVolume,
+    CaptionSize,
+    CaptionRest,
+    CaptionStroke,
+    CaptionBg,
+    CaptionShadow,
 }
 
 impl Param {
@@ -76,6 +81,11 @@ impl Param {
             MicVolume => "Mic volume",
             SystemVolume => "System volume",
             MusicVolume => "Background volume",
+            CaptionSize => "Size",
+            CaptionRest => "Other words",
+            CaptionStroke => "Width",
+            CaptionBg => "Opacity",
+            CaptionShadow => "Shadow",
         }
     }
 
@@ -104,7 +114,9 @@ impl Param {
             CamSize => (10.0, 90.0),
             CamPadding => (0.0, 100.0),
             MasterVolume | MicVolume | SystemVolume => (0.0, Level::MAX_BOOST),
-            MusicVolume => (0.0, 100.0),
+            MusicVolume | CaptionRest | CaptionBg | CaptionShadow => (0.0, 100.0),
+            CaptionSize => (16.0, 120.0),
+            CaptionStroke => (0.0, 12.0),
         }
     }
 
@@ -123,10 +135,11 @@ impl Param {
             Padding | BgBlur | BgNoise | ShadowOpacity | ShadowBlur | SceneShadowOpacity
             | ClickVolume | ShrinkSize | Roundness | CamSize | PopOut | CamBgBlur
             | EdgeSoftness | EdgeInset | MotionBlur | MasterVolume | MicVolume | SystemVolume
-            | MusicVolume => {
+            | MusicVolume | CaptionRest | CaptionBg | CaptionShadow => {
                 format!("{}%", v.round() as i32)
             }
             Tilt => format!("{}%", v.round() as i32),
+            CaptionSize => format!("{}px", v.round() as i32),
             _ => format!("{}", v.round() as i32),
         }
     }
@@ -177,6 +190,11 @@ impl Param {
                 .music
                 .as_ref()
                 .map_or(Music::DEFAULT_VOLUME, |m| m.level.volume),
+            CaptionSize => p.captions.style.size,
+            CaptionRest => p.captions.style.rest_opacity,
+            CaptionStroke => p.captions.style.stroke.map_or(2.0, |s| s.width),
+            CaptionBg => p.captions.style.backdrop.map_or(80.0, |b| b.opacity),
+            CaptionShadow => p.captions.style.shadow,
         }
     }
 
@@ -239,6 +257,19 @@ impl Param {
                     m.level.volume = v;
                 }
             }
+            CaptionSize => p.captions.style.size = v,
+            CaptionRest => p.captions.style.rest_opacity = v,
+            CaptionStroke => {
+                if let Some(s) = p.captions.style.stroke.as_mut() {
+                    s.width = v;
+                }
+            }
+            CaptionBg => {
+                if let Some(b) = p.captions.style.backdrop.as_mut() {
+                    b.opacity = v;
+                }
+            }
+            CaptionShadow => p.captions.style.shadow = v,
         }
     }
 
@@ -391,6 +422,11 @@ mod tests {
             MicVolume,
             SystemVolume,
             MusicVolume,
+            CaptionSize,
+            CaptionRest,
+            CaptionStroke,
+            CaptionBg,
+            CaptionShadow,
         ] {
             let (lo, hi) = param.range();
             let v = param.get(&pr);
