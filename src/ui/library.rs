@@ -533,107 +533,125 @@ impl Library {
             .group("card")
             .child(
                 div()
-                    .id(("thumb", idx))
                     .relative()
                     .w_full()
                     .h(px(LIB_THUMB_H))
-                    .rounded(px(R))
-                    .overflow_hidden()
-                    .bg(c(PANEL))
-                    .shadow(style::lift())
-                    .when(has_thumb, |d| {
-                        d.child(
-                            img(thumb)
-                                .absolute()
-                                .size_full()
-                                .rounded(px(R))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    })
-                    .when(!has_thumb, |d| {
-                        d.child(
-                            // Still preparing: a slow dithered shimmer, so the slot reads as busy.
-                            div().absolute().size_full().child(
-                                dither::field(dither_core::Field::Noise, 0.22, ca(0xffffff20))
-                                    .cell(3.)
-                                    .speed(0.4),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(
-                                    if cap.duration.is_some() {
-                                        "video"
-                                    } else {
-                                        "image"
-                                    },
-                                    20.0,
-                                    FAINT,
-                                )),
-                        )
-                    })
-                    // Recordings show their length in the corner, the way Photos marks a video.
-                    .children(cap.duration.map(|d| {
-                        div()
-                            .absolute()
-                            .right(px(8.))
-                            .bottom(px(8.))
-                            .h(px(20.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .bg(raw(0x000000).opacity(0.55))
-                            .font_family(MONO)
-                            .text_size(px(T_MICRO))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(raw(0xffffff))
-                            .child(store::format_duration(d))
-                    }))
                     .child(
                         div()
-                            .id(("more", idx))
-                            .absolute()
-                            .top(px(8.))
-                            .right(px(8.))
-                            .size(px(26.))
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(raw(0x000000).opacity(0.5))
-                            .hover(|s| s.bg(raw(0x000000).opacity(0.72)))
-                            .when(!menu_open, |d| {
-                                d.opacity(0.).group_hover("card", |s| s.opacity(1.))
+                            .id(("thumb", idx))
+                            .relative()
+                            .size_full()
+                            .rounded(px(R))
+                            .overflow_hidden()
+                            .bg(c(PANEL))
+                            .shadow(style::rest())
+                            .when(has_thumb, |d| {
+                                d.child(
+                                    img(thumb)
+                                        .absolute()
+                                        .size_full()
+                                        .rounded(px(R))
+                                        .object_fit(ObjectFit::Cover),
+                                )
                             })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                haptic::tap();
-                                cx.stop_propagation();
+                            .when(!has_thumb, |d| {
+                                d.child(
+                                    // Still preparing: a slow dithered shimmer, so the slot reads as busy.
+                                    div().absolute().size_full().child(
+                                        dither::field(
+                                            dither_core::Field::Noise,
+                                            0.22,
+                                            ca(0xffffff20),
+                                        )
+                                        .cell(3.)
+                                        .speed(0.4),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(
+                                            if cap.duration.is_some() {
+                                                "video"
+                                            } else {
+                                                "image"
+                                            },
+                                            20.0,
+                                            FAINT,
+                                        )),
+                                )
                             })
+                            // Recordings show their length in the corner, the way Photos marks a video.
+                            .children(cap.duration.map(|d| {
+                                div()
+                                    .absolute()
+                                    .right(px(8.))
+                                    .bottom(px(8.))
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(raw(0x000000).opacity(0.55))
+                                    .font_family(MONO)
+                                    .text_size(px(T_MICRO))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(raw(0xffffff))
+                                    .child(store::format_duration(d))
+                            }))
                             .child(
-                                svg()
-                                    .path("icons/ellipsis.svg")
-                                    .size(px(14.))
-                                    .text_color(raw(0xffffff)),
-                            )
-                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.menu_for = if this.menu_for == Some(idx) {
-                                    None
-                                } else {
-                                    Some(idx)
-                                };
-                                this.menu_pos = e.position();
-                                cx.notify();
-                            })),
+                                div()
+                                    .id(("more", idx))
+                                    .absolute()
+                                    .top(px(8.))
+                                    .right(px(8.))
+                                    .size(px(26.))
+                                    .rounded(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(raw(0x000000).opacity(0.5))
+                                    .hover(|s| s.bg(raw(0x000000).opacity(0.72)))
+                                    .when(!menu_open, |d| {
+                                        d.opacity(0.).group_hover("card", |s| s.opacity(1.))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        haptic::tap();
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("icons/ellipsis.svg")
+                                            .size(px(14.))
+                                            .text_color(raw(0xffffff)),
+                                    )
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.menu_for = if this.menu_for == Some(idx) {
+                                            None
+                                        } else {
+                                            Some(idx)
+                                        };
+                                        this.menu_pos = e.position();
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-                    // Hover: a hairline ring in the signal colour, faded in by the veil.
-                    .child(veil(R, Hover::Ring(c(SIGNAL).opacity(0.85), 2.))),
+                    // Hover: an ember ring set 2pt off the picture, like a focus ring. It sits
+                    // outside the clipped thumbnail so the whole ring shows, not just corners.
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-2.))
+                            .left(px(-2.))
+                            .right(px(-2.))
+                            .bottom(px(-2.))
+                            .child(veil(R + 2., Hover::Ring(c(SIGNAL), 2.))),
+                    ),
             )
             .child(
                 v_flex()
@@ -663,22 +681,23 @@ impl Library {
     /// The toolbar, as a Mac app has one: the page switch beside the traffic lights, then
     /// search, sort and settings, and Capture as the one tinted button at the end.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        const SEG_W: f32 = 92.;
+        const SEG_W: f32 = 80.;
         let page = self.page;
         let tab = |id: &'static str, label: &'static str, target: Page| {
             let on = page == target;
             div()
                 .id(id)
                 .w(px(SEG_W))
-                .h(px(24.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(px(T_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c(if on { TEXT } else { MUTED }))
+                .when(!on, |d| d.hover(|s| s.text_color(c(TEXT))))
                 .on_mouse_down(MouseButton::Left, |_, _, _| {
                     haptic::play(haptic::Haptic::Tick)
                 })
@@ -690,19 +709,11 @@ impl Library {
                     cx.notify();
                 }))
         };
+        // Two words on the toolbar; the current one sits on a flat tint that slides across.
         let switch = h_flex()
             .relative()
-            .p(px(2.))
             .gap(px(2.))
-            .rounded(px(8.))
-            .sunken()
-            .child(segment_pill(
-                usize::from(page == Page::Agents),
-                2,
-                2.,
-                2.,
-                6.,
-            ))
+            .child(segment_pill(usize::from(page == Page::Agents), 2, 0., 2., 7.).tint())
             .child(tab("page-captures", "Captures", Page::Captures))
             .child(tab("page-agents", "Agents", Page::Agents));
         let importing = self.upload == Uploading::Importing;

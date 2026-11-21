@@ -238,7 +238,6 @@ pub struct MorphLabels {
     pub export_fps: gpui_motion_kit::TextMotionState,
     pub export_cta: gpui_motion_kit::TextMotionState,
     pub still_length: gpui_motion_kit::TextMotionState,
-    pub panel_title: gpui_motion_kit::TextMotionState,
     pub timecode: gpui_motion_kit::TextMotionState,
     pub tool_name: gpui_motion_kit::TextMotionState,
 }

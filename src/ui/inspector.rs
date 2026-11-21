@@ -841,11 +841,11 @@ impl Editor {
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                         .child(img(path).size_full().object_fit(ObjectFit::Cover))
                         .child(veil(
-                            5.,
+                            7.,
                             if on {
                                 Hover::None
                             } else {
-                                Hover::Ring(ca(0xffffff40), 1.5)
+                                Hover::Ring(c(ACCENT).opacity(0.55), 2.)
                             },
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1164,11 +1164,11 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(body)
                     .child(veil(
-                        6.,
+                        R_CONTROL - 2.,
                         if on {
                             Hover::None
                         } else {
-                            Hover::Ring(ca(0xffffff40), 1.5)
+                            Hover::Ring(c(ACCENT).opacity(0.55), 2.)
                         },
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))

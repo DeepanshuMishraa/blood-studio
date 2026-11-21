@@ -227,7 +227,7 @@ impl Editor {
                 if selected {
                     Hover::None
                 } else {
-                    Hover::Ring(ca(0xffffff40), 1.)
+                    Hover::Ring(c(SIGNAL).opacity(0.6), 1.)
                 },
             ))
     }

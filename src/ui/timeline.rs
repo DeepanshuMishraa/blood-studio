@@ -1085,7 +1085,9 @@ impl Editor {
                     .bg(if on { ca(0xff7a3d30) } else { ca(0xffffff0d) })
                     .border_1()
                     .border_color(if on { ca(0xff7a3d90) } else { ca(0xffffff10) })
-                    .hover(|s| s.bg(ca(0xffffff18)))
+                    .when(!on, |d| {
+                        d.hover(|s| s.bg(ca(0xffffff1f)).border_color(ca(0xffffff30)))
+                    })
                     .child(
                         div()
                             .text_size(px(T_SMALL))

@@ -117,13 +117,29 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     m(16) | m(8) | m(0)
 }
 
+/// A keycap's hairline, as (dark, light) alphas for `edge`.
+pub const KEY_EDGE: (u8, u8) = (0x0c, 0x22);
+
+/// A photo or thumbnail resting on the page: a hairline ring and a short contact shadow, no
+/// lacquer, so the picture itself carries the surface.
+pub fn rest() -> Vec<BoxShadow> {
+    let ring = BoxShadow {
+        color: edge(0x0c, 0x16),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: false,
+    };
+    paper(vec![ring, drop(1.0, 3.0, 0.14)])
+}
+
 /// A keycap's lip, heel, contact shadow and cast shadow.
 pub fn lift() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.10),
-        inset(-1.0, 0.0, 0x000000, 0.28),
-        drop(1.0, 1.0, 0.42),
-        drop(3.0, 6.0, 0.20),
+        inset(1.0, 0.0, 0xffffff, 0.06),
+        inset(-1.0, 0.0, 0x000000, 0.12),
+        drop(1.0, 1.0, 0.22),
+        drop(2.0, 4.0, 0.10),
     ]
 }
 
@@ -139,10 +155,10 @@ pub fn pressed() -> Vec<BoxShadow> {
 /// A plate floating over the desk: lip, contact, cast and ambient shadow.
 pub fn float() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.07),
-        drop(1.0, 2.0, 0.30),
-        drop(8.0, 20.0, 0.24),
-        drop(28.0, 60.0, 0.30),
+        inset(1.0, 0.0, 0xffffff, 0.05),
+        drop(1.0, 2.0, 0.20),
+        drop(6.0, 16.0, 0.14),
+        drop(20.0, 44.0, 0.18),
     ]
 }
 
@@ -151,17 +167,17 @@ pub fn float() -> Vec<BoxShadow> {
 /// plate, so this one stays within ~12pt of the edge.
 pub fn overlay() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.07),
-        drop(1.0, 2.0, 0.30),
-        drop(3.0, 8.0, 0.22),
+        inset(1.0, 0.0, 0xffffff, 0.05),
+        drop(1.0, 2.0, 0.22),
+        drop(3.0, 8.0, 0.16),
     ]
 }
 
 /// Inner shadow for wells and tracks, with a catch-light on the lower rim.
 pub fn well() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 2.0, 0x000000, 0.45),
-        inset(-1.0, 0.0, 0xffffff, 0.05),
+        inset(1.0, 2.0, 0x000000, 0.26),
+        inset(-1.0, 0.0, 0xffffff, 0.03),
     ]
 }
 
@@ -206,7 +222,7 @@ pub fn paper(mut shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
             if s.inset {
                 continue;
             }
-            let k = if s.blur_radius > px(24.) { 0.3 } else { 1.6 };
+            let k = if s.blur_radius > px(24.) { 0.25 } else { 1.15 };
             s.color.a = (s.color.a * k).min(0.5);
         }
     }
@@ -223,7 +239,7 @@ pub trait Elevation: Styled + Sized {
     fn raised_on(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(edge(0x10, 0x2e))
+            .border_color(edge(KEY_EDGE.0, KEY_EDGE.1))
             .shadow(paper(lift()))
     }
 
@@ -254,7 +270,7 @@ pub trait Elevation: Styled + Sized {
         self.bg(c(super::PANEL))
             .border_1()
             .border_color(edge(0x10, 0x1c))
-            .shadow(paper(vec![drop(1.0, 2.0, 0.18)]))
+            .shadow(paper(vec![drop(1.0, 2.0, 0.10)]))
     }
 
     /// A plate that is a window of its own over other apps (see `overlay`).

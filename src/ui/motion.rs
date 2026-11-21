@@ -24,8 +24,8 @@ const PRESS_OUT: Duration = Duration::from_millis(240);
 const SELECT: Duration = Duration::from_millis(180);
 
 /// Ink veil strength: hover, then the extra added while pressed.
-const INK_HOVER: f32 = 0.06;
-const INK_PRESS: f32 = 0.05;
+const INK_HOVER: f32 = 0.085;
+const INK_PRESS: f32 = 0.06;
 
 /// What hovering a control reveals.
 #[derive(Clone, Copy)]
@@ -207,7 +207,7 @@ fn paint_raised(
         r,
         style::gradient(face).opacity(k),
         px(1.),
-        style::edge(0x10, 0x2e).opacity(k * (1. - 0.6 * down)),
+        style::edge(style::KEY_EDGE.0, style::KEY_EDGE.1).opacity(k * (1. - 0.6 * down)),
         BorderStyle::Solid,
     ));
     window.paint_inset_shadows(b, r, &up);
@@ -597,6 +597,24 @@ pub struct SegmentPill {
     index: usize,
     track: Track,
     radius: f32,
+    face: PillFace,
+}
+
+/// How the sliding selection is drawn.
+#[derive(Clone, Copy)]
+enum PillFace {
+    /// A raised keycap (`Elevation::raised`).
+    Raised,
+    /// A flat ink tint with no rim or shadow, for a switch that sits straight on a toolbar.
+    Tint,
+}
+
+impl SegmentPill {
+    /// Draw the selection as a flat tint instead of a keycap.
+    pub fn tint(mut self) -> Self {
+        self.face = PillFace::Tint;
+        self
+    }
 }
 
 enum Track {
@@ -622,6 +640,7 @@ pub fn segment_pill(index: usize, count: usize, pad: f32, gap: f32, radius: f32)
             gap,
         },
         radius,
+        face: PillFace::Raised,
     }
 }
 
@@ -645,6 +664,7 @@ pub fn list_pill(
             side,
         },
         radius,
+        face: PillFace::Raised,
     }
 }
 
@@ -741,7 +761,12 @@ impl Element for SegmentPill {
                 size(bounds.size.width - px(2. * side), px(item)),
             ),
         };
-        paint_raised(window, pill, Corners::all(px(self.radius)), STACK, 1., 0.);
+        let r = Corners::all(px(self.radius));
+        match self.face {
+            PillFace::Raised => paint_raised(window, pill, r, STACK, 1., 0.),
+            // Translucent white in dark mode, translucent black in light (see `theme::map_rgba`).
+            PillFace::Tint => window.paint_quad(fill(pill, ca(0xffffff1a)).corner_radii(r)),
+        }
     }
 }
 

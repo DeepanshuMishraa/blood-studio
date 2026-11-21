@@ -129,27 +129,6 @@ impl Editor {
         })
         .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx)));
         let canvas_keys = key_island().p(px(PAD)).child(crop);
-        let delete = key_island().p(px(PAD)).child(
-            div()
-                .id("spine-delete")
-                .size(px(KEY))
-                .rounded(px(R_CONTROL))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .group("spine-del")
-                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(veil(R_CONTROL, Hover::Ink))
-                .child(
-                    icon("trash-fill", 16.0, FAINT)
-                        .group_hover("spine-del", |s| s.text_color(c(DANGER))),
-                )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Delete capture").build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.delete_capture(window, cx))),
-        );
         // min_h_0: on a short window the spine never props the stage open past the deck.
         v_flex()
             .h_full()
@@ -160,8 +139,6 @@ impl Editor {
             .gap(px(GUTTER))
             .child(panel_keys)
             .child(canvas_keys)
-            .child(div().flex_1())
-            .child(delete)
     }
 
     /// The inspector as a sheet beside the spine. It stays mounted while folded so folding can
@@ -202,11 +179,7 @@ impl Editor {
                             .text_size(px(T_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT))
-                            .child(motion::morph_text(
-                                &self.labels.panel_title,
-                                "panel-title",
-                                title,
-                            )),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -409,6 +382,23 @@ impl Editor {
                     .build(window, cx)
             })
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
+        // Destructive, so it says so at rest: a red icon on a neutral key, washing red on hover.
+        let delete = div()
+            .id("delete")
+            .size(px(32.))
+            .rounded(px(R_CONTROL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .raised()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(R_CONTROL, Hover::Wash(c(DANGER))))
+            .child(icon("trash-fill", 15.0, DANGER))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Delete capture").build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.delete_capture(window, cx)));
         // Stills choose how they're shown: a still frame, or a short motion piece. One quiet
         // two-word switch, centred in the title bar, a keycap sliding under the chosen word.
         let motion = self.project.mode == Mode::Motion;
@@ -472,6 +462,7 @@ impl Editor {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
+                    .child(delete)
                     .child(done)
                     .child(export),
             )

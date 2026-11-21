@@ -85,7 +85,7 @@ impl Editor {
                         .when(hit, |d| d.bg(ca(0xffd43b40)))
                         .when(on, |d| d.bg(ca(0xff7a3d38)).text_color(c(SIGNAL)))
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(0xffffff14)))
+                        .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff1f))))
                         .child(w.text.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(o) = this.project.out_time(start) {
