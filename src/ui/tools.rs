@@ -1896,6 +1896,13 @@ impl Editor {
     pub fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = e.keystroke.key.as_str();
         let m = &e.keystroke.modifiers;
+        // Typing a speed: no editor shortcuts (Space, ⌫) fire, and Escape cancels.
+        if self.speed_dialog.is_some() {
+            if k == "escape" {
+                self.close_custom_speed(window, cx);
+            }
+            return;
+        }
         if self.editing_text.is_some() {
             if k == "escape" || k == "enter" {
                 self.end_text_edit(cx);

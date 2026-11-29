@@ -515,6 +515,208 @@ impl Editor {
             )
     }
 
+    /// Right-click menu of a clip on the music track.
+    fn music_menu(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let music = self.project.audio.music.as_ref();
+        let on = music.is_some_and(|m| m.level.on);
+        let n = music.map_or(0, |m| m.clips.len());
+        let can_split = music.is_some_and(|m| m.splittable_at(self.playhead).is_some());
+        let parent = Popup::Music(i);
+        let row = |id: &'static str,
+                   ic: &'static str,
+                   label: &str,
+                   enabled: bool,
+                   key: Option<&'static str>,
+                   danger: bool| {
+            let trailing = key.map(Trailing::Key).unwrap_or(Trailing::None);
+            self.menu_row(id, Some(ic), label, enabled, false, trailing, danger)
+        };
+        self.popup(226.0)
+            .child(
+                row("mu-file", "file-music", "Select audio…", true, None, false)
+                    .on_hover(self.back_to(parent, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.choose_music(cx);
+                    })),
+            )
+            .child(
+                self.menu_row(
+                    "mu-speed",
+                    Some("gauge"),
+                    "Speed",
+                    true,
+                    false,
+                    Trailing::Submenu,
+                    false,
+                )
+                .on_hover(self.open_sub(Popup::Speed(SpeedTarget::Music(i)), cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(Popup::Speed(SpeedTarget::Music(i)));
+                    cx.notify();
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row(
+                    "mu-split",
+                    "scissors",
+                    "Split at playhead",
+                    can_split,
+                    None,
+                    false,
+                )
+                .on_hover(self.back_to(parent, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.split_music_at_playhead(cx);
+                })),
+            )
+            .child(
+                row(
+                    "mu-fill",
+                    "rotate-ccw",
+                    "Reset to full length",
+                    true,
+                    None,
+                    false,
+                )
+                .on_hover(self.back_to(parent, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.sel = Some(Sel::Music(0));
+                    this.edit(cx, |p| {
+                        let total = p.out_duration();
+                        if let Some(m) = p.audio.music.as_mut() {
+                            m.clips = vec![crate::project::MusicClip::whole(total)];
+                        }
+                    });
+                })),
+            )
+            .child(
+                row(
+                    "mu-mute",
+                    if on { "volume-x" } else { "volume-2" },
+                    if on { "Mute music" } else { "Unmute music" },
+                    true,
+                    None,
+                    false,
+                )
+                .on_hover(self.back_to(parent, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    if on {
+                        this.music_preview = None;
+                    }
+                    this.edit(cx, |p| {
+                        if let Some(m) = p.audio.music.as_mut() {
+                            m.level.on = !on;
+                        }
+                    });
+                })),
+            )
+            .child(
+                row(
+                    "mu-sound",
+                    "sliders-horizontal",
+                    "Sound settings",
+                    true,
+                    None,
+                    false,
+                )
+                .on_hover(self.back_to(parent, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.panel = Panel::Sound;
+                    this.drawer_open = true;
+                    cx.notify();
+                })),
+            )
+            .child(Self::menu_sep())
+            .child(
+                row(
+                    "mu-delete",
+                    "trash",
+                    if n > 1 { "Delete clip" } else { "Remove music" },
+                    true,
+                    Some("⌫"),
+                    true,
+                )
+                .on_hover(self.back_to(parent, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.sel = None;
+                    this.remove_music_clip(i, cx);
+                })),
+            )
+    }
+
+    /// The custom speed dialog: type any speed for a video segment or music clip.
+    fn speed_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let d = self.speed_dialog.as_ref()?;
+        let what = match d.target {
+            SpeedTarget::Segment(_) => "this clip",
+            SpeedTarget::Music(_) => "this music clip",
+        };
+        let hint = d.error.clone().unwrap_or_else(|| {
+            format!(
+                "Playback speed for {what}, from {}x to {}x.",
+                crate::project::SPEED_MIN,
+                crate::project::SPEED_MAX
+            )
+        });
+        let error = d.error.is_some();
+        Some(
+            self.modal(
+                v_flex()
+                    .id("speed-dialog")
+                    .w(px(320.))
+                    .p_5()
+                    .gap_3()
+                    .rounded(px(R_SHEET))
+                    .floating(PANEL)
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(T_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Custom speed"),
+                    )
+                    .child(Input::new(&self.speed_input))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .text_color(c(if error { DANGER } else { MUTED }))
+                            .child(hint),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                self.dialog_btn("speed-cancel", "Cancel", false, false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_custom_speed(window, cx)
+                                    })),
+                            )
+                            .child(self.dialog_btn("speed-ok", "Apply", true, false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.apply_custom_speed(window, cx)
+                                }),
+                            )),
+                    ),
+            )
+            // Clicking the dim around the sheet cancels, and never reaches the timeline.
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_custom_speed(window, cx)),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Menu surface. Position it with `place`, which keeps it inside the window.
     fn popup(&self, w: f32) -> Div {
         v_flex()
@@ -627,8 +829,9 @@ impl Editor {
                     motion::pop_in(("seg-menu", i), self.segment_menu(i, cx)),
                 ));
             }
-            Popup::Speed(i) => {
-                let cur = self.project.segments.get(i).map(|s| s.speed).unwrap_or(1.0);
+            Popup::Speed(target) => {
+                let cur = self.speed_of(target).unwrap_or(1.0);
+                let preset = SPEEDS.iter().any(|sp| (cur - sp).abs() < 0.01);
                 let mut p = self.popup(120.0);
                 for (k, sp) in SPEEDS.iter().enumerate() {
                     let sp = *sp;
@@ -646,20 +849,44 @@ impl Editor {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.menu = None;
-                            this.edit(cx, |pr| {
-                                if let Some(s) = pr.segments.get_mut(i) {
-                                    s.speed = sp;
-                                }
-                            });
+                            this.set_speed(target, sp, cx);
                         })),
                     );
                 }
+                let custom = if preset {
+                    "Custom…".to_string()
+                } else {
+                    format!("Custom ({cur}x)…")
+                };
+                p = p.child(Self::menu_sep()).child(
+                    self.menu_item("speed-custom", &custom, true, !preset, None, false)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_custom_speed(target, window, cx)
+                        })),
+                );
+                let (base, sub_x) = match target {
+                    SpeedTarget::Segment(i) => (
+                        motion::pop_in(("seg-menu", i), self.segment_menu(i, cx)),
+                        216.0,
+                    ),
+                    SpeedTarget::Music(i) => (
+                        motion::pop_in(("music-menu", i), self.music_menu(i, cx)),
+                        226.0,
+                    ),
+                };
+                out.push(Self::place(mx, my, base));
+                out.push(Self::place(
+                    mx + sub_x,
+                    my,
+                    slide_in(SharedString::from(format!("speed-sub-{target:?}")), p),
+                ));
+            }
+            Popup::Music(i) => {
                 out.push(Self::place(
                     mx,
                     my,
-                    motion::pop_in(("seg-menu", i), self.segment_menu(i, cx)),
+                    motion::pop_in(("music-menu", i), self.music_menu(i, cx)),
                 ));
-                out.push(Self::place(mx + 216.0, my, slide_in(("speed-sub", i), p)));
             }
             Popup::Zoom(i) => {
                 out.push(Self::place(
@@ -716,9 +943,9 @@ impl Editor {
                     Trailing::Submenu,
                     false,
                 )
-                .on_hover(self.open_sub(Popup::Speed(i), cx))
+                .on_hover(self.open_sub(Popup::Speed(SpeedTarget::Segment(i)), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = Some(Popup::Speed(i));
+                    this.menu = Some(Popup::Speed(SpeedTarget::Segment(i)));
                     cx.notify();
                 })),
             )
@@ -1603,6 +1830,9 @@ impl Editor {
         }
         for (i, d) in self.confirm_dialogs(cx).into_iter().enumerate() {
             out.push(animate(d, format!("confirm-{i}"), 200, 8.0));
+        }
+        if let Some(d) = self.speed_dialog(cx) {
+            out.push(animate(d, "speed".into(), 200, 8.0));
         }
         if let Some((tone, msg, at)) = &self.toast {
             let toast = div()

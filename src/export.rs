@@ -342,9 +342,14 @@ fn build_click_track(
 fn atempo_chain(speed: f32) -> String {
     let mut s = speed;
     let mut parts = vec![];
+    // Each atempo stage only takes 0.5..2, so further speeds chain stages.
     while s > 2.0 {
         parts.push("atempo=2.0".to_string());
         s /= 2.0;
+    }
+    while s < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        s /= 0.5;
     }
     parts.push(format!("atempo={s:.4}"));
     parts.join(",")
@@ -454,7 +459,10 @@ fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<Strin
         .screen
         .map(|_| recorded_tracks(p))
         .unwrap_or_default();
-    let music = inputs.music.zip(p.audio.active_music());
+    let music = inputs
+        .music
+        .zip(p.audio.active_music())
+        .filter(|(_, m)| !m.audible(p.out_duration()).is_empty());
     if tracks.is_empty() && inputs.clicks.is_none() && music.is_none() {
         return None;
     }
@@ -492,13 +500,7 @@ fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<Strin
         mix_inputs.push(format!("[{c}:a]"));
     }
     if let Some((m, music)) = music {
-        let total = p.out_duration();
-        let fade = Music::FADE_OUT.min(total / 2.0);
-        g.push_str(&format!(
-            "[{m}:a]aresample={SAMPLE_RATE},atrim=end={total:.4},asetpts=PTS-STARTPTS{},afade=t=out:st={:.4}:d={fade:.4}[mus];",
-            gain_filter(music.level.gain()),
-            total - fade,
-        ));
+        g.push_str(&music_graph(m, music, p.out_duration()));
         mix_inputs.push("[mus]".into());
     }
     let master = p.audio.master.gain();
@@ -520,6 +522,51 @@ fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<Strin
         gain_filter(master),
     ));
     Some(g)
+}
+
+/// Filter graph turning the looped music input `m` into `[mus]`: each clip reads its stretch
+/// of the file at its speed and sits at its place on the output timeline. Clip edges get a
+/// short fade so cuts don't pop; a clip running to the end of the video fades out.
+fn music_graph(m: usize, music: &Music, total: f64) -> String {
+    let clips = music.audible(total);
+    let n = clips.len();
+    let mut g = format!("[{m}:a]aresample={SAMPLE_RATE}");
+    if n > 1 {
+        g.push_str(&format!(",asplit={n}"));
+    }
+    for k in 0..n {
+        g.push_str(&format!("[mi{k}]"));
+    }
+    g.push(';');
+    let mut labels = String::new();
+    for (k, c) in clips.iter().enumerate() {
+        let len = c.len();
+        let edge = JOIN_FADE.min(len / 2.0);
+        let out = if c.end >= total - 1e-3 {
+            Music::FADE_OUT.min(len / 2.0)
+        } else {
+            edge
+        };
+        let delay = (c.start * 1000.0).round() as u64;
+        g.push_str(&format!(
+            "[mi{k}]atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{},apad=whole_dur={len:.4},atrim=end={len:.4},afade=t=in:d={edge:.4},afade=t=out:st={:.4}:d={out:.4}{}[mc{k}];",
+            c.offset,
+            c.offset + c.file_len(),
+            atempo_chain(c.speed),
+            len - out,
+            if delay > 0 {
+                format!(",adelay={delay}:all=1")
+            } else {
+                String::new()
+            },
+        ));
+        labels.push_str(&format!("[mc{k}]"));
+    }
+    g.push_str(&format!(
+        "{labels}amix=inputs={n}:normalize=0:duration=longest{}[mus];",
+        gain_filter(music.level.gain()),
+    ));
+    g
 }
 
 /// The background music file to mix, when music is on. An error when it is on but its file
@@ -1381,20 +1428,21 @@ mod tests {
             audio_graph_from(&p, inputs, 0.0).is_none(),
             "no music chosen"
         );
-        p.audio.music = Some(Music {
-            file: "music.mp3".into(),
-            level: Level {
+        let total = p.out_duration();
+        assert!(total > 0.0);
+        p.audio.music = Some(Music::new(
+            "music.mp3".into(),
+            Level {
                 on: true,
                 volume: 40.0,
             },
-        });
+            total,
+        ));
         let g = audio_graph_from(&p, inputs, 0.0).unwrap();
-        let total = p.out_duration();
-        assert!(total > 0.0);
         assert!(g.starts_with(&format!(
-            "[1:a]aresample=48000,atrim=end={total:.4},asetpts=PTS-STARTPTS,volume=0.400,afade=t=out:st={:.4}:d=1.5000[mus];",
+            "[1:a]aresample=48000[mi0];[mi0]atrim=start=0.0000:end={total:.4},asetpts=PTS-STARTPTS,atempo=1.0000,apad=whole_dur={total:.4},atrim=end={total:.4},afade=t=in:d=0.0400,afade=t=out:st={:.4}:d=1.5000[mc0];[mc0]amix=inputs=1:normalize=0:duration=longest,volume=0.400[mus];",
             total - Music::FADE_OUT
-        )));
+        )), "{g}");
         assert!(g.contains("[mus]amix=inputs=1"));
         // A still has no recorded tracks, even if a screen input were offered.
         assert!(recorded_tracks(&p).is_empty());
@@ -1404,15 +1452,58 @@ mod tests {
     }
 
     #[test]
+    fn music_clips_play_their_own_stretch_at_their_place_and_speed() {
+        let mut p = Project::new("t".into(), source(SourceKind::Screenshot, false, false));
+        p.mode = Mode::Motion;
+        p.ensure_still_timeline();
+        let total = p.out_duration();
+        let mut m = Music::new("music.mp3".into(), Level::FULL, total);
+        assert!(m.split_at(2.0));
+        m.clips[1].speed = 2.0;
+        // Trim the second clip's head by half a second: it starts later in the file too.
+        m.trim(1, true, 2.5, total);
+        p.audio.music = Some(m);
+        let g = audio_graph_from(
+            &p,
+            AudioInputs {
+                music: Some(1),
+                ..AudioInputs::default()
+            },
+            0.0,
+        )
+        .unwrap();
+        assert!(
+            g.starts_with("[1:a]aresample=48000,asplit=2[mi0][mi1];"),
+            "{g}"
+        );
+        assert!(g.contains("[mi0]atrim=start=0.0000:end=2.0000,"), "{g}");
+        // 2s into the file at the split, plus 0.5s trimmed at 2x.
+        let len = total - 2.5;
+        assert!(
+            g.contains(&format!(
+                "[mi1]atrim=start=3.0000:end={:.4},asetpts=PTS-STARTPTS,atempo=2.0000,",
+                3.0 + len * 2.0
+            )),
+            "{g}"
+        );
+        assert!(g.contains(",adelay=2500:all=1[mc1];"), "{g}");
+        assert!(g.contains("[mc0][mc1]amix=inputs=2"), "{g}");
+    }
+
+    #[test]
+    fn atempo_chains_stages_beyond_its_range() {
+        assert_eq!(atempo_chain(1.5), "atempo=1.5000");
+        assert_eq!(atempo_chain(6.0), "atempo=2.0,atempo=2.0,atempo=1.5000");
+        assert_eq!(atempo_chain(0.2), "atempo=0.5,atempo=0.5,atempo=0.8000");
+    }
+
+    #[test]
     fn missing_music_file_fails_the_export() {
         let dir = std::env::temp_dir().join(format!("cue-music-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut p = Project::new("t".into(), source(SourceKind::Recording, false, false));
         assert!(matches!(music_source(&dir, &p), Ok(None)));
-        p.audio.music = Some(Music {
-            file: "music.mp3".into(),
-            level: Level::FULL,
-        });
+        p.audio.music = Some(Music::new("music.mp3".into(), Level::FULL, 10.0));
         assert!(
             matches!(music_source(&dir, &p), Err(ExportError::MusicMissing(n)) if n == "music.mp3")
         );

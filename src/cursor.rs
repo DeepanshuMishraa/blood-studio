@@ -39,10 +39,48 @@ const PRE_TAU: f32 = 0.025;
 /// much as the old single 0.45 s stage, but start and stop gently.
 const FOLLOW_TAU: f32 = 0.25;
 
+/// Seconds a hidden cursor fades in over, ending as the pointer starts to move.
+const IDLE_FADE_IN: f64 = 0.15;
+/// Seconds a resting cursor stays after the pointer stops, while the spring settles.
+const IDLE_HOLD: f64 = 0.6;
+/// Seconds a resting cursor then fades out over.
+const IDLE_FADE_OUT: f64 = 0.35;
+/// Pauses shorter than this don't split a movement span.
+const IDLE_GAP: f64 = 0.4;
+/// Smallest step, in source-normalised units, that counts as moving (filters sensor jitter).
+const MOVE_EPS: f32 = 0.0015;
+
+/// Smoothstep of `x` clamped to 0..1.
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Spans of `raw` (sorted by time) in which the pointer moved, merged across short pauses.
+fn movement_spans(raw: &[Pt]) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = vec![];
+    for w in raw.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (b.x - a.x).abs().max((b.y - a.y).abs()) < MOVE_EPS {
+            continue;
+        }
+        // Events only arrive while the pointer moves, so a long gap before `b` was rest: the
+        // move happened just before `b`.
+        let start = a.t.max(b.t - 1.0 / 60.0);
+        match spans.last_mut() {
+            Some(last) if start - last.1 < IDLE_GAP => last.1 = b.t,
+            _ => spans.push((start, b.t)),
+        }
+    }
+    spans
+}
+
 pub struct CursorTrack {
     pub raw: Vec<Pt>,
     pub clicks: Vec<Pt>,
     pub releases: Vec<Pt>,
+    /// Source-time spans in which the pointer was moving, merged across short pauses.
+    moves: Vec<(f64, f64)>,
     smooth: Vec<Sample>,
     follow: Vec<(f32, f32)>,
     motion: Option<CursorMotion>,
@@ -79,10 +117,12 @@ impl CursorTrack {
             }
         }
         raw.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let moves = movement_spans(&raw);
         CursorTrack {
             raw,
             clicks,
             releases,
+            moves,
             smooth: vec![],
             follow: vec![],
             motion: None,
@@ -192,6 +232,27 @@ impl CursorTrack {
         Some((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f))
     }
 
+    /// 0..1 visibility at source time `t` for a cursor that hides while it rests: it fades in
+    /// just before the pointer starts moving, stays while it moves (and the spring settles),
+    /// then fades out.
+    pub fn idle_visibility(&self, t: f64) -> f32 {
+        let i = self.moves.partition_point(|&(_, e)| e < t);
+        // Only the spans on either side of `t` can reach it.
+        let near = i.saturating_sub(1)..(i + 1).min(self.moves.len());
+        self.moves[near]
+            .iter()
+            .map(|&(a, b)| {
+                if t < a {
+                    1.0 - smooth(((a - t) / IDLE_FADE_IN) as f32)
+                } else if t <= b + IDLE_HOLD {
+                    1.0
+                } else {
+                    1.0 - smooth(((t - b - IDLE_HOLD) / IDLE_FADE_OUT) as f32)
+                }
+            })
+            .fold(0.0, f32::max)
+    }
+
     pub fn pressed(&self, t: f64) -> bool {
         let down = self.clicks.partition_point(|c| c.t <= t);
         if down == 0 {
@@ -263,6 +324,34 @@ mod tests {
                 .collect(),
             &src(),
         )
+    }
+
+    #[test]
+    fn idle_cursor_fades_out_and_returns_when_it_moves() {
+        let t = track(&[
+            (1.0, 10.0, 10.0, "move"),
+            (1.1, 20.0, 10.0, "move"),
+            (1.2, 30.0, 10.0, "move"),
+            // Resting at the same spot (jitter-free repeats) ...
+            (3.0, 30.0, 10.0, "move"),
+            // ... then moving again after a long pause.
+            (6.0, 40.0, 10.0, "move"),
+            (6.1, 50.0, 10.0, "move"),
+        ]);
+        assert_eq!(t.idle_visibility(0.0), 0.0, "hidden before the first move");
+        assert_eq!(t.idle_visibility(1.15), 1.0, "shown while moving");
+        let fading = t.idle_visibility(1.2 + IDLE_HOLD + IDLE_FADE_OUT / 2.0);
+        assert!(
+            fading > 0.0 && fading < 1.0,
+            "fades out after resting: {fading}"
+        );
+        assert_eq!(t.idle_visibility(4.5), 0.0, "hidden while resting");
+        let arriving = t.idle_visibility(6.0 - 1.0 / 60.0 - IDLE_FADE_IN / 2.0);
+        assert!(
+            arriving > 0.0 && arriving < 1.0,
+            "fades in before moving: {arriving}"
+        );
+        assert_eq!(t.idle_visibility(6.05), 1.0);
     }
 
     #[test]

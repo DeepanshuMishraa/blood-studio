@@ -1301,6 +1301,13 @@ impl Editor {
                     p.cursor.visible = v
                 }),
             )
+            .child(self.toggle_row(
+                "hide-idle",
+                "Hide if not moving",
+                cur.hide_idle,
+                cx,
+                |p, v| p.cursor.hide_idle = v,
+            ))
             .child(
                 div()
                     .text_size(px(T_SMALL))
@@ -1809,8 +1816,9 @@ impl Editor {
         });
     }
 
-    /// Ask for a music file, copy it into the project, and switch it on.
-    fn choose_music(&mut self, cx: &mut Context<Self>) {
+    /// Ask for a music file, copy it into the project, and switch it on. Replacing a file
+    /// keeps the clips already laid out on the timeline.
+    pub fn choose_music(&mut self, cx: &mut Context<Self>) {
         let Some(path) = pick_file(&crate::export::MUSIC_EXTENSIONS) else {
             return;
         };
@@ -1818,14 +1826,24 @@ impl Editor {
             Ok(file) => {
                 self.music_preview = None;
                 self.edit(cx, |p| {
-                    let volume = p
-                        .audio
-                        .music
-                        .as_ref()
-                        .map_or(Music::DEFAULT_VOLUME, |m| m.level.volume);
-                    p.audio.music = Some(Music {
-                        file,
-                        level: Level { on: true, volume },
+                    let total = p.out_duration();
+                    p.audio.music = Some(match p.audio.music.take() {
+                        Some(m) => Music {
+                            file,
+                            level: Level {
+                                on: true,
+                                ..m.level
+                            },
+                            ..m
+                        },
+                        None => Music::new(
+                            file,
+                            Level {
+                                on: true,
+                                volume: Music::DEFAULT_VOLUME,
+                            },
+                            total,
+                        ),
                     });
                 });
                 self.load_music_peaks(cx);

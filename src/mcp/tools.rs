@@ -322,6 +322,9 @@ pub struct CursorArgs {
     pub motion_blur: Option<bool>,
     #[serde(default)]
     pub motion_blur_amount: Option<f32>,
+    /// Fade the cursor out while it rests and back in when it moves.
+    #[serde(default)]
+    pub hide_idle: Option<bool>,
     /// {"tilt":100,"snappiness":280,"drag":28,"weight":1}.
     #[serde(default)]
     pub motion: Option<Value>,
@@ -1153,6 +1156,9 @@ async fn cursor_set(bridge: &Bridge, args: CursorArgs) -> Result<CallToolResult,
         }
         if let Some(v) = args.motion_blur_amount {
             c.motion_blur_amount = v;
+        }
+        if let Some(v) = args.hide_idle {
+            c.hide_idle = v;
         }
         if let Some(m) = motion {
             c.motion = m;

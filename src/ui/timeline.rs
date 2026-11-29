@@ -189,8 +189,129 @@ impl Editor {
             Some(Sel::Segment(i)) => self.edit(cx, |p| {
                 p.remove_segment(i);
             }),
+            Some(Sel::Music(i)) => self.remove_music_clip(i, cx),
             None => {}
         }
+    }
+
+    /// Delete music clip `i`; deleting the last one removes the music.
+    pub fn remove_music_clip(&mut self, i: usize, cx: &mut Context<Self>) {
+        let last = self
+            .project
+            .audio
+            .music
+            .as_ref()
+            .is_some_and(|m| m.clips.len() <= 1);
+        if last {
+            self.music_preview = None;
+        }
+        self.edit(cx, |p| {
+            if last {
+                p.audio.music = None;
+            } else if let Some(m) = p.audio.music.as_mut() {
+                m.remove_clip(i);
+            }
+        });
+    }
+
+    /// Split the music clip under the playhead.
+    pub fn split_music_at_playhead(&mut self, cx: &mut Context<Self>) {
+        let t = self.playhead;
+        let fits = self
+            .project
+            .audio
+            .music
+            .as_ref()
+            .is_some_and(|m| m.splittable_at(t).is_some());
+        if !fits {
+            self.toast(
+                "Move the playhead inside a music clip, away from its edges, to split it.".into(),
+                cx,
+            );
+            return;
+        }
+        self.edit(cx, |p| {
+            if let Some(m) = p.audio.music.as_mut() {
+                m.split_at(t);
+            }
+        });
+    }
+
+    /// Current speed of a video segment or music clip.
+    pub fn speed_of(&self, t: SpeedTarget) -> Option<f32> {
+        match t {
+            SpeedTarget::Segment(i) => self.project.segments.get(i).map(|s| s.speed),
+            SpeedTarget::Music(i) => self
+                .project
+                .audio
+                .music
+                .as_ref()
+                .and_then(|m| m.clips.get(i))
+                .map(|c| c.speed),
+        }
+    }
+
+    pub fn set_speed(&mut self, t: SpeedTarget, speed: f32, cx: &mut Context<Self>) {
+        self.edit(cx, |p| match t {
+            SpeedTarget::Segment(i) => {
+                if let Some(s) = p.segments.get_mut(i) {
+                    s.speed = speed;
+                }
+            }
+            SpeedTarget::Music(i) => {
+                if let Some(c) = p.audio.music.as_mut().and_then(|m| m.clips.get_mut(i)) {
+                    c.speed = speed;
+                }
+            }
+        });
+    }
+
+    /// Open the custom speed dialog for `t`, filled with its current speed.
+    pub fn open_custom_speed(
+        &mut self,
+        t: SpeedTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        let cur = self.speed_of(t).unwrap_or(1.0);
+        self.speed_dialog = Some(SpeedDialog {
+            target: t,
+            error: None,
+        });
+        self.speed_input.update(cx, |s, cx| {
+            s.set_value(format!("{cur}"), window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Apply the typed speed, or say why it can't be used and keep the dialog open.
+    pub fn apply_custom_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.speed_dialog.clone() else {
+            return;
+        };
+        let typed = self.speed_input.read(cx).value().to_string();
+        match crate::project::parse_speed(&typed) {
+            Ok(v) => {
+                self.close_custom_speed(window, cx);
+                self.set_speed(d.target, v, cx);
+            }
+            Err(e) => {
+                haptic::play(haptic::Haptic::Edge);
+                self.speed_dialog = Some(SpeedDialog {
+                    error: Some(e.to_string()),
+                    ..d
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn close_custom_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.speed_dialog = None;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     // ------------------------------------------------------------ drag handling
@@ -288,6 +409,20 @@ impl Editor {
                         } else {
                             c.end = t.max(c.start + 0.2).min(total);
                         }
+                    }
+                });
+            }
+            TlDrag::MusicMove { idx, grab } => {
+                self.edit_continuing(cx, |p| {
+                    if let Some(m) = p.audio.music.as_mut() {
+                        m.move_to(idx, t - grab, total);
+                    }
+                });
+            }
+            TlDrag::MusicTrim { idx, left } => {
+                self.edit_continuing(cx, |p| {
+                    if let Some(m) = p.audio.music.as_mut() {
+                        m.trim(idx, left, t, total);
                     }
                 });
             }
@@ -729,6 +864,7 @@ impl Editor {
                         this.begin_tl(TlDrag::ZoomResize { idx: i, left }, cx);
                     },
                     Some((Sel::Zoom(i), Popup::Zoom(i))),
+                    None,
                 ))
             })
             .collect::<Vec<_>>();
@@ -824,6 +960,7 @@ impl Editor {
                         this.begin_tl(TlDrag::TextResize { id, left }, cx);
                     },
                     None,
+                    None,
                 )
             })
             .collect::<Vec<_>>();
@@ -858,6 +995,7 @@ impl Editor {
                         this.begin_tl(TlDrag::ClipResize { idx: i, left }, cx);
                     },
                     Some((Sel::CamClip(i), Popup::CameraLayer(i))),
+                    None,
                 )
             })
             .collect::<Vec<_>>();
@@ -1012,6 +1150,74 @@ impl Editor {
             acc += len;
         }
 
+        // Music clips, on their own track under the video.
+        let music = self.project.audio.music.as_ref();
+        let music_on = music.is_some_and(|m| m.level.on);
+        let music_peaks = music.and_then(|m| {
+            let (file, peaks) = self.music_peaks.as_ref()?;
+            let secs = self.music_secs()?;
+            (*file == m.file && secs > 0.0).then(|| (peaks.clone(), secs))
+        });
+        let music_els = music
+            .map(|m| m.audible(total))
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, mc)| {
+                let w = (mc.len() as f32 * pps).max(10.0);
+                // The file's envelope under the clip, wrapping where the music loops.
+                let wave = music_peaks.clone().map(|(peaks, secs)| {
+                    const STEP: f32 = 3.0;
+                    let n = (w / STEP).floor().max(0.0) as usize;
+                    let per_bar = mc.file_len() / n.max(1) as f64;
+                    let bar_h = ROW_H - 4.0 - 10.0;
+                    let bars = (0..n).map(move |k| {
+                        let a = (mc.offset + per_bar * k as f64) % secs;
+                        let h = (peaks.level(a, a + per_bar) * bar_h).max(1.5);
+                        div()
+                            .absolute()
+                            .left(px(k as f32 * STEP))
+                            .top(px((ROW_H - 4.0 - h) / 2.0))
+                            .w(px(2.))
+                            .h(px(h))
+                            .rounded_full()
+                            .bg(ca(0xffffff38))
+                    });
+                    div()
+                        .absolute()
+                        .size_full()
+                        .children(bars)
+                        .into_any_element()
+                });
+                let label = if (mc.speed - 1.0).abs() < 0.005 {
+                    format!("{:.1}s", mc.len())
+                } else {
+                    format!("{:.1}s  ·  {}x", mc.len(), mc.speed)
+                };
+                self.clip_el(
+                    ("music", i),
+                    self.x_of(mc.start),
+                    w,
+                    clip_fill(CLIP_MUSIC),
+                    Some("music"),
+                    Some(label),
+                    matches!(self.sel, Some(Sel::Music(x)) if x == i),
+                    cx,
+                    move |this, grab, cx| {
+                        this.sel = Some(Sel::Music(i));
+                        this.begin_tl(TlDrag::MusicMove { idx: i, grab }, cx);
+                    },
+                    move |this, left, cx| {
+                        this.sel = Some(Sel::Music(i));
+                        this.begin_tl(TlDrag::MusicTrim { idx: i, left }, cx);
+                    },
+                    Some((Sel::Music(i), Popup::Music(i))),
+                    wave,
+                )
+            })
+            .collect::<Vec<_>>();
+        let has_music = music.is_some();
+
         // Preview of the zoom block a click would add, shown while hovering empty effects track.
         let ghost = self
             .tl_hover
@@ -1106,7 +1312,7 @@ impl Editor {
             })
             .collect();
         // Row labels only earn their space once there's more than one kind of row.
-        let gutter = if has_texts || has_clips {
+        let gutter = if has_texts || has_clips || has_music {
             GUTTER_LABELS
         } else {
             GUTTER_PLAIN
@@ -1172,10 +1378,30 @@ impl Editor {
                 };
                 cx.stop_propagation();
                 haptic::tap();
-                let src = this.out_to_src(t);
-                this.edit(cx, |p| {
-                    p.split_at(src);
-                });
+                // On the music track the cut splits the music; anywhere else, the video.
+                let on_music = this
+                    .bounds_of(bkey("tl-music", 0))
+                    .is_some_and(|b| b.contains(&e.position));
+                if on_music {
+                    let splits = this
+                        .project
+                        .audio
+                        .music
+                        .as_ref()
+                        .is_some_and(|m| m.splittable_at(t).is_some());
+                    if splits {
+                        this.edit(cx, |p| {
+                            if let Some(m) = p.audio.music.as_mut() {
+                                m.split_at(t);
+                            }
+                        });
+                    }
+                } else {
+                    let src = this.out_to_src(t);
+                    this.edit(cx, |p| {
+                        p.split_at(src);
+                    });
+                }
                 cx.notify();
             }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
@@ -1300,6 +1526,20 @@ impl Editor {
                     .into_any_element(),
                 BAR_H,
             ))
+            .when(has_music, |d| {
+                d.child(row(
+                    "Music",
+                    div()
+                        .relative()
+                        .size_full()
+                        // A muted track stays editable but reads as off.
+                        .when(!music_on, |d| d.opacity(0.45))
+                        .child(self.track(bkey("tl-music", 0)))
+                        .children(music_els)
+                        .into_any_element(),
+                    ROW_H,
+                ))
+            })
             .child(
                 // Scrub surface + playhead share the area right of the gutter.
                 div()
@@ -1440,6 +1680,8 @@ impl Editor {
         on_body: impl Fn(&mut Self, f64, &mut Context<Self>) + 'static,
         on_edge: impl Fn(&mut Self, bool, &mut Context<Self>) + Clone + 'static,
         on_menu: Option<(Sel, Popup)>,
+        // Drawn over the clip's colour, under its label (a waveform, say).
+        backdrop: Option<AnyElement>,
     ) -> AnyElement {
         let on_edge_r = on_edge.clone();
         div()
@@ -1463,6 +1705,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             // Printed sheen: dithered light along the top edge, a darker hatch at the foot.
             .child(clip_texture(selected))
+            .children(backdrop)
             .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
             .child(
                 h_flex()

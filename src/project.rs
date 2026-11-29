@@ -500,6 +500,9 @@ pub struct Cursor {
     /// Shutter length, 0..100%. 100% exposes over a whole 30fps frame (1/30s).
     #[serde(default = "Cursor::default_motion_blur_amount")]
     pub motion_blur_amount: f32,
+    /// Fade the cursor out while it rests and back in when it moves.
+    #[serde(default)]
+    pub hide_idle: bool,
 }
 
 impl Cursor {
@@ -534,6 +537,7 @@ impl Default for Cursor {
             motion: CursorMotion::DEFAULT,
             motion_blur: Cursor::default_motion_blur(),
             motion_blur_amount: Cursor::default_motion_blur_amount(),
+            hide_idle: false,
         }
     }
 }
@@ -645,17 +649,214 @@ impl VoiceMode {
     }
 }
 
-/// A music bed under the whole video. `file` is a name inside the project folder.
+/// A music bed laid along the output timeline as clips. `file` is a name inside the project
+/// folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Music {
     pub file: String,
     pub level: Level,
+    /// Where the music plays. Empty only in projects saved before clips existed, which
+    /// `Project::sanitize` turns into one clip under the whole video.
+    #[serde(default)]
+    pub clips: Vec<MusicClip>,
+}
+
+/// A stretch of the music track on the output timeline. A file shorter than the clip loops.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MusicClip {
+    /// Output-timeline span, in seconds.
+    pub start: f64,
+    pub end: f64,
+    /// Seconds into the music file heard at `start`.
+    pub offset: f64,
+    pub speed: f32,
+}
+
+impl MusicClip {
+    /// Shortest clip a trim or split leaves, in output seconds.
+    pub const MIN_LEN: f64 = 0.2;
+
+    /// A clip filling `0..len` from the top of the file at normal speed.
+    pub fn whole(len: f64) -> MusicClip {
+        MusicClip {
+            start: 0.0,
+            end: len,
+            offset: 0.0,
+            speed: 1.0,
+        }
+    }
+
+    pub fn len(&self) -> f64 {
+        self.end - self.start
+    }
+
+    /// File seconds this clip plays through.
+    pub fn file_len(&self) -> f64 {
+        self.len() * self.speed as f64
+    }
 }
 
 impl Music {
     pub const DEFAULT_VOLUME: f32 = 50.0;
     /// Seconds the music fades out over at the end of the video.
     pub const FADE_OUT: f64 = 1.5;
+
+    /// A newly chosen file filling a video `len` seconds long.
+    pub fn new(file: String, level: Level, len: f64) -> Music {
+        Music {
+            file,
+            level,
+            clips: vec![MusicClip::whole(len)],
+        }
+    }
+
+    /// The clips as heard in a video `total` seconds long: cut off at the end, those past it
+    /// dropped. A project saved before clips existed plays under the whole video.
+    pub fn audible(&self, total: f64) -> Vec<MusicClip> {
+        if self.clips.is_empty() {
+            return vec![MusicClip::whole(total)];
+        }
+        self.clips
+            .iter()
+            .filter(|c| c.start < total - 1e-3)
+            .map(|c| MusicClip {
+                end: c.end.min(total),
+                ..*c
+            })
+            .collect()
+    }
+
+    /// The clip a split at output time `t` would cut: one containing `t` away from its edges.
+    pub fn splittable_at(&self, t: f64) -> Option<usize> {
+        self.clips
+            .iter()
+            .position(|c| t > c.start + MusicClip::MIN_LEN && t < c.end - MusicClip::MIN_LEN)
+    }
+
+    /// Split the clip under output time `t` in two. False when `t` is not inside a clip or too
+    /// near its edge.
+    pub fn split_at(&mut self, t: f64) -> bool {
+        let Some(i) = self.splittable_at(t) else {
+            return false;
+        };
+        let a = self.clips[i];
+        self.clips[i].end = t;
+        self.clips.insert(
+            i + 1,
+            MusicClip {
+                start: t,
+                offset: a.offset + (t - a.start) * a.speed as f64,
+                ..a
+            },
+        );
+        true
+    }
+
+    /// Move clip `i`'s left (or right) edge to output time `t`, keeping the music under the
+    /// other edge where it is. Stops at the neighbouring clips, 0 and `total`.
+    pub fn trim(&mut self, i: usize, left: bool, t: f64, total: f64) {
+        let lo = if i > 0 { self.clips[i - 1].end } else { 0.0 };
+        let hi = self.clips.get(i + 1).map_or(total, |c| c.start).max(lo);
+        let Some(c) = self.clips.get_mut(i) else {
+            return;
+        };
+        if left {
+            let start = t.clamp(lo, (c.end - MusicClip::MIN_LEN).max(lo));
+            // The file can't be read from before its start.
+            let start = start.max(c.start - c.offset / c.speed as f64);
+            c.offset += (start - c.start) * c.speed as f64;
+            c.start = start;
+        } else {
+            c.end = t.clamp((c.start + MusicClip::MIN_LEN).min(hi), hi);
+        }
+    }
+
+    /// Slide clip `i` so it starts at `start`, between its neighbours.
+    pub fn move_to(&mut self, i: usize, start: f64, total: f64) {
+        let lo = if i > 0 { self.clips[i - 1].end } else { 0.0 };
+        let hi = self.clips.get(i + 1).map_or(total, |c| c.start);
+        let Some(c) = self.clips.get_mut(i) else {
+            return;
+        };
+        let len = c.len();
+        c.start = start.clamp(lo, (hi - len).max(lo));
+        c.end = c.start + len;
+    }
+
+    /// Remove clip `i`. False when it was the last one: the music itself should go instead.
+    pub fn remove_clip(&mut self, i: usize) -> bool {
+        if self.clips.len() <= 1 || i >= self.clips.len() {
+            return false;
+        }
+        self.clips.remove(i);
+        true
+    }
+
+    /// Clamp clips into `0..total`, in order and apart, at sane speeds. Clips wholly past
+    /// the end stay (a later trim of the video may bring them back) but are never inverted.
+    pub fn sanitize(&mut self, total: f64) {
+        if self.clips.is_empty() {
+            self.clips
+                .push(MusicClip::whole(total.max(MusicClip::MIN_LEN)));
+        }
+        self.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut floor = 0.0f64;
+        for c in &mut self.clips {
+            c.speed = c.speed.clamp(SPEED_MIN, SPEED_MAX);
+            c.offset = c.offset.max(0.0);
+            c.start = c.start.max(floor);
+            c.end = c.end.max(c.start + MusicClip::MIN_LEN);
+            floor = c.end;
+        }
+    }
+}
+
+/// Slowest and fastest playback speed a video segment or music clip can have.
+pub const SPEED_MIN: f32 = 0.1;
+pub const SPEED_MAX: f32 = 8.0;
+
+/// Why typed text is not a playback speed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeedError {
+    NotANumber(String),
+    OutOfRange(f32),
+}
+
+impl std::fmt::Display for SpeedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpeedError::NotANumber(s) if s.is_empty() => {
+                write!(f, "Type a speed, like 1.5 or 2x.")
+            }
+            SpeedError::NotANumber(s) => {
+                write!(f, "\"{s}\" isn't a speed. Type a number, like 1.5 or 2x.")
+            }
+            SpeedError::OutOfRange(v) => write!(
+                f,
+                "{v}x is out of range. Choose a speed from {SPEED_MIN}x to {SPEED_MAX}x."
+            ),
+        }
+    }
+}
+
+/// Read a typed playback speed such as "1.5", "2x" or "x0.5".
+pub fn parse_speed(s: &str) -> Result<f32, SpeedError> {
+    let t = s.trim();
+    let num = t
+        .strip_suffix(['x', 'X', '×'])
+        .or_else(|| t.strip_prefix(['x', 'X', '×']))
+        .unwrap_or(t)
+        .trim();
+    let v: f32 = num
+        .parse()
+        .ok()
+        .filter(|v: &f32| v.is_finite())
+        .ok_or_else(|| SpeedError::NotANumber(t.to_string()))?;
+    if (SPEED_MIN..=SPEED_MAX).contains(&v) {
+        Ok(v)
+    } else {
+        Err(SpeedError::OutOfRange(v))
+    }
 }
 
 /// The soundtrack mix: recorded tracks, voice processing, music, and the master level.
@@ -1356,6 +1557,9 @@ impl Project {
         if total <= 0.0 {
             return;
         }
+        if let Some(m) = self.audio.music.as_mut().filter(|m| m.clips.is_empty()) {
+            m.clips.push(MusicClip::whole(total));
+        }
         for a in &mut self.annotations {
             if let Some((s, e)) = a.time {
                 let len = (e - s).clamp(0.0, total);
@@ -1513,11 +1717,15 @@ impl Project {
                 if s.end <= s.start {
                     s.end = (s.start + 0.1).min(duration);
                 }
-                s.speed = s.speed.clamp(0.1, 8.0);
+                s.speed = s.speed.clamp(SPEED_MIN, SPEED_MAX);
             }
         }
         self.ensure_still_timeline();
         self.fit_clips_to_duration();
+        let total = self.out_duration();
+        if let Some(m) = self.audio.music.as_mut() {
+            m.sanitize(total);
+        }
 
         let max_id = self.annotations.iter().map(|a| a.id).max().unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
@@ -1693,6 +1901,71 @@ mod tests {
                 points_h: 100.0,
             },
         )
+    }
+
+    #[test]
+    fn typed_speeds_parse_with_or_without_an_x() {
+        assert_eq!(parse_speed("1.5"), Ok(1.5));
+        assert_eq!(parse_speed(" 2x "), Ok(2.0));
+        assert_eq!(parse_speed("x0.25"), Ok(0.25));
+        assert_eq!(parse_speed("3 ×"), Ok(3.0));
+        assert!(matches!(parse_speed(""), Err(SpeedError::NotANumber(_))));
+        assert!(matches!(
+            parse_speed("fast"),
+            Err(SpeedError::NotANumber(_))
+        ));
+        assert!(matches!(parse_speed("NaN"), Err(SpeedError::NotANumber(_))));
+        assert_eq!(parse_speed("0"), Err(SpeedError::OutOfRange(0.0)));
+        assert_eq!(parse_speed("12"), Err(SpeedError::OutOfRange(12.0)));
+    }
+
+    #[test]
+    fn music_clips_split_trim_and_move_without_shifting_the_music() {
+        let mut m = Music::new("m.mp3".into(), Level::FULL, 10.0);
+        assert!(!m.split_at(0.1), "too near the edge");
+        assert!(m.split_at(4.0));
+        assert_eq!(m.clips.len(), 2);
+        assert_eq!((m.clips[0].start, m.clips[0].end), (0.0, 4.0));
+        // The second half picks up the file where the split was.
+        assert_eq!((m.clips[1].start, m.clips[1].offset), (4.0, 4.0));
+
+        m.clips[1].speed = 2.0;
+        m.trim(1, true, 5.0, 10.0);
+        assert_eq!(m.clips[1].start, 5.0);
+        assert_eq!(m.clips[1].offset, 6.0, "1s trimmed at 2x skips 2s of file");
+        // A left trim can't reach into the previous clip, nor before the file starts.
+        m.trim(1, true, 1.0, 10.0);
+        assert_eq!(m.clips[1].start, 4.0);
+        assert_eq!(m.clips[1].offset, 4.0);
+        m.trim(0, true, -3.0, 10.0);
+        assert_eq!((m.clips[0].start, m.clips[0].offset), (0.0, 0.0));
+        // Right trims stop at the next clip and the video's end.
+        m.trim(0, false, 9.0, 10.0);
+        assert_eq!(m.clips[0].end, 4.0);
+        m.trim(1, false, 20.0, 10.0);
+        assert_eq!(m.clips[1].end, 10.0);
+
+        m.trim(0, false, 2.0, 10.0);
+        m.move_to(1, 0.0, 10.0);
+        assert_eq!(m.clips[1].start, 2.0, "stops at the previous clip");
+        assert_eq!(m.clips[1].len(), 6.0);
+
+        assert!(m.remove_clip(0));
+        assert!(!m.remove_clip(0), "the last clip stays");
+    }
+
+    #[test]
+    fn music_saved_before_clips_plays_under_the_whole_video() {
+        let mut p = demo();
+        let mut v = serde_json::to_value(Music::new("m.mp3".into(), Level::FULL, 3.0)).unwrap();
+        v.as_object_mut().unwrap().remove("clips");
+        let old: Music = serde_json::from_value(v).unwrap();
+        assert!(old.clips.is_empty());
+        assert_eq!(old.audible(7.0), vec![MusicClip::whole(7.0)]);
+        p.audio.music = Some(old);
+        p.fit_clips_to_duration();
+        let m = p.audio.music.as_ref().unwrap();
+        assert_eq!(m.clips, vec![MusicClip::whole(p.out_duration())]);
     }
 
     #[test]

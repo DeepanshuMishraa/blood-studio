@@ -34,6 +34,8 @@ pub struct CursorDraw {
     pub ripples: Vec<Ripple>,
     /// Poses across the shutter, oldest first, for motion blur. Empty draws a sharp cursor.
     pub blur: Vec<CursorPose>,
+    /// 0..1: below 1 while a resting cursor fades out or back in.
+    pub opacity: f32,
 }
 
 /// Where the cursor is, and how it leans, at one instant inside the shutter.
@@ -887,7 +889,10 @@ impl Renderer {
             return;
         };
         // 64px art with ~1/3 transparent margin: the visible cursor is ~34px tall on a 1080p canvas.
-        let target = 52.0 * k * cur.size * if c.pressed { 0.9 } else { 1.0 };
+        // A fading cursor also settles from slightly smaller, so it arrives instead of blinking.
+        let opacity = c.opacity.clamp(0.0, 1.0);
+        let target =
+            52.0 * k * cur.size * if c.pressed { 0.9 } else { 1.0 } * (0.85 + 0.15 * opacity);
         let scale = target / img.pm.height() as f32
             * if style == CursorShape::Circle {
                 1.6
@@ -913,6 +918,7 @@ impl Renderer {
         };
         let paint = PixmapPaint {
             quality: FilterQuality::Bilinear,
+            opacity,
             ..PixmapPaint::default()
         };
         let poses = blur_samples(&c.blur, to_px, target);
@@ -985,7 +991,10 @@ impl Renderer {
             bx,
             by,
             out.as_ref(),
-            &PixmapPaint::default(),
+            &PixmapPaint {
+                opacity,
+                ..PixmapPaint::default()
+            },
             Transform::identity(),
             Some(mask),
         );

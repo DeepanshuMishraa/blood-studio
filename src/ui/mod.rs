@@ -43,6 +43,7 @@ pub const ORANGE: u32 = 0xf5b83d;
 /// Timeline clip fills (content colours, same in both themes).
 pub const CLIP_TEXT: u32 = 0x8b7cf6;
 pub const CLIP_CAMERA: u32 = 0x3fa07a;
+pub const CLIP_MUSIC: u32 = 0xc9658f;
 
 /// Fill for a timeline clip of tone `base`: lit from above, like a lacquered tab.
 pub fn clip_fill(base: u32) -> Background {

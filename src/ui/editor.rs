@@ -66,6 +66,8 @@ pub enum PosTarget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sel {
     Segment(usize),
+    /// A clip on the music track.
+    Music(usize),
     Zoom(usize),
     Text(u64),
     CamClip(usize),
@@ -100,6 +102,14 @@ pub enum TlDrag {
         grab: f64,
     },
     ClipResize {
+        idx: usize,
+        left: bool,
+    },
+    MusicMove {
+        idx: usize,
+        grab: f64,
+    },
+    MusicTrim {
         idx: usize,
         left: bool,
     },
@@ -172,13 +182,29 @@ pub enum Popup {
     Export,
     Shapes,
     Segment(usize),
-    Speed(usize),
+    Speed(SpeedTarget),
+    /// Right-click menu of a music clip.
+    Music(usize),
     /// Right-click menu of a zoom block.
     Zoom(usize),
     /// Easing presets for a zoom block, opened beside its right-click menu.
     Easing(usize),
     /// Right-click menu of a camera layer.
     CameraLayer(usize),
+}
+
+/// What a speed menu or the custom speed dialog changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedTarget {
+    Segment(usize),
+    Music(usize),
+}
+
+/// The custom speed dialog: what it edits, and why the last entry was refused.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeedDialog {
+    pub target: SpeedTarget,
+    pub error: Option<String>,
 }
 
 /// An ffmpeg process playing the preview's audio; stopped when dropped.
@@ -335,6 +361,8 @@ pub struct Editor {
     pub text_input: Entity<gpui_kit::component::input::InputState>,
     pub url_input: Entity<gpui_kit::component::input::InputState>,
     pub tab_input: Entity<gpui_kit::component::input::InputState>,
+    pub speed_dialog: Option<SpeedDialog>,
+    pub speed_input: Entity<gpui_kit::component::input::InputState>,
     /// Live cursor-movement preview in the Cursor panel.
     pub movement: Entity<super::movement::MovementPreview>,
     /// Audio envelope for the video track's waveform; `None` while loading or without audio.
@@ -392,6 +420,19 @@ impl Editor {
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL"));
         let tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("TAB"));
+        let speed_input = cx.new(|cx| InputState::new(window, cx).placeholder("1.5x"));
+        subs.push(
+            cx.subscribe_in(&speed_input, window, |this, _, ev, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.apply_custom_speed(window, cx),
+                InputEvent::Change => {
+                    if let Some(d) = this.speed_dialog.as_mut().filter(|d| d.error.is_some()) {
+                        d.error = None;
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }),
+        );
         let caption_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search transcript"));
         let caption_name = cx.new(|cx| InputState::new(window, cx).placeholder("Style name"));
@@ -542,6 +583,8 @@ impl Editor {
             text_input,
             url_input,
             tab_input,
+            speed_dialog: None,
+            speed_input,
             movement: cx.new(|_| super::movement::MovementPreview::new()),
             audio_peaks: None,
             music_peaks: None,

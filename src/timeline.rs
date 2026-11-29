@@ -342,8 +342,17 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
                 }
                 None => pose(p.source_time(t).map_or(t, |(s, _)| s)),
             };
+            let opacity = if p.cursor.hide_idle {
+                c.idle_visibility(src_t)
+            } else {
+                1.0
+            };
+            if opacity <= 0.0 {
+                return None;
+            }
             let now = pose_out(out_t)?;
             Some(CursorDraw {
+                opacity,
                 x: now.x,
                 y: now.y,
                 angle: now.angle,
