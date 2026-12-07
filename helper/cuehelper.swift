@@ -5,7 +5,8 @@
 //   screenshot --target display:ID|window:ID|area:ID:x:y:w:h --out FILE.png
 //   ocr --target display:ID|window:ID|area:ID:x:y:w:h
 //          (Apple Vision text recognition; {"event":"ocr","text":"..."})
-//   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--fps N]
+//   record --target ... --out DIR [--camera ID] [--mic ID] [--system-audio] [--keys] [--fps N]
+//          (--keys logs key presses into cursor.json's "keys"; never while a secure field has focus)
 //          (stop by writing "stop\n" to stdin or sending SIGINT)
 //   phone-watch   (connected iPhones/iPads as they come and go; see runPhoneWatch)
 //          screenshot and record also take --target phone:UNIQUE_ID
@@ -20,6 +21,7 @@
 import AVFoundation
 import CoreMediaIO
 import AppKit
+import Carbon
 import CoreImage
 import CoreMedia
 import Foundation
@@ -681,15 +683,22 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     var lastRight = false
     var wantSystem: Bool
     var wantMic: Bool { micId != nil }
+    // keys
+    let wantKeys: Bool
+    var keysGranted = false
+    var keyEvents: [[String: Any]] = []
+    var keysDown = Set<UInt16>()
+    var keyLabels: [UInt16: String] = [:]
     /// AVCaptureDevice.uniqueID of the microphone to record, if any.
     let micId: String?
 
-    init(dir: URL, target: Target, fps: Int, system: Bool, micId: String?) {
+    init(dir: URL, target: Target, fps: Int, system: Bool, micId: String?, keys: Bool) {
         self.dir = dir
         self.target = target
         self.fps = fps
         self.wantSystem = system
         self.micId = micId
+        self.wantKeys = keys
     }
 
     func start(cameraId: String?) async throws {
@@ -761,6 +770,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         }
         stream = s
         if let cid = cameraId { try startCamera(cid) }
+        if wantKeys {
+            // Reading key state needs Input Monitoring; ask once, and say in the file if refused.
+            keysGranted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+            keyLabels = keyboardLabels()
+        }
         startCursorMonitors()
         try await s.startCapture()
         try await audioStream?.startCapture()
@@ -831,6 +845,32 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         if loc != lastLoc {
             push("move", 0)
             lastLoc = loc
+        }
+        if wantKeys && keysGranted { pollKeys(t) }
+    }
+
+    /// Log key-down and key-up changes. Modifier keys are not presses of their own: they ride
+    /// along as `mods` on the key they modify. Nothing is logged while macOS secure input is on
+    /// (a password field has focus), so passwords never reach the file.
+    func pollKeys(_ t: Double) {
+        let secure = IsSecureEventInputEnabled()
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        var mods: [String] = []
+        if flags.contains(.maskControl) { mods.append("ctrl") }
+        if flags.contains(.maskAlternate) { mods.append("alt") }
+        if flags.contains(.maskShift) { mods.append("shift") }
+        if flags.contains(.maskCommand) { mods.append("cmd") }
+        for code in UInt16(0)..<UInt16(128) where !modifierKeyCodes.contains(code) {
+            let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code))
+            if down == keysDown.contains(code) { continue }
+            if down {
+                keysDown.insert(code)
+                guard !secure, let label = keyLabels[code] else { continue }
+                keyEvents.append(["t": t, "k": "down", "code": Int(code), "key": label, "mods": mods])
+            } else {
+                keysDown.remove(code)
+                keyEvents.append(["t": t, "k": "up", "code": Int(code)])
+            }
         }
     }
 
@@ -954,12 +994,64 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             "camera_offset": camStarted ? (camT0 - t0) : 0,
             "has_camera": camStarted, "has_system_audio": wantSystem, "has_mic": wantMic,
         ]
-        let blob: [String: Any] = ["meta": meta, "events": evs]
+        var keys = keyEvents
+        for i in keys.indices { keys[i]["t"] = max(0, (keys[i]["t"] as! Double) - t0) }
+        var blob: [String: Any] = ["meta": meta, "events": evs]
+        if wantKeys {
+            blob["keys"] = keys
+            blob["keys_access"] = keysGranted
+        }
         if let d = try? JSONSerialization.data(withJSONObject: blob) {
             try? d.write(to: dir.appendingPathComponent("cursor.json"))
         }
         emit(["event": "stopped", "dir": dir.path, "events": evs.count])
     }
+}
+
+/// Shift, Control, Option, Command, Caps Lock and Fn: these modify a press rather than being one.
+let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+
+/// Keys whose cap shows a symbol or word rather than the character they type.
+let specialKeyLabels: [UInt16: String] = [
+    36: "return", 48: "tab", 49: "space", 51: "delete", 53: "esc", 117: "fwd-delete",
+    76: "enter", 123: "left", 124: "right", 125: "down", 126: "up", 115: "home", 119: "end",
+    116: "pageup", 121: "pagedown", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5",
+    97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+]
+
+/// What each key code types on the current keyboard layout with no modifiers held, so a
+/// German or French layout shows its own letters. Special keys get names the app draws as
+/// symbols.
+func keyboardLabels() -> [UInt16: String] {
+    func build() -> [UInt16: String] {
+        var out = specialKeyLabels
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+            let raw = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData)
+        else { return out }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+            for code in UInt16(0)..<UInt16(128) where out[code] == nil && !modifierKeyCodes.contains(code) {
+                var dead: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var len = 0
+                let err = UCKeyTranslate(
+                    layout, code, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                    OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &len, &chars)
+                guard err == noErr, len > 0 else { continue }
+                let s = String(utf16CodeUnits: chars, count: len)
+                if !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    s.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+                {
+                    out[code] = s
+                }
+            }
+        }
+        return out
+    }
+    // Text Input Sources must be read on the main thread.
+    if Thread.isMainThread { return build() }
+    return DispatchQueue.main.sync { build() }
 }
 
 func runRecord() async {
@@ -968,7 +1060,7 @@ func runRecord() async {
     let t = await resolveTarget(spec, excludeParent: true)
     let rec = Recorder(
         dir: URL(fileURLWithPath: out), target: t, fps: Int(arg("--fps") ?? "60") ?? 60,
-        system: flag("--system-audio"), micId: arg("--mic"))
+        system: flag("--system-audio"), micId: arg("--mic"), keys: flag("--keys"))
     do { try await rec.start(cameraId: arg("--camera")) } catch { fail("Could not start recording: \(error.localizedDescription)") }
     await awaitStop(pause: rec.pause, resume: rec.resume)
     await rec.stop()

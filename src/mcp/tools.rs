@@ -779,6 +779,9 @@ pub struct RecordingStart {
     pub mic: Option<String>,
     #[serde(default)]
     pub system_audio: Option<bool>,
+    /// Log key presses so the editor can show them (Keys panel). Default false.
+    #[serde(default)]
+    pub keys: Option<bool>,
     #[serde(default)]
     pub fps: Option<u32>,
 }
@@ -2099,6 +2102,7 @@ async fn recording_start(bridge: &Bridge, args: RecordingStart) -> Result<CallTo
         camera: args.camera,
         mic: args.mic,
         system_audio: args.system_audio.unwrap_or(false),
+        keys: args.keys.unwrap_or(false),
         fps: args.fps.unwrap_or(60),
     };
     let framing = target.framing();

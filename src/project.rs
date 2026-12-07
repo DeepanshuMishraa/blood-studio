@@ -1536,6 +1536,8 @@ pub struct Project {
     pub annotations: Vec<Annotation>,
     #[serde(default)]
     pub captions: crate::captions::Captions,
+    #[serde(default)]
+    pub keys: crate::keys::Keys,
     pub next_id: u64,
 }
 
@@ -1577,6 +1579,7 @@ impl Project {
             },
             annotations: vec![],
             captions: crate::captions::Captions::default(),
+            keys: crate::keys::Keys::default(),
             next_id: 1,
         }
     }
@@ -1719,6 +1722,7 @@ impl Project {
             self.camera.removal.replacement_blur.clamp(0.0, 100.0);
 
         self.captions.style = self.captions.style.clamped();
+        self.keys.style = self.keys.style.clamped();
 
         let au = &mut self.audio;
         for l in [&mut au.master, &mut au.mic, &mut au.system] {

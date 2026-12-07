@@ -511,6 +511,8 @@ pub struct Fonts {
     /// Caption faces from macOS: a book serif and a handwritten one.
     pub serif: Option<fontdue::Font>,
     pub hand: Option<fontdue::Font>,
+    /// Faces with the keyboard symbols (⌘ ⌥ ⇧ ⏎ ⌫) Geist lacks, tried in order.
+    pub symbols: Vec<fontdue::Font>,
 }
 
 /// Load one face. Faces fontdue parses but can't draw (e.g. the variable SFNS.ttf rasterizes
@@ -551,6 +553,14 @@ impl Fonts {
                 .or_else(|| load_font("/System/Library/Fonts/NewYork.ttf", 0)),
             hand: load_font("/System/Library/Fonts/Noteworthy.ttc", 0)
                 .or_else(|| load_font("/System/Library/Fonts/Supplemental/ChalkboardSE.ttc", 0)),
+            symbols: [
+                "/System/Library/Fonts/LucidaGrande.ttc",
+                "/System/Library/Fonts/Apple Symbols.ttf",
+                "/System/Library/Fonts/Menlo.ttc",
+            ]
+            .into_iter()
+            .filter_map(|p| load_font(p, 0))
+            .collect(),
         }
     }
 }

@@ -7,6 +7,7 @@ mod device;
 mod export;
 mod fetch;
 mod hotkeys;
+mod keys;
 mod legacy;
 mod mcp;
 mod media;

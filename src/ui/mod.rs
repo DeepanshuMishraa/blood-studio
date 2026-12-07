@@ -264,6 +264,7 @@ pub mod dither;
 pub mod editor;
 pub mod haptic;
 pub mod inspector;
+pub mod keys_panel;
 pub mod library;
 pub mod motion;
 pub mod movement;

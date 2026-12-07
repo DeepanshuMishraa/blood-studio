@@ -2,6 +2,7 @@
 
 pub mod captions;
 pub mod gfx;
+pub mod keys;
 pub mod wallpaper;
 
 use crate::project::*;
@@ -438,6 +439,7 @@ impl Renderer {
         }
 
         self.draw_annotations(&mut canvas, p, scene);
+        keys::draw(&mut canvas, &self.fonts, p, scene.time);
         captions::draw(&mut canvas, &self.fonts, p, scene.time);
         Some(canvas)
     }
@@ -1235,6 +1237,31 @@ impl Renderer {
             }
         }
         let _ = scene;
+    }
+
+    /// A sample of `style` on a transparent `w`×`h` pixmap, keys filling most of its height,
+    /// for the Keys panel's preset tiles.
+    pub fn key_sample(&self, style: &crate::keys::KeyStyle, w: u32, h: u32) -> Option<Pixmap> {
+        let mut pm = Pixmap::new(w, h)?;
+        let caps: Vec<String> = match style.layout {
+            crate::keys::Layout::Separate => vec!["⌘".into(), "K".into()],
+            crate::keys::Layout::Joined => vec!["⌘ K".into()],
+        };
+        let st = crate::keys::KeyStyle {
+            // Caps about half the tile's height.
+            size: 0.5 * 1080.0 / 1.9,
+            position: (0.5, 0.5),
+            ..*style
+        };
+        let shown = crate::keys::Shown {
+            caps,
+            start: 0.0,
+            end: 10.0,
+            enter: 0.0,
+            held: 0.0,
+        };
+        keys::draw_shown(&mut pm, &self.fonts, &st, &shown, 5.0);
+        Some(pm)
     }
 
     /// Font for a text face, falling back to the regular face when that one isn't installed.

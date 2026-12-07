@@ -46,6 +46,8 @@ pub enum Param {
     CaptionStroke,
     CaptionBg,
     CaptionShadow,
+    KeySize,
+    KeyLinger,
 }
 
 impl Param {
@@ -86,6 +88,8 @@ impl Param {
             CaptionStroke => "Width",
             CaptionBg => "Opacity",
             CaptionShadow => "Shadow",
+            KeySize => "Size",
+            KeyLinger => "Stay on screen",
         }
     }
 
@@ -117,6 +121,8 @@ impl Param {
             MusicVolume | CaptionRest | CaptionBg | CaptionShadow => (0.0, 100.0),
             CaptionSize => (16.0, 120.0),
             CaptionStroke => (0.0, 12.0),
+            KeySize => crate::keys::KeyStyle::SIZE,
+            KeyLinger => crate::keys::KeyStyle::LINGER,
         }
     }
 
@@ -124,6 +130,7 @@ impl Param {
         use Param::*;
         match self {
             ZoomScale | AutoZoomScale | CursorSize | BrowserSize | Weight => 0.01,
+            KeyLinger => 0.1,
             _ => 1.0,
         }
     }
@@ -139,7 +146,8 @@ impl Param {
                 format!("{}%", v.round() as i32)
             }
             Tilt => format!("{}%", v.round() as i32),
-            CaptionSize => format!("{}px", v.round() as i32),
+            CaptionSize | KeySize => format!("{}px", v.round() as i32),
+            KeyLinger => format!("{v:.1}s"),
             _ => format!("{}", v.round() as i32),
         }
     }
@@ -195,6 +203,8 @@ impl Param {
             CaptionStroke => p.captions.style.stroke.map_or(2.0, |s| s.width),
             CaptionBg => p.captions.style.backdrop.map_or(80.0, |b| b.opacity),
             CaptionShadow => p.captions.style.shadow,
+            KeySize => p.keys.style.size,
+            KeyLinger => p.keys.style.linger,
         }
     }
 
@@ -270,6 +280,8 @@ impl Param {
                 }
             }
             CaptionShadow => p.captions.style.shadow = v,
+            KeySize => p.keys.style.size = v,
+            KeyLinger => p.keys.style.linger = v,
         }
     }
 
@@ -427,6 +439,8 @@ mod tests {
             CaptionStroke,
             CaptionBg,
             CaptionShadow,
+            KeySize,
+            KeyLinger,
         ] {
             let (lo, hi) = param.range();
             let v = param.get(&pr);

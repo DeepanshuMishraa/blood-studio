@@ -39,6 +39,7 @@ pub enum Panel {
     Camera,
     Sound,
     Captions,
+    Keys,
     Layout,
 }
 
@@ -61,6 +62,7 @@ pub enum PosTarget {
     ShadowOffset,
     CameraAnchor,
     Captions,
+    Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1526,6 +1528,9 @@ impl Editor {
             }
             PosTarget::Captions => self.edit_continuing(cx, |p| {
                 p.captions.style.position = clamp_anchor((fx, fy));
+            }),
+            PosTarget::Keys => self.edit_continuing(cx, |p| {
+                p.keys.style.position = clamp_anchor((fx, fy));
             }),
         }
     }

@@ -479,6 +479,9 @@ pub struct Settings {
     pub countdown: u32,
     /// Record system audio. Remembered from the capture bar; hotkey recordings use it too.
     pub system_audio: bool,
+    /// Log key presses while recording, for the editor's Keys panel. Remembered from the
+    /// capture bar; hotkey recordings use it too.
+    pub record_keys: bool,
     /// Copy each new screenshot to the clipboard as soon as it's taken.
     pub auto_copy_screenshot: bool,
     /// Show the live camera bubble before and during a recording when a camera is selected.
@@ -520,6 +523,7 @@ impl Default for Settings {
             sounds: Sounds::default(),
             countdown: 0,
             system_audio: false,
+            record_keys: true,
             auto_copy_screenshot: true,
             camera_preview: true,
             hud_edge: HudEdge::Right,

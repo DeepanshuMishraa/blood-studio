@@ -205,6 +205,9 @@ pub fn import_recording(
     if let Some(track) = CursorTrack::load(&cursor_file(dir), &p.source) {
         p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
     }
+    let (capture, presses) = crate::keys::load(&cursor_file(dir), p.source.duration);
+    p.keys.capture = capture;
+    p.keys.presses = presses;
     save(dir, &p).map_err(MediaError::Io)?;
     Ok(p)
 }

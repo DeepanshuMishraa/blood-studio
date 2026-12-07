@@ -100,6 +100,8 @@ pub struct CaptureBar {
     camera: Option<String>,
     mic: Option<String>,
     system_audio: bool,
+    /// Log key presses for the editor's Keys panel.
+    keys: bool,
     timer: u32,
     menu: Option<BarMenu>,
     busy: Option<String>,
@@ -138,10 +140,16 @@ impl CaptureBar {
                 this.begin_web(url, window, cx);
             }
         });
-        let (timer, system_audio) = cx
+        let (timer, system_audio, keys) = cx
             .try_global::<AppSettings>()
-            .map(|s| (s.settings.countdown, s.settings.system_audio))
-            .unwrap_or((0, false));
+            .map(|s| {
+                (
+                    s.settings.countdown,
+                    s.settings.system_audio,
+                    s.settings.record_keys,
+                )
+            })
+            .unwrap_or((0, false, true));
         let mut bar = CaptureBar {
             mode,
             devices: Devices::default(),
@@ -149,6 +157,7 @@ impl CaptureBar {
             camera: None,
             mic: None,
             system_audio,
+            keys,
             timer,
             menu: None,
             busy: None,
@@ -254,6 +263,7 @@ impl CaptureBar {
             camera: self.camera.clone(),
             mic: self.mic.clone(),
             system_audio: self.system_audio,
+            keys: self.keys,
             fps: 60,
         }
     }
@@ -1021,6 +1031,29 @@ impl Render for CaptureBar {
                                     this.system_audio = !this.system_audio;
                                     let on = this.system_audio;
                                     super::settings::update_settings(cx, |s| s.system_audio = on);
+                                    this.menu = None;
+                                    cx.notify();
+                                },
+                            ))
+                            .child(self.icon_btn(
+                                "b-keys",
+                                if self.keys {
+                                    "keyboard"
+                                } else {
+                                    "keyboard-off"
+                                },
+                                if self.keys {
+                                    "Keystrokes on"
+                                } else {
+                                    "Keystrokes off"
+                                },
+                                self.keys,
+                                false,
+                                cx,
+                                |this, _, cx| {
+                                    this.keys = !this.keys;
+                                    let on = this.keys;
+                                    super::settings::update_settings(cx, |s| s.record_keys = on);
                                     this.menu = None;
                                     cx.notify();
                                 },
@@ -2349,14 +2382,15 @@ impl Render for StopConfirm {
 
 pub fn handle_hotkey(action: crate::hotkeys::Action, cx: &mut App) {
     use crate::hotkeys::Action as A;
-    let system_audio = cx
-        .try_global::<AppSettings>()
-        .is_some_and(|s| s.settings.system_audio);
+    let (system_audio, keys) = cx.try_global::<AppSettings>().map_or((false, true), |s| {
+        (s.settings.system_audio, s.settings.record_keys)
+    });
     let job = |mode| PickJob {
         mode,
         opts: RecordOptions {
             fps: 60,
             system_audio,
+            keys,
             ..Default::default()
         },
         countdown: 0,

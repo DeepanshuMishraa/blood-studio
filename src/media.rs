@@ -512,6 +512,8 @@ pub struct RecordOptions {
     pub camera: Option<String>,
     pub mic: Option<String>,
     pub system_audio: bool,
+    /// Log key presses for the editor's Keys panel.
+    pub keys: bool,
     pub fps: u32,
 }
 
@@ -539,6 +541,9 @@ impl Recording {
         }
         if opts.system_audio {
             cmd.arg("--system-audio");
+        }
+        if opts.keys {
+            cmd.arg("--keys");
         }
         let mut child = cmd
             .stdin(Stdio::piped())
