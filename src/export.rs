@@ -531,6 +531,15 @@ fn music_graph(m: usize, music: &Music, total: f64) -> String {
     let clips = music.audible(total);
     let n = clips.len();
     let mut g = format!("[{m}:a]aresample={SAMPLE_RATE}");
+    // A chosen part of the song: cut it out and loop it, so clip offsets count from its start.
+    if let Some(r) = music.range {
+        g.push_str(&format!(
+            ",atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,aloop=loop=-1:size={}",
+            r.start,
+            r.end,
+            (r.len() * SAMPLE_RATE as f64).round() as u64,
+        ));
+    }
     if n > 1 {
         g.push_str(&format!(",asplit={n}"));
     }
@@ -612,12 +621,26 @@ pub fn import_music(dir: &Path, from: &Path) -> Result<String, String> {
     Ok(name)
 }
 
-/// Play a music file once at `gain` on the default output device. Kill the child to stop.
-pub fn spawn_music_preview(path: &Path, gain: f32) -> Result<std::process::Child, String> {
+/// Play a music file (or just `range` of it) once at `gain` on the default output device.
+/// Kill the child to stop.
+pub fn spawn_music_preview(
+    path: &Path,
+    range: Option<SongRange>,
+    gain: f32,
+) -> Result<std::process::Child, String> {
     let ff = media::ffmpeg_path()
         .ok_or("Can't play the music: ffmpeg was not found. Install it with Homebrew (brew install ffmpeg).")?;
-    Command::new(ff)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+    let mut cmd = Command::new(ff);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    if let Some(r) = range {
+        cmd.args([
+            "-ss",
+            &format!("{:.3}", r.start),
+            "-t",
+            &format!("{:.3}", r.len()),
+        ]);
+    }
+    cmd.arg("-i")
         .arg(path)
         .args([
             "-af",
@@ -1488,6 +1511,67 @@ mod tests {
         );
         assert!(g.contains(",adelay=2500:all=1[mc1];"), "{g}");
         assert!(g.contains("[mc0][mc1]amix=inputs=2"), "{g}");
+    }
+
+    #[test]
+    fn a_chosen_song_range_is_cut_out_and_looped() {
+        let mut p = Project::new("t".into(), source(SourceKind::Screenshot, false, false));
+        p.mode = Mode::Motion;
+        p.ensure_still_timeline();
+        let total = p.out_duration();
+        let mut m = Music::new("music.mp3".into(), Level::FULL, total);
+        m.range = Some(SongRange {
+            start: 30.0,
+            end: 42.5,
+        });
+        p.audio.music = Some(m);
+        let g = audio_graph_from(
+            &p,
+            AudioInputs {
+                music: Some(1),
+                ..AudioInputs::default()
+            },
+            0.0,
+        )
+        .unwrap();
+        // 12.5s at 48 kHz is 600000 samples.
+        assert!(
+            g.starts_with(
+                "[1:a]aresample=48000,atrim=start=30.0000:end=42.5000,asetpts=PTS-STARTPTS,aloop=loop=-1:size=600000[mi0];"
+            ),
+            "{g}"
+        );
+        // Clips still read from the top of the (now cut) song.
+        assert!(g.contains("[mi0]atrim=start=0.0000:"), "{g}");
+    }
+
+    #[test]
+    fn song_range_fits_inside_the_file() {
+        assert_eq!(SongRange::fit(0.0, 60.0, 60.0), None, "whole file");
+        assert_eq!(
+            SongRange::fit(50.0, 10.0, 60.0),
+            Some(SongRange {
+                start: 10.0,
+                end: 50.0
+            }),
+            "drag past the other handle"
+        );
+        let r = SongRange::fit(59.8, 70.0, 60.0).unwrap();
+        assert_eq!(
+            (r.start, r.end),
+            (59.0, 60.0),
+            "never narrower than a second"
+        );
+        assert_eq!(SongRange::fit(0.0, 0.5, 0.8), None, "too short to cut");
+        let m = Music {
+            range: Some(SongRange {
+                start: 10.0,
+                end: 20.0,
+            }),
+            ..Music::new("m.mp3".into(), Level::FULL, 5.0)
+        };
+        assert_eq!(m.file_pos(3.0, 60.0), 13.0);
+        assert_eq!(m.file_pos(12.0, 60.0), 12.0, "wraps inside the range");
     }
 
     #[test]

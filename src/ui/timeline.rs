@@ -1166,13 +1166,14 @@ impl Editor {
             .map(|(i, mc)| {
                 let w = (mc.len() as f32 * pps).max(10.0);
                 // The file's envelope under the clip, wrapping where the music loops.
-                let wave = music_peaks.clone().map(|(peaks, secs)| {
+                let song = music.cloned();
+                let wave = music_peaks.clone().zip(song).map(|((peaks, secs), song)| {
                     const STEP: f32 = 3.0;
                     let n = (w / STEP).floor().max(0.0) as usize;
                     let per_bar = mc.file_len() / n.max(1) as f64;
                     let bar_h = ROW_H - 4.0 - 10.0;
                     let bars = (0..n).map(move |k| {
-                        let a = (mc.offset + per_bar * k as f64) % secs;
+                        let a = song.file_pos(mc.offset + per_bar * k as f64, secs);
                         let h = (peaks.level(a, a + per_bar) * bar_h).max(1.5);
                         div()
                             .absolute()

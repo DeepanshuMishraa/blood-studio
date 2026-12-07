@@ -155,6 +155,24 @@ pub enum Drag {
         from: (f32, f32),
         start: Rotation3d,
     },
+    /// Choosing the part of the song that plays, on the Sound panel's waveform.
+    SongRange(SongGrab),
+}
+
+/// What a press on the song waveform took hold of. Times are file seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SongGrab {
+    Start,
+    End,
+    /// The whole selection, pressed at `at` while it spanned `from`.
+    Slide {
+        at: f64,
+        from: SongRange,
+    },
+    /// A fresh selection being swept out from `at`.
+    Sweep {
+        at: f64,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -964,7 +982,7 @@ impl Editor {
             return;
         };
         let path = store::music_file(&self.dir, &m.file);
-        match export::spawn_music_preview(&path, m.level.gain()) {
+        match export::spawn_music_preview(&path, m.range, m.level.gain()) {
             Ok(child) => {
                 self.playing = None;
                 self.music_preview = Some(MusicPreview {
@@ -975,6 +993,73 @@ impl Editor {
             Err(e) => self.toast(e, cx),
         }
         cx.notify();
+    }
+
+    /// Take hold of the song waveform at window point `pos`: a handle, the selection, or empty
+    /// track to sweep out a new selection. Inert until the song's length is known.
+    pub fn begin_song_range(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let key = bkey("song-range", 0);
+        let (Some(secs), Some(f), Some(b)) = (
+            self.music_secs(),
+            self.frac_x(key, pos.x),
+            self.bounds_of(key),
+        ) else {
+            return;
+        };
+        let Some(m) = self.project.audio.music.as_ref() else {
+            return;
+        };
+        let t = f as f64 * secs;
+        // Handles are thin: give them 8 px of reach either side.
+        let reach = 8.0 / f32::from(b.size.width).max(1.0) as f64 * secs;
+        let (a, z) = m.range.map_or((0.0, secs), |r| (r.start, r.end));
+        let grab = if (t - a).abs() <= reach && (t - a).abs() <= (t - z).abs() {
+            SongGrab::Start
+        } else if (t - z).abs() <= reach {
+            SongGrab::End
+        } else {
+            match m.range {
+                Some(r) if t > a && t < z => SongGrab::Slide { at: t, from: r },
+                _ => SongGrab::Sweep { at: t },
+            }
+        };
+        // The audition plays the old range; stop it rather than let it mislead.
+        self.music_preview = None;
+        self.snapshot_for_undo();
+        self.drag = Some(Drag::SongRange(grab));
+        cx.notify();
+    }
+
+    fn song_range_drag(&mut self, grab: SongGrab, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(secs), Some(f)) = (self.music_secs(), self.frac_x(bkey("song-range", 0), pos.x))
+        else {
+            return;
+        };
+        let Some(m) = self.project.audio.music.as_ref() else {
+            return;
+        };
+        let t = f as f64 * secs;
+        let (a, z) = m.range.map_or((0.0, secs), |r| (r.start, r.end));
+        let range = match grab {
+            SongGrab::Start => SongRange::fit(t, z, secs),
+            SongGrab::End => SongRange::fit(a, t, secs),
+            SongGrab::Slide { at, from } => {
+                let len = from.len();
+                let start = (from.start + t - at).clamp(0.0, (secs - len).max(0.0));
+                SongRange::fit(start, start + len, secs)
+            }
+            // A press without a sweep leaves the selection alone.
+            SongGrab::Sweep { at } if (t - at).abs() < SongRange::MIN_LEN / 2.0 => return,
+            SongGrab::Sweep { at } => SongRange::fit(at, t, secs),
+        };
+        if range == m.range {
+            return;
+        }
+        self.edit_continuing(cx, |p| {
+            if let Some(m) = p.audio.music.as_mut() {
+                m.range = range;
+            }
+        });
     }
 
     /// Seconds of background music, once its envelope has loaded.
@@ -1351,6 +1436,7 @@ impl Editor {
             Some(Drag::ColorSv(t)) => self.color_drag(t, false, pos, cx),
             Some(Drag::ColorHue(t)) => self.color_drag(t, true, pos, cx),
             Some(Drag::Orbit { from, start }) => self.orbit_drag(from, start, pos, cx),
+            Some(Drag::SongRange(grab)) => self.song_range_drag(grab, pos, cx),
             None => {}
         }
     }

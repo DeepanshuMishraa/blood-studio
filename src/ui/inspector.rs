@@ -1574,7 +1574,7 @@ impl Editor {
                 None => self.music_drop(cx),
             })
             .child(note(
-                "Loops under the whole video and fades out at the end.",
+                "Drag across the waveform to pick the part that plays. It loops under the video and fades out at the end.",
             ));
 
         v_flex()
@@ -1712,17 +1712,29 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The chosen music: play/pause, its waveform filling as it plays, and remove.
+    /// The chosen music: play/pause, its waveform with the part that plays picked out, and
+    /// remove. Drag across the waveform to choose the part; drag its edges or body to adjust.
     fn music_player(&self, m: &Music, cx: &mut Context<Self>) -> AnyElement {
-        const BARS: usize = 56;
+        const BARS: usize = 64;
         let playing = self.music_preview.is_some();
         let secs = self.music_secs();
+        let range = m.range;
+        // The selection as 0..1 of the file; the whole file when none is chosen or still loading.
+        let (sa, sz) = match (range, secs) {
+            (Some(r), Some(s)) if s > 0.0 => (
+                (r.start / s).clamp(0.0, 1.0) as f32,
+                (r.end / s).clamp(0.0, 1.0) as f32,
+            ),
+            _ => (0.0, 1.0),
+        };
         let progress = match (&self.music_preview, secs) {
             (Some(mp), Some(s)) if s > 0.0 => {
-                (mp.started.elapsed().as_secs_f64() / s).clamp(0.0, 1.0) as f32
+                let len = range.map_or(s, |r| r.len());
+                (mp.started.elapsed().as_secs_f64() / len).clamp(0.0, 1.0) as f32
             }
             _ => 0.0,
         };
+        let played_to = sa + (sz - sa) * progress;
         let peaks = self
             .music_peaks
             .as_ref()
@@ -1737,13 +1749,24 @@ impl Editor {
                 // Still decoding: a flat line.
                 _ => 0.0,
             };
-            let played = (b as f32 + 0.5) / BARS as f32 <= progress;
+            let at = (b as f32 + 0.5) / BARS as f32;
+            let inside = at >= sa && at <= sz;
+            let played = playing && inside && at <= played_to;
             div()
                 .flex_1()
                 .h(relative((level * 0.9).max(0.08)))
                 .rounded(px(1.))
-                .bg(c(if played { SIGNAL } else { MUTED }))
-                .opacity(if played { 0.95 } else { 0.45 })
+                .bg(c(if played || (inside && range.is_some()) {
+                    SIGNAL
+                } else {
+                    MUTED
+                }))
+                .opacity(match (inside, played) {
+                    (_, true) => 0.95,
+                    (true, false) if range.is_some() => 0.6,
+                    (true, false) => 0.45,
+                    (false, _) => 0.18,
+                })
         });
         let button = |id: &'static str, glyph: &'static str| {
             div()
@@ -1760,9 +1783,59 @@ impl Editor {
                 .child(veil(R_CONTROL - 3., Hover::Ink))
                 .child(icon(glyph, 13.0, TEXT))
         };
-        let name = m.file.clone();
-        h_flex()
-            .h(px(44.))
+        let dragging = matches!(self.drag, Some(Drag::SongRange(_)));
+        let ready = secs.is_some();
+        // A grip at each end of the selection: a short rounded bar, ember once a part is chosen.
+        let grip = |left: f32| {
+            div()
+                .absolute()
+                .top(px(2.))
+                .bottom(px(2.))
+                .left(relative(left))
+                .ml(px(-1.5))
+                .w(px(3.))
+                .rounded(px(1.5))
+                .bg(c(if range.is_some() { SIGNAL } else { FAINT }))
+        };
+        let wave = div()
+            .id("music-wave")
+            .relative()
+            .flex_1()
+            .h(px(30.))
+            .when(ready, |d| d.cursor_ew_resize())
+            // The chosen part, tinted behind its bars.
+            .when(range.is_some(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(sa))
+                        .w(relative(sz - sa))
+                        .rounded(px(4.))
+                        .bg(c(SIGNAL))
+                        .opacity(if dragging { 0.16 } else { 0.1 }),
+                )
+            })
+            .child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .px(px(2.))
+                    .gap(px(1.5))
+                    .items_center()
+                    .children(bars),
+            )
+            .when(ready, |d| d.child(grip(sa)).child(grip(sz)))
+            .child(self.track(bkey("song-range", 0)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.begin_song_range(e.position, cx)
+                }),
+            );
+        let card = h_flex()
+            .h(px(48.))
             .w_full()
             .px(px(8.))
             .gap(px(8.))
@@ -1777,24 +1850,65 @@ impl Editor {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_music_preview(cx))),
             )
-            .child(
-                h_flex()
-                    .id("music-wave")
-                    .flex_1()
-                    .h(px(22.))
-                    .gap(px(1.5))
-                    .items_center()
-                    .children(bars)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
-                    }),
-            )
+            .child(wave)
             .child(
                 button("music-remove", "x").on_click(cx.listener(|this, _, _, cx| {
                     this.music_preview = None;
                     this.edit(cx, |p| p.audio.music = None)
                 })),
+            );
+        // The part that plays, in numbers, and the way back to the whole song.
+        let span = match (range, secs) {
+            (Some(r), _) => format!(
+                "{} – {}  ·  {}",
+                super::timeline::fmt_time(r.start),
+                super::timeline::fmt_time(r.end),
+                fmt_len(r.len()),
+            ),
+            (None, Some(s)) => format!("Whole song  ·  {}", fmt_len(s)),
+            (None, None) => "Reading song…".into(),
+        };
+        let meta = h_flex()
+            .h(px(20.))
+            .px(px(2.))
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(T_SMALL))
+                    .text_color(c(MUTED))
+                    .child(span),
             )
+            .when(range.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("music-range-reset")
+                        .relative()
+                        .px(px(6.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(T_SMALL))
+                        .text_color(c(MUTED))
+                        .child(veil(5., Hover::Ink))
+                        .child("Use whole song")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.music_preview = None;
+                            this.edit(cx, |p| {
+                                if let Some(m) = p.audio.music.as_mut() {
+                                    m.range = None;
+                                }
+                            })
+                        })),
+                )
+            });
+        v_flex()
+            .gap(px(6.))
+            .child(card)
+            .child(meta)
             .into_any_element()
     }
 
@@ -1828,8 +1942,10 @@ impl Editor {
                 self.edit(cx, |p| {
                     let total = p.out_duration();
                     p.audio.music = Some(match p.audio.music.take() {
+                        // A new file has its own length: the old song's range means nothing.
                         Some(m) => Music {
                             file,
+                            range: None,
                             level: Level {
                                 on: true,
                                 ..m.level
@@ -2408,5 +2524,15 @@ fn curve_glyph(e: Easing) -> &'static str {
         Easing::EaseInOut => "curve-ease-in-out",
         Easing::Spring => "curve-spring",
         Easing::Bouncy => "curve-bouncy",
+    }
+}
+
+/// A length in seconds as "12.5s", or "2m 05s" from a minute up.
+fn fmt_len(s: f64) -> String {
+    let s = s.max(0.0);
+    if s < 60.0 {
+        format!("{s:.1}s")
+    } else {
+        format!("{}m {:02}s", (s / 60.0) as u32, (s % 60.0) as u32)
     }
 }

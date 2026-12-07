@@ -659,6 +659,44 @@ pub struct Music {
     /// `Project::sanitize` turns into one clip under the whole video.
     #[serde(default)]
     pub clips: Vec<MusicClip>,
+    /// The part of the file used, in file seconds. `None` uses the whole file. Clip offsets
+    /// count from its start, and it loops when a clip runs past its end.
+    #[serde(default)]
+    pub range: Option<SongRange>,
+}
+
+/// A stretch of a music file, in file seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SongRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl SongRange {
+    /// Shortest part of a song that can be chosen, in seconds.
+    pub const MIN_LEN: f64 = 1.0;
+
+    pub fn len(&self) -> f64 {
+        self.end - self.start
+    }
+
+    /// The range clamped into a file `secs` long and at least `MIN_LEN` wide. `None` when it
+    /// covers the whole file, which is the same as having no range.
+    pub fn fit(start: f64, end: f64, secs: f64) -> Option<SongRange> {
+        if secs <= SongRange::MIN_LEN {
+            return None;
+        }
+        let (a, b) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let mut a = a.clamp(0.0, secs - SongRange::MIN_LEN);
+        let b = b.clamp(a + SongRange::MIN_LEN, secs);
+        a = a.min(b - SongRange::MIN_LEN);
+        let whole = a < 0.05 && b > secs - 0.05;
+        (!whole).then_some(SongRange { start: a, end: b })
+    }
 }
 
 /// A stretch of the music track on the output timeline. A file shorter than the clip loops.
@@ -707,7 +745,21 @@ impl Music {
             file,
             level,
             clips: vec![MusicClip::whole(len)],
+            range: None,
         }
+    }
+
+    /// File second heard `t` seconds into the song, for a file `secs` long: inside the chosen
+    /// range, wrapping where it loops.
+    pub fn file_pos(&self, t: f64, secs: f64) -> f64 {
+        let (a, len) = match self.range {
+            Some(r) => (r.start, r.len().min(secs - r.start)),
+            None => (0.0, secs),
+        };
+        if len <= 0.0 {
+            return a;
+        }
+        a + t.rem_euclid(len)
     }
 
     /// The clips as heard in a video `total` seconds long: cut off at the end, those past it
@@ -1674,6 +1726,15 @@ impl Project {
         }
         if let Some(m) = au.music.as_mut() {
             m.level.volume = m.level.volume.clamp(0.0, 100.0);
+            // The file's length isn't known here; keep the range ordered and wide enough.
+            m.range = m.range.and_then(|r| {
+                let start = r.start.min(r.end).max(0.0);
+                let end = r.start.max(r.end);
+                (start.is_finite() && end.is_finite()).then_some(SongRange {
+                    start,
+                    end: end.max(start + SongRange::MIN_LEN),
+                })
+            });
         }
 
         self.zoom.scale = self.zoom.scale.clamp(1.0, 4.0);
