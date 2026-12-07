@@ -42,8 +42,8 @@ impl Arrangement {
     /// The frame shape this arrangement reads best in.
     pub fn suggested_aspect(self) -> AspectRatio {
         match self {
-            Arrangement::Stack => AspectRatio { w: 9, h: 16 },
-            _ => AspectRatio { w: 16, h: 9 },
+            Arrangement::Stack => AspectRatio::TALL,
+            _ => AspectRatio::WIDE,
         }
     }
 

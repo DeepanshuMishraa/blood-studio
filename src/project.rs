@@ -155,6 +155,21 @@ pub struct AspectRatio {
 
 impl AspectRatio {
     pub const WIDE: AspectRatio = AspectRatio { w: 1920, h: 1080 };
+    pub const TALL: AspectRatio = AspectRatio { w: 1080, h: 1920 };
+
+    /// The same shape with its short side at least `min` px. A bare ratio such as 16×9 is a
+    /// pixel size too, so it would export a few pixels wide; it's scaled up to 1080 instead.
+    pub fn at_least(self, min: u32) -> AspectRatio {
+        let (w, h) = (self.w.max(1), self.h.max(1));
+        if w.min(h) >= min {
+            return AspectRatio { w, h };
+        }
+        let k = 1080.0 / w.min(h) as f32;
+        AspectRatio {
+            w: (w as f32 * k).round() as u32,
+            h: (h as f32 * k).round() as u32,
+        }
+    }
 }
 
 /// A labelled export size shown in the layout panel.
@@ -1593,10 +1608,11 @@ impl Project {
     /// the chosen layout aspect. Sized so the short side is 1080, like the presets.
     pub fn canvas_aspect(&self) -> AspectRatio {
         // Two captures share a frame of the chosen shape.
+        // Projects paired before frame sizes were in pixels saved a bare 16×9.
         if self.pair.is_some() {
-            return self.appearance.aspect;
+            return self.appearance.aspect.at_least(320);
         }
-        self.solo_canvas_aspect()
+        self.solo_canvas_aspect().at_least(320)
     }
 
     /// The canvas as if this capture were shown on its own: what its editor shows.
@@ -1717,8 +1733,7 @@ impl Project {
             a.shadow.offset.1.clamp(-1.0, 1.0),
         );
         a.browser.size = a.browser.size.clamp(0.6, 1.8);
-        a.aspect.w = a.aspect.w.max(16);
-        a.aspect.h = a.aspect.h.max(16);
+        a.aspect = a.aspect.at_least(320);
         if let Some(s) = a.scene_shadow.as_mut() {
             s.opacity = s.opacity.clamp(0.0, 100.0);
         }

@@ -1267,6 +1267,20 @@ mod tests {
         assert_eq!(output_size(&p, 0.5), (540, 674)); // 675 rounds down to an even height
     }
 
+    /// A paired frame exports at full resolution, even one saved with a bare 16×9 shape.
+    #[test]
+    fn a_paired_frame_exports_at_full_resolution() {
+        let mut p = Project::new("t".into(), source(SourceKind::Screenshot, false, false));
+        p.pair = Some(crate::pair::Pair::new("other".into()));
+        p.appearance.aspect = crate::pair::Arrangement::Side.suggested_aspect();
+        assert_eq!(output_size(&p, 1.0), (1920, 1080));
+        assert_eq!(output_size(&p, 2.0), (3840, 2160));
+        p.appearance.aspect = AspectRatio { w: 16, h: 9 };
+        assert_eq!(output_size(&p, 1.0), (1920, 1080));
+        p.appearance.aspect = crate::pair::Arrangement::Stack.suggested_aspect();
+        assert_eq!(output_size(&p, 1.0), (1080, 1920));
+    }
+
     /// A portrait phone frame shrunk to fit a landscape still keeps its shape.
     #[test]
     fn still_decode_keeps_the_source_shape() {
