@@ -1538,6 +1538,9 @@ pub struct Project {
     pub captions: crate::captions::Captions,
     #[serde(default)]
     pub keys: crate::keys::Keys,
+    /// Another capture shown beside this one.
+    #[serde(default)]
+    pub pair: Option<crate::pair::Pair>,
     pub next_id: u64,
 }
 
@@ -1580,6 +1583,7 @@ impl Project {
             annotations: vec![],
             captions: crate::captions::Captions::default(),
             keys: crate::keys::Keys::default(),
+            pair: None,
             next_id: 1,
         }
     }
@@ -1588,6 +1592,15 @@ impl Project {
     /// (cropped) capture itself, so no background shows and nothing is cut off; otherwise it is
     /// the chosen layout aspect. Sized so the short side is 1080, like the presets.
     pub fn canvas_aspect(&self) -> AspectRatio {
+        // Two captures share a frame of the chosen shape.
+        if self.pair.is_some() {
+            return self.appearance.aspect;
+        }
+        self.solo_canvas_aspect()
+    }
+
+    /// The canvas as if this capture were shown on its own: what its editor shows.
+    pub fn solo_canvas_aspect(&self) -> AspectRatio {
         let app = &self.appearance;
         if app.background.padding > 0.0 || app.browser.chrome != BrowserChrome::None {
             return app.aspect;
@@ -1665,6 +1678,22 @@ impl Project {
         self.zoom.blocks.retain(|b| b.end > b.start + 0.05);
     }
 
+    /// Give a still a timeline `secs` long in Motion mode, e.g. to play beside a paired
+    /// recording. Unlike `set_still_length` this follows the recording past the 30 s a still
+    /// is usually held for. Does nothing to a recording.
+    pub fn play_still_for(&mut self, secs: f64) {
+        if self.source.kind != SourceKind::Screenshot {
+            return;
+        }
+        self.mode = Mode::Motion;
+        self.set_still_length(secs);
+        let secs = secs.max(1.0);
+        self.source.duration = secs;
+        if let Some(s) = self.segments.first_mut() {
+            s.end = secs;
+        }
+    }
+
     pub fn fresh_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1723,6 +1752,7 @@ impl Project {
 
         self.captions.style = self.captions.style.clamped();
         self.keys.style = self.keys.style.clamped();
+        self.pair = self.pair.take().map(crate::pair::Pair::clamped);
 
         let au = &mut self.audio;
         for l in [&mut au.master, &mut au.mic, &mut au.system] {

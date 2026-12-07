@@ -48,6 +48,12 @@ pub enum Param {
     CaptionShadow,
     KeySize,
     KeyLinger,
+    PairGap,
+    PairMargin,
+    PairBalance,
+    PairSize,
+    PairX,
+    PairY,
 }
 
 impl Param {
@@ -90,6 +96,12 @@ impl Param {
             CaptionShadow => "Shadow",
             KeySize => "Size",
             KeyLinger => "Stay on screen",
+            PairGap => "Gap",
+            PairMargin => "Margin",
+            PairBalance => "Balance",
+            PairSize => "Size",
+            PairX => "Across",
+            PairY => "Up and down",
         }
     }
 
@@ -123,6 +135,11 @@ impl Param {
             CaptionStroke => (0.0, 12.0),
             KeySize => crate::keys::KeyStyle::SIZE,
             KeyLinger => crate::keys::KeyStyle::LINGER,
+            PairGap => crate::pair::Pair::GAP,
+            PairMargin => crate::pair::Pair::MARGIN,
+            PairBalance => crate::pair::Pair::BALANCE,
+            PairSize => crate::pair::Pair::SIZE,
+            PairX | PairY => (0.0, 100.0),
         }
     }
 
@@ -148,6 +165,11 @@ impl Param {
             Tilt => format!("{}%", v.round() as i32),
             CaptionSize | KeySize => format!("{}px", v.round() as i32),
             KeyLinger => format!("{v:.1}s"),
+            PairGap if v < 0.0 => format!("{}% overlap", -v.round() as i32),
+            PairGap | PairMargin | PairSize => format!("{}%", v.round() as i32),
+            PairBalance => format!("{:+}", v.round() as i32),
+            PairX => spot(v, ["Left", "Center", "Right"]),
+            PairY => spot(v, ["Top", "Middle", "Bottom"]),
             _ => format!("{}", v.round() as i32),
         }
     }
@@ -205,6 +227,12 @@ impl Param {
             CaptionShadow => p.captions.style.shadow,
             KeySize => p.keys.style.size,
             KeyLinger => p.keys.style.linger,
+            PairGap => p.pair.as_ref().map_or(3.0, |x| x.gap),
+            PairMargin => p.pair.as_ref().map_or(4.0, |x| x.margin),
+            PairBalance => p.pair.as_ref().map_or(0.0, |x| x.balance),
+            PairSize => p.pair.as_ref().map_or(62.0, |x| x.size),
+            PairX => p.pair.as_ref().map_or(95.0, |x| x.place.0 * 100.0),
+            PairY => p.pair.as_ref().map_or(92.0, |x| x.place.1 * 100.0),
         }
     }
 
@@ -282,6 +310,29 @@ impl Param {
             CaptionShadow => p.captions.style.shadow = v,
             KeySize => p.keys.style.size = v,
             KeyLinger => p.keys.style.linger = v,
+            PairGap | PairMargin | PairBalance => {
+                if let Some(x) = p.pair.as_mut() {
+                    match self {
+                        PairGap => x.gap = v,
+                        PairMargin => x.margin = v,
+                        _ => x.balance = v,
+                    }
+                }
+            }
+            PairSize => {
+                if let Some(x) = p.pair.as_mut() {
+                    x.size = v;
+                }
+            }
+            PairX | PairY => {
+                if let Some(x) = p.pair.as_mut() {
+                    let at = (v / 100.0).clamp(0.0, 1.0);
+                    match self {
+                        PairX => x.place.0 = at,
+                        _ => x.place.1 = at,
+                    }
+                }
+            }
         }
     }
 
@@ -356,6 +407,19 @@ impl Param {
 
     pub fn affects_masks(self) -> bool {
         matches!(self, Param::PopOut | Param::CamBgBlur)
+    }
+}
+
+/// A spot along one axis in words: the two edges and the middle by name, anything else as how
+/// far it leans from the middle toward an edge.
+fn spot(v: f32, [start, middle, end]: [&str; 3]) -> String {
+    let lean = (v - 50.0).round() as i32;
+    match v.round() as i32 {
+        0 => start.into(),
+        100 => end.into(),
+        50 => middle.into(),
+        _ if lean < 0 => format!("{} toward {}", -lean * 2, start.to_lowercase()),
+        _ => format!("{} toward {}", lean * 2, end.to_lowercase()),
     }
 }
 
@@ -441,6 +505,12 @@ mod tests {
             CaptionShadow,
             KeySize,
             KeyLinger,
+            PairGap,
+            PairMargin,
+            PairBalance,
+            PairSize,
+            PairX,
+            PairY,
         ] {
             let (lo, hi) = param.range();
             let v = param.get(&pr);
@@ -468,5 +538,9 @@ mod tests {
         assert_eq!(Param::ZoomScale.fmt(1.0), "1.00x");
         assert_eq!(Param::Padding.fmt(10.0), "10%");
         assert_eq!(Param::PosX.fmt(-533.0), "-533");
+        assert_eq!(Param::PairX.fmt(0.0), "Left");
+        assert_eq!(Param::PairX.fmt(50.0), "Center");
+        assert_eq!(Param::PairY.fmt(100.0), "Bottom");
+        assert_eq!(Param::PairY.fmt(25.0), "50 toward top");
     }
 }

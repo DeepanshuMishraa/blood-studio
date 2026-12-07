@@ -105,6 +105,52 @@ impl Scene {
     }
 }
 
+/// The box around a layer's solid pixels, leaving out faint shadow and glow. None: nothing
+/// solid.
+fn opaque_bounds(pm: &Pixmap) -> Option<R> {
+    const SOLID: u8 = 128;
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let data = pm.data();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for y in 0..h {
+        let row = &data[y * w * 4..(y + 1) * w * 4];
+        let px = row.as_chunks::<4>().0;
+        let Some(first) = px.iter().position(|p| p[3] >= SOLID) else {
+            continue;
+        };
+        let last = px.iter().rposition(|p| p[3] >= SOLID).unwrap_or(first);
+        x0 = x0.min(first);
+        x1 = x1.max(last + 1);
+        y0 = y0.min(y);
+        y1 = y + 1;
+    }
+    (x1 > x0 && y1 > y0).then(|| R::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32))
+}
+
+/// What a compose draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layer {
+    /// Its own background behind it; otherwise transparent around the capture.
+    backdrop: bool,
+    /// Its keys and captions over it.
+    text: bool,
+}
+
+impl Layer {
+    /// A whole frame: background, capture, keys and captions.
+    const WHOLE: Layer = Layer {
+        backdrop: true,
+        text: true,
+    };
+}
+
+/// The paired capture's side of a frame.
+pub struct PairSide<'a> {
+    pub project: &'a Project,
+    pub inputs: Inputs<'a>,
+    pub scene: &'a Scene,
+}
+
 pub struct Inputs<'a> {
     pub screen: Option<&'a Pixmap>,
     pub camera: Option<&'a Pixmap>,
@@ -114,7 +160,8 @@ pub struct Inputs<'a> {
 pub struct Renderer {
     pub assets: Arc<Resources>,
     fonts: Fonts,
-    bg_cache: Mutex<Option<(String, Arc<Pixmap>)>>,
+    /// Recent backgrounds, newest last. A few, since a paired frame draws up to three.
+    bg_cache: Mutex<Vec<(String, Arc<Pixmap>)>>,
     /// Last device render; reused while the pose, size and shadow hold.
     device_cache: Mutex<Option<(ShotKey, Arc<crate::device::Shot>)>>,
 }
@@ -148,7 +195,7 @@ impl Renderer {
         Renderer {
             assets,
             fonts: Fonts::load(),
-            bg_cache: Mutex::new(None),
+            bg_cache: Mutex::new(Vec::new()),
             device_cache: Mutex::new(None),
         }
     }
@@ -156,12 +203,10 @@ impl Renderer {
     fn background(&self, app: &Appearance, w: u32, h: u32) -> Option<Arc<Pixmap>> {
         let b = &app.background;
         let key = format!("{:?}|{w}x{h}|{}|{}", b.fill, b.blur as i32, b.noise as i32);
-        if let Ok(g) = self.bg_cache.lock() {
-            if let Some((k, p)) = g.as_ref() {
-                if *k == key {
-                    return Some(p.clone());
-                }
-            }
+        if let Ok(g) = self.bg_cache.lock()
+            && let Some((_, p)) = g.iter().find(|(k, _)| *k == key)
+        {
+            return Some(p.clone());
         }
         let mut pm = self.fill_pixmap(&b.fill, w, h, true)?;
         if b.blur > 0.0 {
@@ -170,7 +215,9 @@ impl Renderer {
         add_noise(&mut pm, b.noise);
         let arc = Arc::new(pm);
         if let Ok(mut g) = self.bg_cache.lock() {
-            *g = Some((key, arc.clone()));
+            g.push((key, arc.clone()));
+            let excess = g.len().saturating_sub(4);
+            g.drain(..excess);
         }
         Some(arc)
     }
@@ -320,12 +367,160 @@ impl Renderer {
         inp: &Inputs,
         scene: &Scene,
     ) -> Option<Pixmap> {
+        self.compose_layer(p, out, inp, scene, Layer::WHOLE)
+    }
+
+    /// The host and, when it is paired and the paired capture could be read, the paired
+    /// capture beside it over the host's background, with the host's keys and captions over
+    /// the whole frame. As edited, each is its whole editor frame on a rounded card; shared,
+    /// each is its picture alone.
+    pub fn compose_paired(
+        &self,
+        p: &Project,
+        out: (u32, u32),
+        inp: &Inputs,
+        scene: &Scene,
+        side: Option<PairSide>,
+    ) -> Option<Pixmap> {
+        let (Some(cfg), Some(side)) = (&p.pair, side) else {
+            return self.compose(p, out, inp, scene);
+        };
+        let (w, h) = out;
+        let mut canvas = match self.background(&p.appearance, w, h) {
+            Some(bg) => (*bg).clone(),
+            None => Pixmap::new(w, h)?,
+        };
+        let look = cfg.look;
+        let panes = crate::pair::panes(
+            cfg,
+            (w as f32, h as f32),
+            crate::pair::drawn_aspect(p, look),
+            crate::pair::drawn_aspect(side.project, look),
+        );
+        // Shared: a capture with no padding or browser frame is drawn edge to edge, so give it
+        // a pane of its own shape to show it whole, not cropped to fill.
+        let fit = |r: R, q: &Project| {
+            let a = &q.appearance;
+            if look == crate::pair::Look::AsEdited
+                || a.background.padding > 0.0
+                || a.browser.chrome != BrowserChrome::None
+            {
+                r
+            } else {
+                r.fit(crate::pair::content_aspect(q))
+            }
+        };
+        let panes = crate::pair::Panes {
+            host: fit(panes.host, p),
+            paired: fit(panes.paired, side.project),
+            ..panes
+        };
+        let as_edited = look == crate::pair::Look::AsEdited;
+        // Which one stands in front, so its sliders reach the canvas edges; others centre.
+        let front = (cfg.arrangement == crate::pair::Arrangement::Front).then_some(cfg.swap);
+        let along = |is_host: bool| match front {
+            Some(swap) if swap == is_host => cfg.place,
+            _ => (0.5, 0.5),
+        };
+        let host = self.layer_in(
+            p,
+            panes.host,
+            inp,
+            scene,
+            Layer {
+                backdrop: as_edited,
+                text: false,
+            },
+            along(true),
+        );
+        let paired = self.layer_in(
+            side.project,
+            panes.paired,
+            &side.inputs,
+            side.scene,
+            Layer {
+                backdrop: as_edited,
+                text: true,
+            },
+            along(false),
+        );
+        let short = w.min(h) as f32;
+        let mut place = |layer: Option<(Pixmap, i32, i32)>| {
+            if let Some((l, x, y)) = layer {
+                if as_edited {
+                    draw_card(&mut canvas, &l, x, y, short);
+                } else {
+                    canvas.draw_pixmap(
+                        x,
+                        y,
+                        l.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+        };
+        if panes.paired_on_top {
+            place(host);
+            place(paired);
+        } else {
+            place(paired);
+            place(host);
+        }
+        keys::draw(&mut canvas, &self.fonts, p, scene.time);
+        captions::draw(&mut canvas, &self.fonts, p, scene.time);
+        Some(canvas)
+    }
+
+    /// Draws `q` for pane `r` and says where its top-left goes. With a transparent backdrop
+    /// its padding and shadow leave clear space around the picture, so the picture itself is
+    /// scaled to fill as much of `r` as fits and stood in `r` by `along` (0 start, 1 end on
+    /// each axis): a position slider at its end puts the picture at the edge.
+    #[allow(clippy::too_many_arguments)]
+    fn layer_in(
+        &self,
+        q: &Project,
+        r: R,
+        inp: &Inputs,
+        scene: &Scene,
+        layer: Layer,
+        along: (f32, f32),
+    ) -> Option<(Pixmap, i32, i32)> {
+        let size = |w: f32, h: f32| ((w.round() as u32).max(2), (h.round() as u32).max(2));
+        let first = self.compose_layer(q, size(r.w, r.h), inp, scene, layer)?;
+        let at = (r.x.round() as i32, r.y.round() as i32);
+        let Some(b) = opaque_bounds(&first).filter(|_| !layer.backdrop) else {
+            return Some((first, at.0, at.1));
+        };
+        let k = (r.w / b.w).min(r.h / b.h).min(4.0);
+        let (pm, b) = if k > 1.01 {
+            let pm = self.compose_layer(q, size(r.w * k, r.h * k), inp, scene, layer)?;
+            let b = opaque_bounds(&pm).unwrap_or(R::new(b.x * k, b.y * k, b.w * k, b.h * k));
+            (pm, b)
+        } else {
+            (first, b)
+        };
+        let x = r.x + (r.w - b.w) * along.0 - b.x;
+        let y = r.y + (r.h - b.h) * along.1 - b.y;
+        Some((pm, x.round() as i32, y.round() as i32))
+    }
+
+    fn compose_layer(
+        &self,
+        p: &Project,
+        out: (u32, u32),
+        inp: &Inputs,
+        scene: &Scene,
+        layer: Layer,
+    ) -> Option<Pixmap> {
         let (w, h) = out;
         let (wf, hf) = (w as f32, h as f32);
         let s = wf.min(hf) / 1080.0;
         let app = &p.appearance;
+        let backdrop = layer.backdrop;
 
-        let mut canvas = match self.background(app, w, h) {
+        let mut canvas = match self.background(app, w, h).filter(|_| backdrop) {
             Some(bg) => (*bg).clone(),
             None => Pixmap::new(w, h)?,
         };
@@ -355,6 +550,7 @@ impl Renderer {
             (area, screen, mockup, cam)
         });
         if let Some((area, _, _, cam)) = &framed
+            && backdrop
             && !place.camera_below
             && !cam.is_identity()
             && let Some(bg) = self.background(app, w, h)
@@ -439,8 +635,10 @@ impl Renderer {
         }
 
         self.draw_annotations(&mut canvas, p, scene);
-        keys::draw(&mut canvas, &self.fonts, p, scene.time);
-        captions::draw(&mut canvas, &self.fonts, p, scene.time);
+        if layer.text {
+            keys::draw(&mut canvas, &self.fonts, p, scene.time);
+            captions::draw(&mut canvas, &self.fonts, p, scene.time);
+        }
         Some(canvas)
     }
 
@@ -1239,6 +1437,7 @@ impl Renderer {
         let _ = scene;
     }
 
+    /// Font for a text face, falling back to the regular face when that one isn't installed.
     /// A sample of `style` on a transparent `w`×`h` pixmap, keys filling most of its height,
     /// for the Keys panel's preset tiles.
     pub fn key_sample(&self, style: &crate::keys::KeyStyle, w: u32, h: u32) -> Option<Pixmap> {
@@ -1264,7 +1463,6 @@ impl Renderer {
         Some(pm)
     }
 
-    /// Font for a text face, falling back to the regular face when that one isn't installed.
     pub fn text_font(&self, face: TextFace) -> Option<&fontdue::Font> {
         let f = match face {
             TextFace::Simple => self.fonts.regular.as_ref(),
@@ -1653,6 +1851,41 @@ const MAX_BLUR_SAMPLES: usize = 96;
 
 /// A `w`x`h` rect placed inside `bounds`: `anchor` (0..=1 each way) runs from flush left/top
 /// to flush right/bottom.
+/// A whole editor frame laid on the canvas as a card: rounded corners and a soft shadow. The
+/// shadow is blurred at quarter size, so it costs little per frame.
+fn draw_card(canvas: &mut Pixmap, card: &Pixmap, x: i32, y: i32, short: f32) {
+    let (cw, ch) = (card.width() as f32, card.height() as f32);
+    let radius = (cw.min(ch) * 0.045).max(4.0);
+    let (w, h) = (canvas.width(), canvas.height());
+    let q = 4.0;
+    if let Some(mut sh) = Pixmap::new((w as f32 / q).ceil() as u32, (h as f32 / q).ceil() as u32) {
+        let r = R::new(x as f32 / q, (y as f32 + short * 0.012) / q, cw / q, ch / q);
+        fill_rounded(&mut sh, r, radius / q, &paint_color(Color::BLACK), None);
+        blur(&mut sh, short * 0.02 / q);
+        canvas.draw_pixmap(
+            0,
+            0,
+            sh.as_ref(),
+            &PixmapPaint {
+                opacity: 0.35,
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            Transform::from_scale(q, q),
+            None,
+        );
+    }
+    let mask = rounded_mask(w, h, R::new(x as f32, y as f32, cw, ch), radius);
+    canvas.draw_pixmap(
+        x,
+        y,
+        card.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        mask.as_ref(),
+    );
+}
+
 pub fn anchor_rect(bounds: R, w: f32, h: f32, anchor: (f32, f32)) -> R {
     let x = bounds.x + (bounds.w - w) * anchor.0.clamp(0.0, 1.0);
     let y = bounds.y + (bounds.h - h) * anchor.1.clamp(0.0, 1.0);
@@ -2128,6 +2361,146 @@ mod tests {
         assert_eq!((centre.red(), centre.green()), (250, 0));
         let corner = out.pixel(2, 2).unwrap();
         assert_eq!((corner.red(), corner.green(), corner.blue()), (10, 20, 30));
+    }
+
+    #[test]
+    fn a_pair_draws_each_capture_in_its_pane_over_the_host_background() {
+        let mut host = demo_project();
+        host.appearance.background.fill = Fill::Color(Rgb(10, 20, 30));
+        host.appearance.background.padding = 0.0;
+        host.appearance.shadow.opacity = 0.0;
+        host.appearance.border.radius = 0.0;
+        host.pair = Some(crate::pair::Pair {
+            gap: 5.0,
+            margin: 5.0,
+            look: crate::pair::Look::Shared,
+            ..crate::pair::Pair::new("other".into())
+        });
+        // The paired capture's own background must not show: only the host's does.
+        let mut other = demo_project();
+        other.appearance.background.fill = Fill::Color(Rgb(200, 200, 0));
+        other.appearance.background.padding = 0.0;
+        other.appearance.shadow.opacity = 0.0;
+        other.appearance.border.radius = 0.0;
+        let red = flat(400, 250, [250, 0, 0, 255]);
+        let green = flat(400, 250, [0, 250, 0, 255]);
+        let inputs = |s| Inputs {
+            screen: Some(s),
+            camera: None,
+            mask: None,
+        };
+        let scene = Scene::still();
+        let out = renderer()
+            .compose_paired(
+                &host,
+                (960, 300),
+                &inputs(&red),
+                &scene,
+                Some(PairSide {
+                    project: &other,
+                    inputs: inputs(&green),
+                    scene: &scene,
+                }),
+            )
+            .unwrap();
+        let px = |x, y| {
+            let p = out.pixel(x, y).unwrap();
+            (p.red(), p.green(), p.blue())
+        };
+        assert_eq!(px(240, 150), (250, 0, 0), "host on the left");
+        assert_eq!(px(720, 150), (0, 250, 0), "pair on the right");
+        assert_eq!(px(2, 2), (10, 20, 30), "host background around");
+        assert_eq!(px(480, 150), (10, 20, 30), "host background between");
+
+        // As edited, the paired capture brings its own background with it.
+        if let Some(x) = host.pair.as_mut() {
+            x.look = crate::pair::Look::AsEdited;
+        }
+        other.appearance.background.padding = 10.0;
+        let carded = renderer()
+            .compose_paired(
+                &host,
+                (960, 300),
+                &inputs(&red),
+                &scene,
+                Some(PairSide {
+                    project: &other,
+                    inputs: inputs(&green),
+                    scene: &scene,
+                }),
+            )
+            .unwrap();
+        let own_bg = (480..960).any(|x| {
+            (0..300).any(|y| {
+                let p = carded.pixel(x, y).unwrap();
+                (p.red(), p.green(), p.blue()) == (200, 200, 0)
+            })
+        });
+        assert!(own_bg, "the paired card shows its own background");
+
+        // Without the paired side (unreadable) the host renders alone, as usual.
+        let solo = renderer()
+            .compose_paired(&host, (960, 300), &inputs(&red), &scene, None)
+            .unwrap();
+        let p = solo.pixel(480, 150).unwrap();
+        assert_eq!((p.red(), p.green()), (250, 0));
+    }
+
+    #[test]
+    fn a_front_capture_with_padding_reaches_the_canvas_edges_at_the_slider_ends() {
+        let mut host = demo_project();
+        host.appearance.background.fill = Fill::Color(Rgb(10, 20, 30));
+        host.appearance.shadow.opacity = 0.0;
+        let mut other = demo_project();
+        // Its own padding leaves clear space around the picture; that space mustn't count.
+        other.appearance.background.padding = 20.0;
+        other.appearance.shadow.opacity = 0.0;
+        other.appearance.border.radius = 0.0;
+        let red = flat(400, 250, [250, 0, 0, 255]);
+        let green = flat(200, 400, [0, 250, 0, 255]);
+        let inputs = |s| Inputs {
+            screen: Some(s),
+            camera: None,
+            mask: None,
+        };
+        let scene = Scene::still();
+        let mut green_at = |place: (f32, f32)| {
+            host.pair = Some(crate::pair::Pair {
+                arrangement: crate::pair::Arrangement::Front,
+                look: crate::pair::Look::Shared,
+                margin: 0.0,
+                size: 50.0,
+                place,
+                ..crate::pair::Pair::new("other".into())
+            });
+            let out = renderer()
+                .compose_paired(
+                    &host,
+                    (960, 540),
+                    &inputs(&red),
+                    &scene,
+                    Some(PairSide {
+                        project: &other,
+                        inputs: inputs(&green),
+                        scene: &scene,
+                    }),
+                )
+                .unwrap();
+            move |x, y| {
+                let p = out.pixel(x, y).unwrap();
+                p.green() > 200 && p.red() < 40
+            }
+        };
+        let end = green_at((1.0, 1.0));
+        assert!(
+            end(957, 537),
+            "bottom-right slider ends touch the bottom-right corner"
+        );
+        let start = green_at((0.0, 0.0));
+        assert!(
+            start(2, 2),
+            "top-left slider ends touch the top-left corner"
+        );
     }
 
     #[test]

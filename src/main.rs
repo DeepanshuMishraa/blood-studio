@@ -12,6 +12,7 @@ mod legacy;
 mod mcp;
 mod media;
 mod menubar;
+mod pair;
 mod phone;
 mod preview;
 mod project;

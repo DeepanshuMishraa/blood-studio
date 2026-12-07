@@ -5,7 +5,7 @@ use crate::cursor::CursorTrack;
 use crate::fetch::Fetcher;
 use crate::media::{self, MaskTrack};
 use crate::project::*;
-use crate::render::{Inputs, Mask8, Renderer, Scene};
+use crate::render::{Inputs, Mask8, PairSide, Renderer, Scene};
 use crate::store;
 use crate::timeline::{self, Tracks};
 use std::path::PathBuf;
@@ -78,15 +78,15 @@ pub fn render_frame(
         mask_rev: 0,
         decode_max_w: PREVIEW_DECODE_MAX_W,
     };
-    let mut session = None;
-    let frame = render_one(renderer, &mut session, &req);
+    let mut state = State::default();
+    let frame = render_one(renderer, &mut state, &req);
     match frame.error {
         Some(e) => Err(e),
         None => Ok(frame),
     }
 }
 
-struct Session {
+pub struct Session {
     dir: PathBuf,
     kind: SourceKind,
     still: Option<Arc<Pixmap>>,
@@ -101,18 +101,18 @@ struct Session {
     motion: Option<CursorMotion>,
     mask: Option<MaskTrack>,
     mask_rev: u64,
-    mask_cache: Option<(i64, Mask8)>,
+    mask_cache: Option<(i64, Arc<Mask8>)>,
     silence_for: Option<bool>,
 }
 
 fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Frame>) {
-    let mut session: Option<Session> = None;
+    let mut state = State::default();
     while let Ok(mut req) = rx.recv() {
         // Keep only the newest request.
         while let Ok(next) = rx.try_recv() {
             req = next;
         }
-        let frame = render_one(&renderer, &mut session, &req);
+        let frame = render_one(&renderer, &mut state, &req);
         if tx.send(frame).is_err() {
             return;
         }
@@ -129,16 +129,42 @@ fn blank(req: &Request, msg: String) -> Frame {
     }
 }
 
-fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request) -> Frame {
-    let p = &req.project;
+/// A capture's inputs for one frame: its scene and the frames it draws.
+pub struct Gathered {
+    pub scene: Scene,
+    screen: Arc<Pixmap>,
+    camera: Option<Arc<Pixmap>>,
+    mask: Option<Arc<Mask8>>,
+}
 
+impl Gathered {
+    pub fn inputs(&self) -> Inputs<'_> {
+        Inputs {
+            screen: Some(&self.screen),
+            camera: self.camera.as_deref(),
+            mask: self.mask.as_deref(),
+        }
+    }
+}
+
+/// Decode what capture `dir` (project `p`) shows at output time `t`, reusing `session`'s
+/// readers when it is still for the same capture.
+pub fn gather(
+    renderer: &Renderer,
+    session: &mut Option<Session>,
+    dir: &std::path::Path,
+    p: &Project,
+    t: f64,
+    mask_rev: u64,
+    decode_max_w: u32,
+) -> Result<Gathered, String> {
     let need_new = session
         .as_ref()
-        .map(|s| s.dir != req.dir || s.kind != p.source.kind)
+        .map(|s| s.dir != dir || s.kind != p.source.kind)
         .unwrap_or(true);
     if need_new {
         *session = Some(Session {
-            dir: req.dir.clone(),
+            dir: dir.to_path_buf(),
             kind: p.source.kind,
             still: None,
             screen: None,
@@ -155,7 +181,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
         });
     }
     let Some(s) = session.as_mut() else {
-        return blank(req, "no session".into());
+        return Err("no session".into());
     };
 
     // Source frames.
@@ -164,21 +190,18 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
     match p.source.kind {
         SourceKind::Screenshot => {
             if s.still.is_none() {
-                s.still = renderer.assets.load_abs(&store::screenshot_file(&req.dir));
+                s.still = renderer.assets.load_abs(&store::screenshot_file(dir));
             }
             let Some(still) = s.still.clone() else {
-                return blank(
-                    req,
-                    format!(
-                        "The screenshot file {} is missing.",
-                        store::screenshot_file(&req.dir).display()
-                    ),
-                );
+                return Err(format!(
+                    "The screenshot file {} is missing.",
+                    store::screenshot_file(dir).display()
+                ));
             };
             screen_px = still;
             // Motion plays the zoom blocks against the playhead. Static keeps the manual zoom.
             scene = if p.mode == Mode::Motion {
-                let mut sc = timeline::scene_at(p, &Tracks::default(), req.t).0;
+                let mut sc = timeline::scene_at(p, &Tracks::default(), t).0;
                 sc.camera_visible = false;
                 sc
             } else {
@@ -195,7 +218,7 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
         SourceKind::Recording => {
             if s.motion != Some(p.cursor.motion) || s.tracks.cursor.is_none() && s.motion.is_none()
             {
-                let mut c = CursorTrack::load(&store::cursor_file(&req.dir), &p.source);
+                let mut c = CursorTrack::load(&store::cursor_file(dir), &p.source);
                 if let Some(c) = c.as_mut() {
                     c.rebuild(p.cursor.motion);
                 }
@@ -206,25 +229,25 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 s.silence_for = Some(p.camera.hide_during_silence);
                 s.tracks.silence = if p.camera.hide_during_silence && p.source.has_mic {
                     media::silence_spans(
-                        &store::screen_video(&req.dir),
+                        &store::screen_video(dir),
                         if p.source.has_system_audio { 1 } else { 0 },
                     )
                 } else {
                     vec![]
                 };
             }
-            if s.mask_rev != req.mask_rev {
-                s.mask = MaskTrack::load(&store::mask_file(&req.dir));
-                s.mask_rev = req.mask_rev;
+            if s.mask_rev != mask_rev {
+                s.mask = MaskTrack::load(&store::mask_file(dir));
+                s.mask_rev = mask_rev;
             }
             // Fixed decode width (not tied to the preview size) so switching between playback
             // and paused resolution never restarts the decoder.
-            let dec_w = p.source.width.min(req.decode_max_w).max(2);
+            let dec_w = p.source.width.min(decode_max_w).max(2);
             if s.screen.is_none() || s.dec_w != dec_w {
                 let dec_h =
                     (dec_w as f32 * p.source.height as f32 / p.source.width as f32).round() as u32;
                 let screen = Fetcher::new(
-                    store::screen_video(&req.dir),
+                    store::screen_video(dir),
                     dec_w,
                     dec_h,
                     p.source.fps.clamp(24.0, 60.0),
@@ -235,11 +258,11 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 s.dec_w = dec_w;
             }
             if p.source.has_camera && s.camera.is_none() {
-                s.camera = media::probe(&store::camera_video(&req.dir)).ok().map(|cp| {
+                s.camera = media::probe(&store::camera_video(dir)).ok().map(|cp| {
                     let cw = cp.width.min(640);
                     let ch = (cw as f32 * cp.height as f32 / cp.width as f32).round() as u32;
                     Fetcher::new(
-                        store::camera_video(&req.dir),
+                        store::camera_video(dir),
                         cw,
                         ch,
                         cp.fps.clamp(15.0, 30.0),
@@ -248,16 +271,16 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 });
                 s.camera_held = s.camera.as_ref().map(Fetcher::sibling);
             }
-            let (sc, src_t) = timeline::scene_at(p, &s.tracks, req.t);
-            let held = p.join_at(req.t).map(|j| j.held());
+            let (sc, src_t) = timeline::scene_at(p, &s.tracks, t);
+            let held = p.join_at(t).map(|j| j.held());
             let (Some(fetch), Some(fetch_held)) = (s.screen.as_mut(), s.screen_held.as_mut())
             else {
-                return blank(req, "no decoder".into());
+                return Err("no decoder".into());
             };
             match fetch.get_joined(fetch_held, src_t, held) {
                 Ok(Some(f)) => screen_px = f,
-                Ok(None) => return blank(req, "No frame available at this time.".into()),
-                Err(e) => return blank(req, e.to_string()),
+                Ok(None) => return Err("No frame available at this time.".into()),
+                Err(e) => return Err(e.to_string()),
             }
             scene = sc;
             let cam_t = (src_t - p.source.camera_offset).max(0.0);
@@ -270,39 +293,112 @@ fn render_one(renderer: &Renderer, session: &mut Option<Session>, req: &Request)
                 (Some(m), true) => {
                     let key = (cam_t * m.fps as f64) as i64;
                     if s.mask_cache.as_ref().map(|(k, _)| *k) != Some(key) {
-                        s.mask_cache = m.at(cam_t).map(|mm| (key, mm));
+                        s.mask_cache = m.at(cam_t).map(|mm| (key, Arc::new(mm)));
                     }
-                    s.mask_cache.as_ref().map(|(_, mm)| mm)
+                    s.mask_cache.as_ref().map(|(_, mm)| mm.clone())
                 }
                 _ => None,
             };
-            return finish(
-                renderer,
-                req,
-                &Inputs {
-                    screen: Some(&screen_px),
-                    camera: cam.as_deref(),
-                    mask: mask_ref,
-                },
-                &scene,
-            );
+            return Ok(Gathered {
+                scene,
+                screen: screen_px,
+                camera: cam,
+                mask: mask_ref,
+            });
         }
     }
-    finish(
+    Ok(Gathered {
+        scene,
+        screen: screen_px,
+        camera: None,
+        mask: None,
+    })
+}
+
+/// The paired capture's project and readers, reloaded when its project file changes.
+struct PairState {
+    dir: PathBuf,
+    stamp: Option<std::time::SystemTime>,
+    project: Project,
+    session: Option<Session>,
+}
+
+/// Everything the worker keeps between frames.
+#[derive(Default)]
+pub struct State {
+    host: Option<Session>,
+    pair: Option<PairState>,
+}
+
+fn render_one(renderer: &Renderer, state: &mut State, req: &Request) -> Frame {
+    let p = &req.project;
+    let host = match gather(
         renderer,
+        &mut state.host,
+        &req.dir,
+        p,
+        req.t,
+        req.mask_rev,
+        req.decode_max_w,
+    ) {
+        Ok(g) => g,
+        Err(e) => return blank(req, e),
+    };
+    // The paired side. If it can't be read the host still renders alone; the Pair panel
+    // says why.
+    let paired = p.pair.as_ref().and_then(|pair| {
+        let dir = pair.dir();
+        let stamp = std::fs::metadata(store::project_path(&dir))
+            .and_then(|m| m.modified())
+            .ok();
+        let fresh = state
+            .pair
+            .as_ref()
+            .is_some_and(|ps| ps.dir == dir && ps.stamp == stamp);
+        if !fresh {
+            let (dir, project) = crate::pair::load(pair).ok()?;
+            let session = state
+                .pair
+                .take()
+                .filter(|ps| ps.dir == dir)
+                .and_then(|ps| ps.session);
+            state.pair = Some(PairState {
+                dir,
+                stamp,
+                project,
+                session,
+            });
+        }
+        let ps = state.pair.as_mut()?;
+        let t = pair.time_in(req.t, ps.project.out_duration());
+        let g = gather(
+            renderer,
+            &mut ps.session,
+            &ps.dir,
+            &ps.project,
+            t,
+            0,
+            req.decode_max_w,
+        )
+        .ok()?;
+        Some((&ps.project, g))
+    });
+    let (w, h) = req.size;
+    let inputs = host.inputs();
+    let side = paired.as_ref().map(|(project, g)| PairSide {
+        project,
+        inputs: g.inputs(),
+        scene: &g.scene,
+    });
+    finish(
         req,
-        &Inputs {
-            screen: Some(&screen_px),
-            camera: None,
-            mask: None,
-        },
-        &scene,
+        renderer.compose_paired(p, (w, h), &inputs, &host.scene, side),
     )
 }
 
-fn finish(renderer: &Renderer, req: &Request, inp: &Inputs, scene: &Scene) -> Frame {
+fn finish(req: &Request, composed: Option<Pixmap>) -> Frame {
     let (w, h) = req.size;
-    match renderer.compose(&req.project, (w, h), inp, scene) {
+    match composed {
         Some(mut pm) => {
             // tiny-skia is RGBA premultiplied and fully opaque here; swap to BGRA for GPUI.
             for px in pm.data_mut().chunks_exact_mut(4) {

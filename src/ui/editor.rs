@@ -40,6 +40,7 @@ pub enum Panel {
     Sound,
     Captions,
     Keys,
+    Pair,
     Layout,
 }
 
@@ -398,6 +399,13 @@ pub struct Editor {
     pub caption_menu: bool,
     pub caption_search: Entity<gpui_kit::component::input::InputState>,
     pub caption_name: Entity<gpui_kit::component::input::InputState>,
+    /// The paired capture as last read, and when its project file was last seen to change.
+    pub pair_info: Option<super::pair_panel::PairInfo>,
+    pub pair_checked: Instant,
+    /// The Pair panel shows the capture list to pick a (new) pair from.
+    pub pair_picking: bool,
+    /// Captures to pair with, read when the list opens.
+    pub pair_choices: Vec<store::Capture>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -609,6 +617,10 @@ impl Editor {
             audio_peaks: None,
             music_peaks: None,
             music_preview: None,
+            pair_info: None,
+            pair_checked: Instant::now(),
+            pair_picking: false,
+            pair_choices: vec![],
             caption_tab: CaptionTab::default(),
             transcribing: Transcribing::default(),
             caption_editing: false,
@@ -1188,6 +1200,7 @@ impl Editor {
         }
         self.sync_preview_audio();
         self.sync_music_preview(cx);
+        self.sync_pair(cx);
         // Opening Captions on a recording with no transcript starts one.
         match self.transcribing {
             Transcribing::Running(_) if self.panel == Panel::Captions => cx.notify(),

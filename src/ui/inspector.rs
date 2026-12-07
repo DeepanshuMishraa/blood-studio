@@ -39,6 +39,7 @@ impl Editor {
             Panel::Sound => self.sound_panel(cx).into_any_element(),
             Panel::Captions => self.captions_panel(cx).into_any_element(),
             Panel::Keys => self.keys_panel(cx).into_any_element(),
+            Panel::Pair => self.pair_panel(cx).into_any_element(),
             Panel::Layout => self.layout_panel(cx).into_any_element(),
         };
         v_flex().gap(px(18.)).child(body).into_any_element()

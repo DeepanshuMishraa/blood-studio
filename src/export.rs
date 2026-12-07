@@ -26,6 +26,8 @@ pub enum ExportError {
     Clipboard(String),
     /// Background music is on but its file (named here) is gone from the project folder.
     MusicMissing(String),
+    /// The paired capture can't be read.
+    Pair(crate::pair::PairError),
     Cancelled,
 }
 
@@ -50,6 +52,7 @@ impl std::fmt::Display for ExportError {
                 f,
                 "The background music ({name}) is missing from the project folder, so nothing was exported. Choose the music again in Sound, or switch Background sound off."
             ),
+            ExportError::Pair(e) => write!(f, "Nothing was exported. {e}"),
             ExportError::Cancelled => write!(
                 f,
                 "Export stopped. Your project is unchanged and no partial file was kept."
@@ -182,12 +185,42 @@ fn still_decode_size(src: (u32, u32), max: (u32, u32)) -> (u32, u32) {
     )
 }
 
+/// The paired capture, when this project has one. An error when it can't be read, so an
+/// export never quietly drops half the frame.
+fn paired(p: &Project) -> Result<Option<(PathBuf, Project)>, ExportError> {
+    p.pair
+        .as_ref()
+        .map(crate::pair::load)
+        .transpose()
+        .map_err(ExportError::Pair)
+}
+
+/// The paired capture's side of the frame at host time `t`.
+fn gather_pair(
+    renderer: &Renderer,
+    p: &Project,
+    paired: &(PathBuf, Project),
+    session: &mut Option<crate::preview::Session>,
+    t: f64,
+    decode_max_w: u32,
+) -> Result<Option<crate::preview::Gathered>, ExportError> {
+    let Some(pair) = &p.pair else {
+        return Ok(None);
+    };
+    let (dir, project) = paired;
+    let pt = pair.time_in(t, project.out_duration());
+    crate::preview::gather(renderer, session, dir, project, pt, 0, decode_max_w)
+        .map(Some)
+        .map_err(|e| ExportError::Pair(crate::pair::PairError::Unreadable(e)))
+}
+
 pub fn render_still(
     renderer: &Renderer,
     dir: &Path,
     p: &Project,
     size: (u32, u32),
 ) -> Result<Pixmap, ExportError> {
+    let paired = paired(p)?;
     let screen = match p.source.kind {
         SourceKind::Screenshot => renderer
             .assets
@@ -210,8 +243,12 @@ pub fn render_still(
     scene.camera_look = p.camera.look();
     scene.camera_variant = p.camera.layout_variant;
     scene.camera_visible = false;
+    let side = match &paired {
+        Some(pp) => gather_pair(renderer, p, pp, &mut None, 0.0, size.0.max(size.1) * 2)?,
+        None => None,
+    };
     renderer
-        .compose(
+        .compose_paired(
             p,
             size,
             &Inputs {
@@ -220,6 +257,13 @@ pub fn render_still(
                 mask: None,
             },
             &scene,
+            side.as_ref()
+                .zip(paired.as_ref())
+                .map(|(g, (_, project))| crate::render::PairSide {
+                    project,
+                    inputs: g.inputs(),
+                    scene: &g.scene,
+                }),
         )
         .ok_or(ExportError::Compose("canvas allocation failed"))
 }
@@ -768,6 +812,8 @@ struct Job {
     screen: Arc<Pixmap>,
     camera: Option<Arc<Pixmap>>,
     mask: Option<Arc<Mask8>>,
+    /// The paired capture's side, when paired.
+    pair: Option<crate::preview::Gathered>,
 }
 
 pub fn export_video(
@@ -781,6 +827,7 @@ pub fn export_video(
 ) -> Result<(), ExportError> {
     let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
     let prepared = prepare(dir, p)?;
+    let paired = paired(p)?;
     let (w, h) = output_size(p, s.scale);
     let fps = s.effective_fps();
     let total = (p.out_duration() * fps as f64).ceil().max(1.0) as u64;
@@ -988,8 +1035,10 @@ pub fn export_video(
     let mut result: Result<(), ExportError> = Ok(());
     std::thread::scope(|sc| {
         let decode_tx = px_tx.clone();
+        let paired = &paired;
         sc.spawn(move || {
             let mut mask_cache: Option<(i64, Arc<Mask8>)> = None;
+            let mut pair_session = None;
             for i in 0..total {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = decode_tx.send(Err(ExportError::Cancelled));
@@ -1033,12 +1082,25 @@ pub fn export_video(
                     }
                     _ => None,
                 };
+                let pair = match paired {
+                    Some(pp) => {
+                        match gather_pair(renderer, p, pp, &mut pair_session, t, w.max(h)) {
+                            Ok(g) => g,
+                            Err(e) => {
+                                let _ = decode_tx.send(Err(e));
+                                return;
+                            }
+                        }
+                    }
+                    None => None,
+                };
                 let job = Job {
                     i,
                     scene,
                     screen: frame,
                     camera,
                     mask,
+                    pair,
                 };
                 // Fails only when every compose worker has stopped.
                 if job_tx.send(job).is_err() {
@@ -1062,7 +1124,7 @@ pub fn export_video(
                     };
                     let Ok(job) = job else { return };
                     let compose = || {
-                        renderer.compose(
+                        renderer.compose_paired(
                             p,
                             (w, h),
                             &Inputs {
@@ -1071,6 +1133,14 @@ pub fn export_video(
                                 mask: job.mask.as_deref(),
                             },
                             &job.scene,
+                            job.pair
+                                .as_ref()
+                                .zip(paired.as_ref())
+                                .map(|(g, (_, project))| crate::render::PairSide {
+                                    project,
+                                    inputs: g.inputs(),
+                                    scene: &g.scene,
+                                }),
                         )
                     };
                     let px = match &solo {

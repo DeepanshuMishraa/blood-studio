@@ -533,6 +533,7 @@ impl Editor {
         if is_video && self.project.keys.capture != crate::keys::Capture::Off {
             v.push((Panel::Keys, "keyboard-fill"));
         }
+        v.push((Panel::Pair, "pair-fill"));
         v.push((Panel::Layout, "layout-fill"));
         v
     }
@@ -547,6 +548,7 @@ impl Editor {
             Panel::Sound => "Sound",
             Panel::Captions => "Captions",
             Panel::Keys => "Keys",
+            Panel::Pair => "Pair",
             Panel::Layout => "Canvas",
         }
     }
