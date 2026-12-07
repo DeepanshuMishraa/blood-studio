@@ -8,7 +8,7 @@ use crate::store::{self, Capture};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -75,6 +75,94 @@ struct Palette {
 
 pub fn thumb_path(dir: &std::path::Path) -> PathBuf {
     dir.join("thumb.png")
+}
+
+/// Thumbnails being drawn, so the library and editors don't draw the same one twice.
+static DRAWING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Captures whose thumbnail failed to draw, with the edit time it failed at. They are retried
+/// only after the next edit, not on every poll.
+static FAILED: std::sync::Mutex<Vec<(PathBuf, SystemTime)>> = std::sync::Mutex::new(Vec::new());
+
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Whether a capture's thumbnail is missing or older than its last edit.
+fn thumb_stale(dir: &std::path::Path) -> bool {
+    let edited = modified(&store::project_path(dir));
+    let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if failed.iter().any(|(d, at)| d == dir && Some(*at) == edited) {
+        return false;
+    }
+    match (modified(&thumb_path(dir)), edited) {
+        (None, _) => true,
+        (Some(thumb), Some(edited)) => edited > thumb,
+        (Some(_), None) => false,
+    }
+}
+
+/// Redraws the missing or out-of-date thumbnails among `dirs` off the main thread, then evicts
+/// the old images from the image cache so every window shows what the editor last saved.
+pub fn refresh_thumbs(dirs: impl IntoIterator<Item = PathBuf>, cx: &mut App) {
+    let todo: Vec<PathBuf> = {
+        let mut drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
+        let todo: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter(|d| !drawing.contains(d) && thumb_stale(d))
+            .collect();
+        drawing.extend(todo.iter().cloned());
+        todo
+    };
+    if todo.is_empty() {
+        return;
+    }
+    let renderer = cx.global::<AppState>().renderer.clone();
+    cx.spawn(async move |cx| {
+        let drawn = cx
+            .background_spawn(async move {
+                let mut drawn = Vec::new();
+                for dir in todo {
+                    let edited = modified(&store::project_path(&dir));
+                    let ok = store::load(&dir).is_ok_and(|mut p| {
+                        p.appearance.aspect = crate::project::AspectRatio { w: 640, h: 400 };
+                        export::render_still(&renderer, &dir, &p, (640, 400))
+                            .is_ok_and(|pm| pm.save_png(thumb_path(&dir)).is_ok())
+                    });
+                    // Date the thumbnail by the edit it shows, so edits saved while it was
+                    // drawing still make it stale.
+                    if let (true, Some(at)) = (ok, edited) {
+                        let _ = std::fs::File::options()
+                            .write(true)
+                            .open(thumb_path(&dir))
+                            .and_then(|f| f.set_modified(at));
+                    }
+                    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+                    failed.retain(|(d, _)| *d != dir);
+                    match (ok, edited) {
+                        (true, _) => drawn.push(dir.clone()),
+                        (false, Some(at)) => failed.push((dir.clone(), at)),
+                        (false, None) => {}
+                    }
+                    drop(failed);
+                    DRAWING
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|d| *d != dir);
+                }
+                drawn
+            })
+            .await;
+        if drawn.is_empty() {
+            return;
+        }
+        cx.update(|cx| {
+            for dir in drawn {
+                ImageSource::from(thumb_path(&dir)).remove_asset(cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 impl Library {
@@ -184,33 +272,14 @@ impl Library {
             });
         if changed {
             self.captures = fresh;
-            self.make_thumbs(cx);
             cx.notify();
         }
+        // Also redraws thumbnails of captures edited since they were drawn.
+        self.make_thumbs(cx);
     }
 
     fn make_thumbs(&mut self, cx: &mut Context<Self>) {
-        let missing: Vec<PathBuf> = self
-            .captures
-            .iter()
-            .filter(|c| !thumb_path(&c.dir).exists())
-            .map(|c| c.dir.clone())
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        let renderer = cx.global::<AppState>().renderer.clone();
-        std::thread::spawn(move || {
-            for dir in missing {
-                let Ok(mut p) = store::load(&dir) else {
-                    continue;
-                };
-                p.appearance.aspect = crate::project::AspectRatio { w: 640, h: 400 };
-                if let Ok(pm) = export::render_still(&renderer, &dir, &p, (640, 400)) {
-                    let _ = pm.save_png(thumb_path(&dir));
-                }
-            }
-        });
+        refresh_thumbs(self.captures.iter().map(|c| c.dir.clone()), cx);
     }
 
     fn visible(&self) -> Vec<(usize, &Capture)> {
