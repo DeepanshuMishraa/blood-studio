@@ -244,3 +244,22 @@ pub fn show_about() {
     app.activateIgnoringOtherApps(true);
     app.orderFrontStandardAboutPanel(None);
 }
+
+/// Show or hide the Dock icon. Hiding it keeps Cue frontmost so the open window stays put.
+pub fn set_dock_icon(visible: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let policy = if visible {
+        objc2_app_kit::NSApplicationActivationPolicy::Regular
+    } else {
+        objc2_app_kit::NSApplicationActivationPolicy::Accessory
+    };
+    if app.activationPolicy() == policy {
+        return;
+    }
+    app.setActivationPolicy(policy);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}

@@ -486,6 +486,8 @@ pub struct Settings {
     pub auto_copy_screenshot: bool,
     /// Show the live camera bubble before and during a recording when a camera is selected.
     pub camera_preview: bool,
+    /// Show Cue in the Dock. Off keeps it in the menu bar only.
+    pub show_dock_icon: bool,
     /// Screen edge the recording controls sit on.
     pub hud_edge: HudEdge,
     pub theme: ThemePref,
@@ -526,6 +528,7 @@ impl Default for Settings {
             record_keys: true,
             auto_copy_screenshot: true,
             camera_preview: true,
+            show_dock_icon: true,
             hud_edge: HudEdge::Right,
             theme: ThemePref::System,
             caption_styles: vec![],

@@ -118,6 +118,7 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if cx.try_global::<Hotkeys>().is_some() {
         cx.update_global::<Hotkeys, _>(|h, _| h.apply(&snapshot));
     }
+    crate::menubar::set_dock_icon(snapshot.show_dock_icon);
     cx.refresh_windows();
 }
 
@@ -982,6 +983,14 @@ impl SettingsView {
             |s, v| s.camera_preview = v,
             cx,
         );
+        let dock_icon = toggle_row(
+            "dock-icon",
+            "Show in Dock",
+            "Off keeps Cue in the menu bar only.",
+            s.show_dock_icon,
+            |s, v| s.show_dock_icon = v,
+            cx,
+        );
         let mut edge_seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
         for (i, (label, edge)) in [("Left", HudEdge::Left), ("Right", HudEdge::Right)]
             .into_iter()
@@ -1037,7 +1046,7 @@ impl SettingsView {
         v_flex().gap_6().child(Self::group(
             "Capture",
             "Defaults for new captures.",
-            vec![row, auto_copy, cam_preview, edge_row, info],
+            vec![row, auto_copy, cam_preview, dock_icon, edge_row, info],
         ))
     }
 }

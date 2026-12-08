@@ -149,6 +149,7 @@ fn main() {
                 }
                 Err(e) => eprintln!("{e}"),
             }
+            menubar::set_dock_icon(loaded.show_dock_icon);
             cx.set_global(settings::AppSettings {
                 settings: loaded,
                 problem,
