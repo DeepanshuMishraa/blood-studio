@@ -493,6 +493,10 @@ pub struct Settings {
     pub theme: ThemePref,
     /// Caption styles saved from the editor, newest first.
     pub caption_styles: Vec<crate::captions::SavedStyle>,
+    /// Show the teleprompter in the notch while recording.
+    pub prompter_on: bool,
+    /// The teleprompter script, kept between recordings.
+    pub prompter_script: String,
 }
 
 /// App theme. System follows macOS as it changes.
@@ -532,6 +536,8 @@ impl Default for Settings {
             hud_edge: HudEdge::Right,
             theme: ThemePref::System,
             caption_styles: vec![],
+            prompter_on: false,
+            prompter_script: String::new(),
         }
     }
 }

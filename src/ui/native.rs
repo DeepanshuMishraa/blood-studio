@@ -3,7 +3,7 @@
 use block2::RcBlock;
 use futures_channel::oneshot;
 use gpui_kit::Window;
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSSavePanel};
@@ -76,6 +76,91 @@ pub fn cover_screen(window: &Window) {
     }
 }
 
+/// The camera housing at the top of a built-in display, in points.
+#[derive(Clone, Copy, Debug)]
+pub struct Notch {
+    /// CGDirectDisplayID of the screen it is on.
+    pub display: u32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The notch of the first screen that has one.
+pub fn notch() -> Option<Notch> {
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::{NSEdgeInsets, NSRect};
+    let cls = AnyClass::get(c"NSScreen")?;
+    // SAFETY: plain AppKit queries; called on the main thread from window setup.
+    unsafe {
+        let screens: *mut AnyObject = msg_send![cls, screens];
+        if screens.is_null() {
+            return None;
+        }
+        let n: usize = msg_send![screens, count];
+        for i in 0..n {
+            let s: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+            let insets: NSEdgeInsets = msg_send![s, safeAreaInsets];
+            if insets.top <= 0.0 {
+                continue;
+            }
+            let frame: NSRect = msg_send![s, frame];
+            let left: NSRect = msg_send![s, auxiliaryTopLeftArea];
+            let right: NSRect = msg_send![s, auxiliaryTopRightArea];
+            let width = frame.size.width - left.size.width - right.size.width;
+            let desc: *mut AnyObject = msg_send![s, deviceDescription];
+            let key = NSString::from_str("NSScreenNumber");
+            let num: *mut AnyObject = msg_send![desc, objectForKey: &*key];
+            if num.is_null() || width <= 0.0 {
+                continue;
+            }
+            let display: u32 = msg_send![num, unsignedIntValue];
+            return Some(Notch {
+                display,
+                width: width as f32,
+                height: insets.top as f32,
+            });
+        }
+    }
+    None
+}
+
+/// Pin the window to the top centre of its screen, over the menu bar and on every Space
+/// (full-screen apps included). Call after `frameless`.
+pub fn pin_top_center(window: &Window) {
+    use objc2_foundation::NSRect;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: as in `frameless`; geometry and behaviour messages on the main thread.
+    unsafe {
+        let win: *mut AnyObject = msg_send![view, window];
+        if win.is_null() {
+            return;
+        }
+        let screen: *mut AnyObject = msg_send![win, screen];
+        if screen.is_null() {
+            return;
+        }
+        let sf: NSRect = msg_send![screen, frame];
+        let mut f: NSRect = msg_send![win, frame];
+        f.origin.x = sf.origin.x + ((sf.size.width - f.size.width) / 2.0).round();
+        f.origin.y = sf.origin.y + sf.size.height - f.size.height;
+        // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
+        let _: () =
+            msg_send![win, setCollectionBehavior: (1usize << 0) | (1 << 4) | (1 << 6) | (1 << 8)];
+        // Above the menu bar (NSMainMenuWindowLevel is 24).
+        let level: isize = msg_send![win, level];
+        if level < 26 {
+            let _: () = msg_send![win, setLevel: 26isize];
+        }
+        let _: () = msg_send![win, setFrame: f, display: true];
+    }
+}
+
 /// Whether the pointer is over the window right now, asked of AppKit directly. Non-key panels
 /// don't always get the mouse-exit event GPUI's hover tracking relies on.
 pub fn pointer_inside(window: &Window) -> bool {
@@ -118,6 +203,161 @@ pub fn click_through(window: &Window) {
         let win: *mut AnyObject = msg_send![view, window];
         if !win.is_null() {
             let _: () = msg_send![win, setIgnoresMouseEvents: true];
+        }
+    }
+}
+
+/// One step of a shape outline, in view points with the origin at the top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seg {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// Quadratic curve to `to` bending towards `ctrl`.
+    Quad {
+        to: (f32, f32),
+        ctrl: (f32, f32),
+    },
+}
+
+/// CoreGraphics path, only ever passed between AppKit and Core Animation.
+#[repr(C)]
+struct CGPath {
+    _private: [u8; 0],
+}
+// SAFETY: CGPathRef is a pointer to the opaque `struct CGPath`.
+unsafe impl objc2::RefEncode for CGPath {
+    const ENCODING_REF: objc2::Encoding =
+        objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGPath", &[]));
+}
+
+/// System glass behind a GPUI window's content, cut to a shape. Liquid glass
+/// (NSGlassEffectView) on macOS 26 and later, the HUD blur (NSVisualEffectView) before it.
+pub struct Glass {
+    view: Retained<AnyObject>,
+    mask: Retained<AnyObject>,
+    /// View height, to flip top-left shape coordinates into AppKit's bottom-left ones.
+    height: f64,
+}
+
+impl Glass {
+    /// Put glass under `window`'s content, tinted towards black. Shows nothing until `shape`.
+    pub fn behind(window: &Window) -> Option<Glass> {
+        use objc2::runtime::AnyClass;
+        use objc2_foundation::NSRect;
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return None;
+        };
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        let content = appkit.ns_view.as_ptr().cast::<AnyObject>();
+        let color = AnyClass::get(c"NSColor")?;
+        let shape_cls = AnyClass::get(c"CAShapeLayer")?;
+        // SAFETY: as in `frameless`; view setup on the main thread. Every object made here is
+        // retained by `Retained` or by the view hierarchy it joins.
+        unsafe {
+            let parent: *mut AnyObject = msg_send![content, superview];
+            if parent.is_null() {
+                return None;
+            }
+            let frame: NSRect = msg_send![content, frame];
+            let view: Retained<AnyObject> = match AnyClass::get(c"NSGlassEffectView") {
+                Some(cls) => {
+                    let a: Allocated<AnyObject> = msg_send![cls, alloc];
+                    let v: Option<Retained<AnyObject>> = msg_send![a, initWithFrame: frame];
+                    let v = v?;
+                    let tint: *mut AnyObject =
+                        msg_send![color, colorWithWhite: 0.0f64, alpha: 0.55f64];
+                    let _: () = msg_send![&*v, setTintColor: tint];
+                    v
+                }
+                None => {
+                    let cls = AnyClass::get(c"NSVisualEffectView")?;
+                    let a: Allocated<AnyObject> = msg_send![cls, alloc];
+                    let v: Option<Retained<AnyObject>> = msg_send![a, initWithFrame: frame];
+                    let v = v?;
+                    // HUD window material, blending with what's behind the window, always on.
+                    let _: () = msg_send![&*v, setMaterial: 13isize];
+                    let _: () = msg_send![&*v, setBlendingMode: 0isize];
+                    let _: () = msg_send![&*v, setState: 1isize];
+                    v
+                }
+            };
+            let dark = NSString::from_str("NSAppearanceNameDarkAqua");
+            if let Some(cls) = AnyClass::get(c"NSAppearance") {
+                let a: *mut AnyObject = msg_send![cls, appearanceNamed: &*dark];
+                let _: () = msg_send![&*view, setAppearance: a];
+            }
+            let _: () = msg_send![&*view, setWantsLayer: true];
+            // NSViewWidthSizable | NSViewHeightSizable
+            let _: () = msg_send![&*view, setAutoresizingMask: 18usize];
+            let mask: Option<Retained<AnyObject>> = msg_send![shape_cls, layer];
+            let mask = mask?;
+            let layer: *mut AnyObject = msg_send![&*view, layer];
+            if layer.is_null() {
+                return None;
+            }
+            let bounds: NSRect = msg_send![layer, bounds];
+            let _: () = msg_send![&*mask, setFrame: bounds];
+            let _: () = msg_send![layer, setMask: &*mask];
+            // NSWindowBelow
+            let _: () =
+                msg_send![parent, addSubview: &*view, positioned: -1isize, relativeTo: content];
+            Some(Glass {
+                view,
+                mask,
+                height: frame.size.height,
+            })
+        }
+    }
+
+    /// Show the glass only inside the closed outline `segs`.
+    pub fn shape(&self, segs: &[Seg]) {
+        use objc2::runtime::AnyClass;
+        use objc2_foundation::NSPoint;
+        let (Some(bezier), Some(tx)) = (
+            AnyClass::get(c"NSBezierPath"),
+            AnyClass::get(c"CATransaction"),
+        ) else {
+            return;
+        };
+        let at = |(x, y): (f32, f32)| NSPoint::new(f64::from(x), self.height - f64::from(y));
+        // SAFETY: main-thread AppKit and Core Animation calls on objects this struct retains.
+        // NSBezierPath's CGPath (macOS 14+) is valid for the path's lifetime, and the mask
+        // retains it.
+        unsafe {
+            let p: Option<Retained<AnyObject>> = msg_send![bezier, bezierPath];
+            let Some(p) = p else { return };
+            let p = &*p;
+            for s in segs {
+                match *s {
+                    Seg::Move(x, y) => {
+                        let _: () = msg_send![p, moveToPoint: at((x, y))];
+                    }
+                    Seg::Line(x, y) => {
+                        let _: () = msg_send![p, lineToPoint: at((x, y))];
+                    }
+                    Seg::Quad { to, ctrl } => {
+                        let _: () = msg_send![p, curveToPoint: at(to), controlPoint: at(ctrl)];
+                    }
+                }
+            }
+            let _: () = msg_send![p, closePath];
+            let cg: *const CGPath = msg_send![p, CGPath];
+            // Follow the island frame by frame, without Core Animation's implicit fade.
+            let _: () = msg_send![tx, begin];
+            let _: () = msg_send![tx, setDisableActions: true];
+            let _: () = msg_send![&*self.mask, setPath: cg];
+            let _: () = msg_send![tx, commit];
+        }
+    }
+}
+
+impl Drop for Glass {
+    fn drop(&mut self) {
+        // SAFETY: main thread; detaching a view we added.
+        unsafe {
+            let _: () = msg_send![&*self.view, removeFromSuperview];
         }
     }
 }

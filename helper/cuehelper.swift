@@ -16,6 +16,8 @@
 //   transcribe --in AUDIO [--locale en-US]
 //          (on-device speech to text; {"event":"progress","fraction":F} while working, then
 //          {"event":"transcript","locale":"en-US","words":[{"text","start","end"},...]})
+//   listen [--mic ID] [--locale ID] [--hint "words"]   (live microphone transcription until stdin closes;
+//          {"event":"heard","text","final"} and {"event":"level","level"}; see runListen)
 //   camera-stream --camera ID [--size N]        (binary frames on stdout until stdin closes:
 //          "RCAM" u32le side, then side*side*4 BGRA bytes; square, mirrored)
 import AVFoundation
@@ -2201,6 +2203,156 @@ func runTranscribe() async {
     }
 }
 
+// MARK: - listen
+
+/// Microphone samples as PCM buffers, from the same capture path the recorder uses (so any
+/// microphone picked in the bar works, not only the system default).
+final class MicTap: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    let q = DispatchQueue(label: "listen.mic")
+    var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+
+    init(micId: String?) throws {
+        super.init()
+        let device = micId.flatMap { id in micDevices().first(where: { $0.uniqueID == id }) }
+            ?? AVCaptureDevice.default(for: .audio)
+        guard let device else {
+            throw HelperError(message: "No microphone found. Connect one and start the recording again.")
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw HelperError(message: "\(device.localizedName) is busy or unavailable.")
+        }
+        session.addInput(input)
+        let out = AVCaptureAudioDataOutput()
+        out.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: true,
+        ]
+        out.setSampleBufferDelegate(self, queue: q)
+        guard session.canAddOutput(out) else {
+            throw HelperError(message: "Could not read audio from \(device.localizedName).")
+        }
+        session.addOutput(out)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
+        guard let fd = CMSampleBufferGetFormatDescription(sb),
+            let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fd),
+            let fmt = AVAudioFormat(streamDescription: asbd)
+        else { return }
+        let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sb))
+        guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { return }
+        buf.frameLength = frames
+        let st = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sb, at: 0, frameCount: Int32(frames), into: buf.mutableAudioBufferList)
+        if st == noErr { onBuffer?(buf) }
+    }
+}
+
+/// Transcribe the microphone live for the teleprompter until stdin closes. In the Mac's own
+/// language (falling back to en-US) unless --locale says otherwise; --hint lists the script's
+/// words so the recogniser favours them.
+/// Emits {"event":"ready"}, {"event":"heard","text":"...","final":bool} as words come in (a
+/// final result settles its words; a non-final one is the current guess and replaces the last
+/// guess), and {"event":"level","level":0..1} about 20 times a second.
+func runListen() async {
+    guard #available(macOS 26.0, *) else {
+        fail("The teleprompter needs macOS 26 or later to follow your voice.")
+    }
+    let wanted = arg("--locale").map { Locale(identifier: $0) } ?? Locale.current
+    guard SpeechTranscriber.isAvailable else {
+        fail("On-device speech recognition isn't available on this Mac, so the teleprompter can't follow your voice.")
+    }
+    let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
+    let fallback = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US"))
+    guard let locale = supported ?? fallback else {
+        fail("Speech recognition doesn't support \(wanted.identifier), so the teleprompter can't follow your voice.")
+    }
+    let transcriber = SpeechTranscriber(
+        locale: locale,
+        transcriptionOptions: [],
+        reportingOptions: [.volatileResults, .fastResults],
+        attributeOptions: []
+    )
+    do {
+        if let req = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            emit(["event": "progress", "stage": "download", "fraction": 0.0])
+            try await req.downloadAndInstall()
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        else { fail("The speech model reported no audio format it can read.") }
+
+        let mic = try MicTap(micId: arg("--mic"))
+        let (inputs, feed) = AsyncStream<AnalyzerInput>.makeStream()
+        var lastLevel = 0.0
+        var converter: AVAudioConverter?
+        mic.onBuffer = { buf in
+            // Loudness for the notch's meter.
+            if let ch = buf.floatChannelData?[0] {
+                var sum: Float = 0
+                for i in 0..<Int(buf.frameLength) { sum += ch[i] * ch[i] }
+                let rms = sqrt(sum / Float(buf.frameLength))
+                let db = 20 * log10(max(rms, 1e-6))
+                let t = now()
+                if t - lastLevel > 0.05 {
+                    lastLevel = t
+                    emit(["event": "level", "level": Double(max(0, min(1, (db + 55) / 45)))])
+                }
+            }
+            if converter?.inputFormat != buf.format {
+                converter = AVAudioConverter(from: buf.format, to: format)
+            }
+            guard let conv = converter else { return }
+            let ratio = format.sampleRate / buf.format.sampleRate
+            let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 64
+            guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: cap) else { return }
+            var given = false
+            var err: NSError?
+            conv.convert(to: out, error: &err) { _, status in
+                if given {
+                    status.pointee = .noDataNow
+                    return nil
+                }
+                given = true
+                status.pointee = .haveData
+                return buf
+            }
+            if err == nil, out.frameLength > 0 { feed.yield(AnalyzerInput(buffer: out)) }
+        }
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        if let hint = arg("--hint") {
+            let ctx = AnalysisContext()
+            ctx.contextualStrings[.general] = hint.split(separator: " ").map(String.init)
+            try await analyzer.setContext(ctx)
+        }
+        // Load the model now, so the first words aren't held up by it.
+        try await analyzer.prepareToAnalyze(in: format)
+        let collect = Task {
+            for try await result in transcriber.results {
+                let text = String(result.text.characters)
+                emit(["event": "heard", "text": text, "final": result.isFinal])
+            }
+        }
+        try await analyzer.start(inputSequence: inputs)
+        mic.session.startRunning()
+        emit(["event": "ready"])
+
+        await awaitStop(pause: {}, resume: {})
+        mic.session.stopRunning()
+        feed.finish()
+        await analyzer.cancelAndFinishNow()
+        collect.cancel()
+    } catch let e as HelperError {
+        fail(e.message)
+    } catch {
+        fail("The teleprompter couldn't listen: \(error.localizedDescription)")
+    }
+}
+
 // MARK: - main
 
 @main
@@ -2224,6 +2376,7 @@ struct Main {
         case "phone-watch": await runPhoneWatch()
         case "warm-vision": runWarmVision()
         case "transcribe": await runTranscribe()
+        case "listen": await runListen()
         default: fail("Usage: cue-helper list|screenshot|record|segment|camera-preview")
         }
     }

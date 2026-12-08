@@ -16,6 +16,7 @@ mod pair;
 mod phone;
 mod preview;
 mod project;
+mod prompter;
 mod render;
 mod resources;
 mod screens;

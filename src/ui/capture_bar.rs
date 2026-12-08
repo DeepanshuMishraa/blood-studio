@@ -121,8 +121,13 @@ pub struct CaptureBar {
     /// The device picked from the list; the first connected one when unset or unplugged.
     phone: Option<String>,
     phone_watch: Option<PhoneWatch>,
+    /// The teleprompter script sheet above the bar is open.
+    prompter_open: bool,
+    prompter_on: bool,
+    script: Entity<gpui_kit::component::input::TextareaState>,
     focus: FocusHandle,
     _web_enter: Subscription,
+    _script_change: Subscription,
 }
 
 impl CaptureBar {
@@ -139,6 +144,34 @@ impl CaptureBar {
                 let url = state.read(cx).value().to_string();
                 this.begin_web(url, window, cx);
             }
+        });
+        let (prompter_on, saved_script) = cx
+            .try_global::<AppSettings>()
+            .map(|s| (s.settings.prompter_on, s.settings.prompter_script.clone()))
+            .unwrap_or_default();
+        let script = cx.new(|cx| {
+            gpui_kit::component::input::TextareaState::new(window, cx)
+                .placeholder("Paste or type what you'll say. The words light up as you speak them.")
+                .default_value(saved_script)
+        });
+        // The script is saved as it is typed; a first script switches the teleprompter on.
+        let script_change = cx.subscribe(&script, |this, state, ev, cx| {
+            if !matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                return;
+            }
+            let text = state.read(cx).value().to_string();
+            let had = cx
+                .try_global::<AppSettings>()
+                .is_some_and(|s| !s.settings.prompter_script.trim().is_empty());
+            if !had && !text.trim().is_empty() {
+                this.prompter_on = true;
+            }
+            let on = this.prompter_on;
+            super::settings::update_settings(cx, |s| {
+                s.prompter_script = text;
+                s.prompter_on = on;
+            });
+            cx.notify();
         });
         let (timer, system_audio, keys) = cx
             .try_global::<AppSettings>()
@@ -173,8 +206,12 @@ impl CaptureBar {
             phones_known: false,
             phone: None,
             phone_watch: None,
+            prompter_open: false,
+            prompter_on,
+            script,
             focus: cx.focus_handle(),
             _web_enter: web_enter,
+            _script_change: script_change,
         };
         bar.refresh_devices(cx);
         if mode == CaptureMode::Phone {
@@ -341,6 +378,7 @@ impl CaptureBar {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.mode = mode;
                 this.menu = None;
+                this.prompter_open &= mode == CaptureMode::Video;
                 this.sync_bubble(cx);
                 if mode == CaptureMode::Web {
                     window.focus(&this.web_input.read(cx).focus_handle(cx), cx);
@@ -1058,6 +1096,15 @@ impl Render for CaptureBar {
                                     cx.notify();
                                 },
                             ))
+                            .child(self.icon_btn(
+                                "b-prompter",
+                                "scroll-text",
+                                "Teleprompter",
+                                self.prompter_live(cx),
+                                self.prompter_open,
+                                cx,
+                                |this, window, cx| this.toggle_prompter(window, cx),
+                            ))
                     })
                     .when(self.mode != CaptureMode::Web, |d| {
                         d.child(vdiv())
@@ -1176,6 +1223,12 @@ impl Render for CaptureBar {
             .pb(px(12.))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
+                    if this.prompter_open {
+                        this.prompter_open = false;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                        return;
+                    }
                     if this.menu.is_some() {
                         this.menu = None;
                         cx.notify();
@@ -1206,6 +1259,9 @@ impl Render for CaptureBar {
                         |d, t| d.opacity(t).mb(px(10.0 - 6.0 * (1.0 - t))),
                     )
             }))
+            .when(self.prompter_open && video, |d| {
+                d.child(self.prompter_sheet(cx))
+            })
             // The console rises and settles, landing a touch past its rest point.
             .child(bar.with_animation(
                 "bar-in",
@@ -1226,6 +1282,143 @@ fn selection_veil(on: bool, open: bool) -> super::motion::Veil {
 }
 
 impl CaptureBar {
+    /// The teleprompter will show while recording: switched on, with words to read.
+    fn prompter_live(&self, cx: &App) -> bool {
+        self.prompter_on && !self.script.read(cx).value().trim().is_empty()
+    }
+
+    fn toggle_prompter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompter_open = !self.prompter_open;
+        self.menu = None;
+        if self.prompter_open {
+            window.focus(&self.script.read(cx).focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// The script sheet: rises out of the bar to take what you'll say.
+    fn prompter_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let text = self.script.read(cx).value();
+        let words = text.split_whitespace().count();
+        let on = self.prompter_on;
+        let length = match words {
+            0 => "No script yet".to_string(),
+            n => {
+                // Speaking pace: about 150 words a minute.
+                let secs = (n as f32 / 150.0 * 60.0).round() as u32;
+                format!(
+                    "{n} word{} · about {}:{:02}",
+                    if n == 1 { "" } else { "s" },
+                    secs / 60,
+                    secs % 60
+                )
+            }
+        };
+        let header = h_flex()
+            .h(px(36.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(icon("scroll-text", 15.0, TEXT))
+                    .child(
+                        div()
+                            .text_size(px(T_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT))
+                            .child("Teleprompter"),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(T_SMALL))
+                            .text_color(c(FAINT))
+                            .child(length),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .id("prompter-on")
+                    .h(px(30.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(px(R_CONTROL - 2.))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .child(veil(R_CONTROL - 2., Hover::Raise))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(if on { TEXT } else { MUTED }))
+                            .child("Show while recording"),
+                    )
+                    .child(switch("prompter-switch", on))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prompter_on = !this.prompter_on;
+                        let on = this.prompter_on;
+                        super::settings::update_settings(cx, |s| s.prompter_on = on);
+                        cx.notify();
+                    })),
+            );
+        let field = div()
+            .id("prompter-script")
+            .h(px(172.))
+            .mx(px(4.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(R_CONTROL))
+            .sunken()
+            // This window has no kit Root to set a default text colour.
+            .text_color(c(TEXT))
+            .text_size(px(T_BODY))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.script.read(cx).focus_handle(cx), cx);
+                }),
+            )
+            .child(
+                gpui_kit::component::input::Textarea::new(&self.script)
+                    .appearance(false)
+                    .h_full(),
+            );
+        let footer = h_flex()
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(7.))
+            .items_center()
+            .child(icon("mic", 12.0, FAINT))
+            .child(
+                div()
+                    .text_size(px(T_SMALL))
+                    .text_color(c(FAINT))
+                    .child("Shows in the notch and follows your voice. Never in the recording."),
+            );
+        v_flex()
+            .id("prompter-sheet")
+            .w(px(540.))
+            .mb(px(10.))
+            .p(px(6.))
+            .rounded(px(R_SHEET))
+            .overlaid(BAR_BASE)
+            .child(header)
+            .child(field)
+            .child(footer)
+            .with_animation(
+                "sheet-in",
+                Animation::new(Duration::from_millis(280)).with_easing(ease_out_quint()),
+                |d, t| d.opacity(t).mb(px(10.0 - 16.0 * (1.0 - t))),
+            )
+    }
+
     fn begin_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let url = url.trim().to_string();
         if url.is_empty() {
@@ -1708,6 +1901,7 @@ fn run_recording(target: Target, opts: RecordOptions, cx: &mut App) {
             Ok(rec) => {
                 let _ = cx.update(|cx| {
                     crate::sound::play(crate::settings::SoundEvent::RecordingStarted, cx);
+                    open_prompter(opts.mic.clone(), cx);
                     open_hud(rec, dir, target, opts, cx)
                 });
             }
@@ -1718,6 +1912,17 @@ fn run_recording(target: Target, opts: RecordOptions, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Show the teleprompter when it is on and has a script.
+fn open_prompter(mic: Option<String>, cx: &mut App) {
+    let Some(s) = cx.try_global::<AppSettings>().map(|s| &s.settings) else {
+        return;
+    };
+    if s.prompter_on {
+        let script = s.prompter_script.clone();
+        super::prompter::open(&script, mic, cx);
+    }
 }
 
 /// The live recording HUD, so a global shortcut can stop it.
@@ -1891,6 +2096,7 @@ impl Hud {
     /// Close the HUD window and stop the camera feed.
     fn close(handle: AnyWindowHandle, cx: &mut AsyncApp) {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let _ = cx.update(super::prompter::close);
         let _ = cx.update(super::camera_bubble::release_feed);
     }
 
@@ -1956,7 +2162,10 @@ impl Hud {
             HudPhase::Busy => return,
         };
         match res {
-            Ok(p) => self.phase = p,
+            Ok(p) => {
+                super::prompter::set_paused(matches!(p, HudPhase::Paused { .. }), cx);
+                self.phase = p;
+            }
             Err(e) => super::toast::error(e.to_string(), cx),
         }
         cx.notify();
@@ -1991,6 +2200,7 @@ impl Hud {
                         h.started = Instant::now();
                         h.paused_total = Duration::ZERO;
                         h.phase = HudPhase::Recording;
+                        super::prompter::restart(cx);
                         crate::sound::play(crate::settings::SoundEvent::RecordingStarted, cx);
                         cx.notify();
                     });
@@ -2219,7 +2429,7 @@ pub fn open_capture_bar_with(mode: CaptureMode, cx: &mut App) {
         return;
     };
     let b = d.bounds();
-    let (w, h) = (860.0, 380.0);
+    let (w, h) = (860.0, 420.0);
     let origin = point(
         b.origin.x + b.size.width / 2.0 - px(w / 2.0),
         b.origin.y + b.size.height - px(h + 16.0),

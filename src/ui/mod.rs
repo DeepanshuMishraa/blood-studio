@@ -273,6 +273,7 @@ pub mod overlays;
 pub mod pair_panel;
 pub mod picker;
 pub mod preview_card;
+pub mod prompter;
 pub mod settings;
 pub mod stage;
 pub mod style;
