@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 /// One whitespace-separated piece of the script.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,11 @@ impl Script {
 
     pub fn is_empty(&self) -> bool {
         self.spoken.is_empty()
+    }
+
+    /// Spoken words in the script.
+    pub fn len(&self) -> usize {
+        self.spoken.len()
     }
 
     /// The script's distinct words, punctuation trimmed, for the recogniser to favour.
@@ -276,6 +282,85 @@ impl Tracker {
         let changed = next != self.pos;
         self.pos = next;
         changed
+    }
+}
+
+/// Where to show the speaker, which is ahead of where recognition has them. Words are
+/// recognised about `LAG` after they're spoken, so while the speaker keeps talking the place
+/// runs that far ahead at their own pace. A lead holds through a pause while recognition
+/// catches up, and is dropped if recognition never confirms it (an aside, a fumble).
+#[derive(Clone, Debug, Default)]
+pub struct Pace {
+    /// Recent moves of the recognised place: when, and to where.
+    moves: std::collections::VecDeque<(Instant, usize)>,
+    shown: usize,
+    /// When the lead last grew.
+    led_at: Option<Instant>,
+}
+
+impl Pace {
+    /// How far recognition trails speech, measured with the helper's dictation model.
+    const LAG: f32 = 0.5;
+    const MAX_LEAD: usize = 2;
+    /// Moves this recent set the speaking rate.
+    const WINDOW: Duration = Duration::from_secs(3);
+    /// No recognised word for this long: the speaker isn't reading on, so don't lead.
+    const STALE: Duration = Duration::from_millis(900);
+    /// A lead recognition hasn't reached in this long was wrong.
+    const HOLD: Duration = Duration::from_millis(1200);
+
+    /// The place to show, given the recognised place `pos`, whether the microphone hears a
+    /// voice right now, and the script's `len` spoken words.
+    pub fn update(&mut self, pos: usize, voiced: bool, now: Instant, len: usize) -> usize {
+        let last = self.moves.back().map(|&(_, p)| p);
+        if last != Some(pos) {
+            if last.is_some_and(|l| pos < l) {
+                // Went back: start over from there.
+                self.moves.clear();
+                self.shown = pos;
+                self.led_at = None;
+            }
+            self.moves.push_back((now, pos));
+        }
+        while self
+            .moves
+            .front()
+            .is_some_and(|&(t, _)| now.duration_since(t) > Self::WINDOW)
+            && self.moves.len() > 1
+        {
+            self.moves.pop_front();
+        }
+        let fresh = self
+            .moves
+            .back()
+            .is_some_and(|&(t, _)| now.duration_since(t) < Self::STALE);
+        if voiced && fresh {
+            let target = (pos + self.lead()).min(len);
+            if target > self.shown {
+                self.shown = target;
+                self.led_at = Some(now);
+            }
+        }
+        let unconfirmed = self
+            .led_at
+            .is_none_or(|t| now.duration_since(t) > Self::HOLD);
+        if self.shown < pos || unconfirmed {
+            self.shown = pos;
+        }
+        self.shown
+    }
+
+    /// Words the speaker is ahead of recognition, from their recent rate.
+    fn lead(&self) -> usize {
+        let (Some(&(t0, p0)), Some(&(t1, p1))) = (self.moves.front(), self.moves.back()) else {
+            return 0;
+        };
+        let span = t1.duration_since(t0).as_secs_f32();
+        if span < 0.4 || p1 <= p0 {
+            return 0;
+        }
+        let rate = (p1 - p0) as f32 / span;
+        ((rate * Self::LAG).round() as usize).min(Self::MAX_LEAD)
     }
 }
 
@@ -530,6 +615,82 @@ mod tests {
         );
         let steps = s.keys().position(|k| k == "steps").expect("steps");
         assert_eq!(p, steps + 1);
+    }
+
+    #[test]
+    fn follows_a_dictation_stream() {
+        // As the helper's dictation model reported `say` reading the script: one unpunctuated
+        // guess that grows a word at a time, numbers spelled out.
+        let s = Script::parse(SCRIPT);
+        let (mut t, mut h) = (Tracker::default(), Hearing::default());
+        let said = "Hello everyone and welcome to Q today I will show you how to record your screen in three easy step steps the first step is to open the cap capture";
+        let words: Vec<&str> = said.split(' ').collect();
+        for n in 1..=words.len() {
+            h.apply(&words[..n].join(" "), false);
+            t.follow(&s, &h);
+        }
+        let capture = s.keys().position(|k| k == "capture").expect("capture");
+        assert_eq!(t.pos, capture + 1);
+    }
+
+    /// Feed `pace` the recognised place `pos` at `ms` milliseconds.
+    fn at(pace: &mut Pace, t0: Instant, ms: u64, pos: usize, voiced: bool) -> usize {
+        pace.update(pos, voiced, t0 + Duration::from_millis(ms), 100)
+    }
+
+    #[test]
+    fn pace_leads_while_speaking_steadily() {
+        let (mut p, t0) = (Pace::default(), Instant::now());
+        // A first word gives no rate yet, so no lead.
+        assert_eq!(at(&mut p, t0, 0, 1, true), 1);
+        // ~3 words a second: recognition trails by ~1.5 words, so the place shows 1-2 on.
+        for (i, ms) in [330, 660, 1000, 1330].into_iter().enumerate() {
+            at(&mut p, t0, ms, i + 2, true);
+        }
+        let shown = at(&mut p, t0, 1340, 5, true);
+        assert!((6..=7).contains(&shown), "shown {shown}");
+    }
+
+    #[test]
+    fn pace_holds_its_lead_when_the_speaker_stops_then_recognition_catches_up() {
+        let (mut p, t0) = (Pace::default(), Instant::now());
+        for (i, ms) in [0, 330, 660, 1000, 1330].into_iter().enumerate() {
+            at(&mut p, t0, ms, i + 1, true);
+        }
+        let led = at(&mut p, t0, 1340, 5, true);
+        assert!(led > 5);
+        // Silence: the place doesn't jump back while recognition finishes the last words.
+        assert_eq!(at(&mut p, t0, 1500, 5, false), led);
+        assert_eq!(at(&mut p, t0, 1700, led, false), led);
+    }
+
+    #[test]
+    fn pace_drops_a_lead_recognition_never_confirms() {
+        let (mut p, t0) = (Pace::default(), Instant::now());
+        for (i, ms) in [0, 330, 660, 1000, 1330].into_iter().enumerate() {
+            at(&mut p, t0, ms, i + 1, true);
+        }
+        assert!(at(&mut p, t0, 1340, 5, true) > 5);
+        // An aside: the voice goes on but no script word follows.
+        assert_eq!(at(&mut p, t0, 3000, 5, true), 5);
+    }
+
+    #[test]
+    fn pace_follows_the_speaker_back() {
+        let (mut p, t0) = (Pace::default(), Instant::now());
+        for (i, ms) in [0, 330, 660, 1000].into_iter().enumerate() {
+            at(&mut p, t0, ms, i + 10, true);
+        }
+        assert_eq!(at(&mut p, t0, 1100, 2, true), 2);
+    }
+
+    #[test]
+    fn pace_stops_at_the_end_of_the_script() {
+        let (mut p, t0) = (Pace::default(), Instant::now());
+        for (i, ms) in [0, 200, 400, 600].into_iter().enumerate() {
+            p.update(i + 7, true, t0 + Duration::from_millis(ms), 10);
+        }
+        assert_eq!(p.update(10, true, t0 + Duration::from_millis(800), 10), 10);
     }
 
     #[test]

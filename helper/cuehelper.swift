@@ -2263,18 +2263,19 @@ func runListen() async {
         fail("The teleprompter needs macOS 26 or later to follow your voice.")
     }
     let wanted = arg("--locale").map { Locale(identifier: $0) } ?? Locale.current
-    guard SpeechTranscriber.isAvailable else {
-        fail("On-device speech recognition isn't available on this Mac, so the teleprompter can't follow your voice.")
-    }
-    let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
-    let fallback = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US"))
+    let supported = await DictationTranscriber.supportedLocale(equivalentTo: wanted)
+    let fallback = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US"))
     guard let locale = supported ?? fallback else {
         fail("Speech recognition doesn't support \(wanted.identifier), so the teleprompter can't follow your voice.")
     }
-    let transcriber = SpeechTranscriber(
+    // The dictation model, not SpeechTranscriber: measured on the same audio, it reports a new
+    // word about every 0.25 s, ~0.6 s after it's spoken, where SpeechTranscriber (even with
+    // .fastResults) batches words into ~1 s bursts that trail speech by over a second.
+    let transcriber = DictationTranscriber(
         locale: locale,
+        contentHints: [],
         transcriptionOptions: [],
-        reportingOptions: [.volatileResults, .fastResults],
+        reportingOptions: [.volatileResults, .frequentFinalization],
         attributeOptions: []
     )
     do {

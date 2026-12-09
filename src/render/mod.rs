@@ -546,7 +546,7 @@ impl Renderer {
                     (flat.focus(f), flat.dev0)
                 }
             });
-            let cam = Cam::new(area, focus, scene.aim, scene.zoom);
+            let cam = Cam::new(area, focus, scene.aim, scene.zoom, scene.zoom_amount);
             (area, screen, mockup, cam)
         });
         if let Some((area, _, _, cam)) = &framed
@@ -566,7 +566,7 @@ impl Renderer {
                     quality: FilterQuality::Bilinear,
                     ..PixmapPaint::default()
                 },
-                cam.transform(),
+                cam.within(*area).transform(),
                 clip.as_ref(),
             );
         }
@@ -1966,17 +1966,33 @@ impl Cam {
     /// Frames `focus` (canvas pixels before the zoom, on the frame `dev`) the way `aim` says.
     /// Either way the pan stops where the frame meets the canvas edge, not where the padding
     /// does, so a corner can always be brought flush with the canvas corner.
-    fn new(area: R, focus: Option<((f32, f32), R)>, aim: Aim, zoom: f32) -> Cam {
+    /// `amount` (0..1) is how far into the zoom's ease the scene is.
+    fn new(area: R, focus: Option<((f32, f32), R)>, aim: Aim, zoom: f32, amount: f32) -> Cam {
         let z = zoom.max(1.0);
         let pivot = (area.cx(), area.cy());
         // Pan along one axis that puts point `f` of the frame span (dev_pos, dev_len) at the
         // aimed spot of the area span (area_pos, area_len).
         let pan = |f: f32, dev_pos: f32, dev_len: f32, area_pos: f32, area_len: f32, pivot: f32| {
+            // A frame smaller than the area along this axis (a window's short side) can only
+            // slide within it, and must be back in the middle by the time it fills it.
+            let inside = dev_len * z < area_len;
+            let (a, b) = pan_room(dev_pos, dev_len, area_pos, area_len, z, pivot);
+            let held = (a + b) / 2.0;
             let t = match aim {
+                // Centring can't be done inside the area without sliding the frame toward the
+                // focus and back again as it grows, so the frame holds the middle until it fills.
+                Aim::Centre if inside => return held,
                 Aim::Centre => pivot - f,
                 Aim::Place => {
                     let u = ((f - dev_pos) / dev_len.max(1e-6)).clamp(0.0, 1.0);
-                    (area_pos + u * area_len - pivot) / z + pivot - f
+                    let to = (area_pos + u * area_len - pivot) / z + pivot - f;
+                    // Slide toward the placed spot with the ease instead of jumping there on the
+                    // zoom's first frame.
+                    if inside {
+                        held + (to - held) * amount.clamp(0.0, 1.0)
+                    } else {
+                        to
+                    }
                 }
             };
             clamp_pan(t, dev_pos, dev_len, area_pos, area_len, z, pivot)
@@ -1992,6 +2008,20 @@ impl Cam {
 
     fn is_identity(&self) -> bool {
         self.z <= 1.0
+    }
+
+    /// This camera kept from panning past `area`, so the background magnified with the scene
+    /// always covers it. Without this, a frame sliding into a corner dragged the background
+    /// with it and bared the unzoomed background along the far edge.
+    fn within(&self, area: R) -> Cam {
+        let (px, py) = self.pivot;
+        Cam {
+            t: (
+                clamp_pan(self.t.0, area.x, area.w, area.x, area.w, self.z, px),
+                clamp_pan(self.t.1, area.y, area.h, area.y, area.h, self.z, py),
+            ),
+            ..*self
+        }
     }
 
     fn rect(&self, r: R) -> R {
@@ -2138,13 +2168,26 @@ fn clamp_pan(
     z: f32,
     pivot: f32,
 ) -> f32 {
-    // Edge positions after transform: pivot + (edge + t - pivot) * z.
-    // `a`: the device's far edge meets the area's far edge. `b`: its near edge meets the near
-    // edge. A device larger than the area pans between them and always covers it; a smaller
-    // one pans between them and always stays inside it.
-    let a = (area_pos + area_len - pivot) / z + pivot - (dev_pos + dev_len);
-    let b = (area_pos - pivot) / z + pivot - dev_pos;
+    let (a, b) = pan_room(dev_pos, dev_len, area_pos, area_len, z, pivot);
     t.clamp(a.min(b), a.max(b))
+}
+
+/// The pans at which the device's far edge meets the area's far edge, and its near edge the
+/// near edge. A device larger than the area pans between them and always covers it; a smaller
+/// one pans between them and always stays inside it.
+fn pan_room(
+    dev_pos: f32,
+    dev_len: f32,
+    area_pos: f32,
+    area_len: f32,
+    z: f32,
+    pivot: f32,
+) -> (f32, f32) {
+    // Edge positions after transform: pivot + (edge + t - pivot) * z.
+    (
+        (area_pos + area_len - pivot) / z + pivot - (dev_pos + dev_len),
+        (area_pos - pivot) / z + pivot - dev_pos,
+    )
 }
 
 fn rotate_quad(w: f64, h: f64, rx: f64, ry: f64, rz: f64) -> [(f64, f64); 4] {
@@ -2712,6 +2755,59 @@ mod tests {
         );
     }
 
+    /// A 16:9 area holding a narrow window (a recorded app window) centred in it, and a focus
+    /// left of the window's middle.
+    fn window_in_area() -> (R, R, (f32, f32)) {
+        let area = R::new(0.0, 0.0, 1600.0, 900.0);
+        let dev = R::new(500.0, 50.0, 600.0, 800.0);
+        (area, dev, (560.0, 450.0))
+    }
+
+    #[test]
+    fn following_zoom_on_a_window_never_doubles_back() {
+        // Zooming in on a window narrower than the canvas used to slide it toward the focus,
+        // back to the middle as it grew to fill the width, then out again.
+        let (area, dev, f) = window_in_area();
+        let mut last = 0.0f32;
+        for i in 0..=200 {
+            let z = 1.0 + i as f32 * 0.01;
+            let amount = (z - 1.0).min(1.0);
+            let t = Cam::new(area, Some((f, dev)), Aim::Centre, z, amount).t.0;
+            assert!(t >= last - 1e-3, "pan went back from {last} to {t} at {z}x");
+            last = t;
+        }
+        assert!(last > 0.0, "the focus is never brought toward the middle");
+    }
+
+    #[test]
+    fn zoom_on_a_window_starts_from_rest() {
+        let (area, dev, f) = window_in_area();
+        for aim in [Aim::Centre, Aim::Place] {
+            let cam = Cam::new(area, Some((f, dev)), aim, 1.001, 0.001);
+            assert!(
+                cam.t.0.abs() < 1.0 && cam.t.1.abs() < 1.0,
+                "{aim:?} jumped to {:?}",
+                cam.t
+            );
+        }
+    }
+
+    #[test]
+    fn zoomed_background_always_covers_the_area() {
+        let (area, dev, _) = window_in_area();
+        for z in [1.05, 1.2, 1.5, 2.0, 3.0] {
+            let cam = Cam::new(area, Some(((dev.x, dev.y), dev)), Aim::Place, z, 1.0);
+            let bg = cam.within(area).rect(area);
+            assert!(
+                bg.x <= 1e-3
+                    && bg.y <= 1e-3
+                    && bg.x + bg.w >= area.w - 1e-3
+                    && bg.y + bg.h >= area.h - 1e-3,
+                "background bared the canvas at {z}x: {bg:?}"
+            );
+        }
+    }
+
     #[test]
     fn placed_zoom_at_a_corner_reaches_that_corner() {
         // A placed focus on the frame's top-left corner brings the frame's corner flush with
@@ -2726,6 +2822,8 @@ mod tests {
             scene.zoom = zoom;
             scene.focus = Some((0.0, 0.0));
             scene.aim = Aim::Place;
+            // Fully eased in, as on a block's plateau.
+            scene.zoom_amount = 1.0;
             renderer()
                 .compose(
                     &p,

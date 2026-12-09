@@ -3,7 +3,7 @@
 //! it out (see `native::frameless`).
 
 use super::*;
-use crate::prompter::{Heard, Hearing, Listener, Script, Tracker};
+use crate::prompter::{Heard, Hearing, Listener, Pace, Script, Tracker};
 use gpui_kit::component::h_flex;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,9 @@ const CLOSE: Duration = Duration::from_millis(360);
 const GLIDE: Duration = Duration::from_millis(160);
 const LIGHT: Duration = Duration::from_millis(120);
 const FRAME: Duration = Duration::from_millis(16);
+/// Microphone level that counts as a voice, and how long one counts after it.
+const VOICE: f32 = 0.3;
+const VOICE_HOLD: Duration = Duration::from_millis(300);
 /// Extra window height below the island, for its overshoot as it opens.
 const OVERSHOOT: f32 = 16.0;
 
@@ -103,6 +106,11 @@ enum Listen {
 pub struct Prompter {
     script: Script,
     tracker: Tracker,
+    /// Where the caret shows the speaker, a little ahead of `tracker` while they talk.
+    pace: Pace,
+    shown: usize,
+    /// When the microphone last heard a voice.
+    voiced_at: Option<Instant>,
     hearing: Hearing,
     listener: Option<Listener>,
     listen: Listen,
@@ -186,6 +194,9 @@ pub fn open(text: &str, mic: Option<String>, cx: &mut App) {
         cx.new(|_| Prompter {
             script,
             tracker: Tracker::default(),
+            pace: Pace::default(),
+            shown: 0,
+            voiced_at: None,
             hearing: Hearing::default(),
             listener: listener.take().flatten(),
             listen,
@@ -265,6 +276,8 @@ pub fn restart(cx: &mut App) {
     if let Some(h) = active(cx) {
         let _ = h.update(cx, |p, _, _| {
             p.tracker = Tracker::default();
+            p.pace = Pace::default();
+            p.shown = 0;
             p.hearing.clear();
             p.lit.iter_mut().for_each(|l| *l = None);
             p.clock = Duration::ZERO;
@@ -294,7 +307,12 @@ impl Prompter {
             match h {
                 Heard::Ready => self.listen = Listen::Live,
                 Heard::Downloading => self.listen = Listen::Downloading,
-                Heard::Level(l) => self.heard_level = if self.paused { 0.0 } else { l },
+                Heard::Level(l) => {
+                    self.heard_level = if self.paused { 0.0 } else { l };
+                    if self.heard_level > VOICE {
+                        self.voiced_at = Some(Instant::now());
+                    }
+                }
                 Heard::Failed(m) => {
                     self.listen = Listen::Failed(m);
                     self.listener = None;
@@ -311,6 +329,13 @@ impl Prompter {
         }
         if moved {
             self.light_to(self.script.read_tokens(self.tracker.pos));
+        }
+        let voiced = self.voiced_at.is_some_and(|t| t.elapsed() < VOICE_HOLD);
+        let shown = self
+            .pace
+            .update(self.tracker.pos, voiced, Instant::now(), self.script.len());
+        if moved || shown != self.shown {
+            self.shown = shown;
             self.sync_targets();
         }
         // Meter: quick to rise, slow to fall.
@@ -337,7 +362,7 @@ impl Prompter {
 
     /// The token the speaker says next, if any is left.
     fn next_token(&self) -> Option<usize> {
-        let read = self.script.read_tokens(self.tracker.pos);
+        let read = self.script.read_tokens(self.shown);
         (read..self.script.tokens.len()).find(|&i| !self.script.tokens[i].key.is_empty())
     }
 

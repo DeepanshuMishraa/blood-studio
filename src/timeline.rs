@@ -45,7 +45,7 @@ impl BlockEffect {
     fn lerp(a: BlockEffect, b: BlockEffect, k: f32) -> BlockEffect {
         let l = |x: f32, y: f32| x + (y - x) * k;
         BlockEffect {
-            zoom: l(a.zoom, b.zoom),
+            zoom: a.zoom.max(1e-3) * (b.zoom.max(1e-3) / a.zoom.max(1e-3)).powf(k),
             focus: match (a.focus, b.focus) {
                 (Some(fa), Some(fb)) => Some((l(fa.0, fb.0), l(fa.1, fb.1))),
                 (f, None) | (None, f) => f,
@@ -179,7 +179,9 @@ fn block_effect(p: &Project, tracks: &Tracks, t: f64) -> BlockEffect {
     // Weighted average across overlapping blocks, then faded in by the ease amount.
     let k = amount / wsum;
     BlockEffect {
-        zoom: 1.0 + (scale / wsum - 1.0) * amount,
+        // Geometric, so the zoom moves at an even pace to the eye: halfway to 2x is 1.41x,
+        // not 1.5x. A linear blend rushes the start of a zoom in and the end of a zoom out.
+        zoom: (scale / wsum).max(1e-3).powf(amount),
         focus: has_focus.then(|| (fx / wsum, fy / wsum)),
         aim: if placed_w * 2.0 > focus_w {
             Aim::Place
@@ -558,10 +560,24 @@ mod tests {
 
     #[test]
     fn linear_easing_is_halfway_halfway_through_the_ramp() {
+        // Halfway in magnification: 1x to 2x passes √2, where each step looks the same size.
         let mut p = rec();
         p.zoom.blocks[0].easing = Easing::Linear;
         let z = scene_at(&p, &Tracks::default(), 2.4).0.zoom;
-        assert!((z - 1.5).abs() < 1e-3, "zoom {z}");
+        assert!((z - 2f32.sqrt()).abs() < 1e-3, "zoom {z}");
+    }
+
+    #[test]
+    fn zoom_in_and_out_move_at_the_same_pace() {
+        // Each frame's step in magnification ratio mirrors between the ease in and the ease out.
+        let mut p = rec();
+        p.zoom.blocks[0].easing = Easing::Linear;
+        let t = Tracks::default();
+        let z = |s: f64| scene_at(&p, &t, s).0.zoom;
+        let (into, out) = (z(2.2) / z(2.1), z(5.8) / z(5.9));
+        assert!((into - out).abs() < 1e-4, "in {into} out {out}");
+        let (early, late) = (z(2.1) / z(2.0), z(2.7) / z(2.6));
+        assert!((early - late).abs() < 1e-4, "early {early} late {late}");
     }
 
     #[test]
