@@ -680,19 +680,61 @@ pub fn webshot(url: &str, out: &Path, opt: &WebOptions) -> Result<(u32, u32), Me
     ))
 }
 
-/// Run person segmentation over a camera video; writes the raw mask file.
-pub fn segment(camera: &Path, out: &Path) -> Result<(), MediaError> {
-    let o = helper_cmd()?
+/// Run person segmentation over a camera video; writes the raw mask file. `on_frames` hears
+/// how many of the camera's frames are done, and of how many (estimated). Setting `cancel`
+/// stops the helper and returns `Ok(false)`; the mask file is then not written. One runs at a
+/// time: a second call for the same file waits and finds the first one's mask.
+pub fn segment(
+    camera: &Path,
+    out: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_frames: &mut dyn FnMut(u64, u64),
+) -> Result<bool, MediaError> {
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if MaskTrack::load(out).is_some() {
+        return Ok(true);
+    }
+    let total = probe(camera)
+        .map(|p| (p.duration * p.fps as f64).round().max(1.0) as u64)
+        .unwrap_or(1);
+    let mut child = helper_cmd()?
         .args(["segment", "--in"])
         .arg(camera)
         .arg("--out")
         .arg(out)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|source| MediaError::Spawn {
             tool: "cue-helper",
             source,
         })?;
-    last_event(&String::from_utf8_lossy(&o.stdout)).map(|_| ())
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| MediaError::Helper("no cue-helper stdout".into()))?;
+    let mut log = String::new();
+    for line in BufReader::new(stdout).lines() {
+        let Ok(line) = line else { break };
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+            && let Some(n) = v["frames"].as_u64()
+        {
+            on_frames(n.min(total), total);
+        }
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let _ = child.wait();
+    last_event(&log).map(|_| true)
 }
 
 pub struct MaskTrack {
@@ -1004,12 +1046,19 @@ pub enum Transport {
     Yuv420 { colors: Colorimetry, hardware: bool },
 }
 
+/// A frame as ffmpeg sent it, before conversion to RGBA.
+pub struct RawFrame(Vec<u8>);
+
 /// Streams decoded RGBA frames from ffmpeg, scaled to (w,h).
 pub struct VideoReader {
     child: Child,
     /// Raw frames read ahead by a pump thread, so ffmpeg keeps decoding while we convert
     /// and compose. The pipe alone holds 64 KB, which stalled the decoder on every frame.
-    frames: std::sync::mpsc::Receiver<Pixmap>,
+    /// They stay unconverted until asked for, so frames a caller passes over cost nothing.
+    frames: std::sync::mpsc::Receiver<RawFrame>,
+    w: u32,
+    h: u32,
+    transport: Transport,
     pub fps: f32,
     /// Source time of the next frame `read` will return.
     pub next_t: f64,
@@ -1066,26 +1115,16 @@ impl VideoReader {
             Transport::Rgba => (w * h * 4) as usize,
             Transport::Yuv420 { .. } => (w * h + w * h / 2) as usize,
         };
-        // Reads and converts frames ahead of the caller. Ends when ffmpeg stops (end of file,
-        // or killed on drop) or the reader is dropped.
-        let (tx, frames) = std::sync::mpsc::sync_channel(2);
+        // Reads frames ahead of the caller. Ends when ffmpeg stops (end of file, or killed on
+        // drop) or the reader is dropped.
+        let (tx, frames) = std::sync::mpsc::sync_channel(3);
         std::thread::spawn(move || {
-            let size = tiny_skia::IntSize::from_wh(w, h);
             loop {
                 let mut raw = vec![0u8; frame_len];
                 if out.read_exact(&mut raw).is_err() {
                     return;
                 }
-                let pm = match transport {
-                    // The buffer becomes the frame, with no copy.
-                    Transport::Rgba => size.and_then(|s| Pixmap::from_vec(raw, s)),
-                    Transport::Yuv420 { colors, .. } => Pixmap::new(w, h).map(|mut pm| {
-                        yuv420_to_rgba(&raw, w as usize, h as usize, colors, pm.data_mut());
-                        pm
-                    }),
-                };
-                let Some(pm) = pm else { return };
-                if tx.send(pm).is_err() {
+                if tx.send(RawFrame(raw)).is_err() {
                     return;
                 }
             }
@@ -1093,15 +1132,45 @@ impl VideoReader {
         Ok(VideoReader {
             child,
             frames,
+            w,
+            h,
+            transport,
             fps,
             next_t: start,
         })
     }
 
-    pub fn read(&mut self) -> Option<Pixmap> {
-        let pm = self.frames.recv().ok()?;
+    /// The next frame, unconverted. Pass it to `convert` to use it.
+    pub fn read_raw(&mut self) -> Option<RawFrame> {
+        let raw = self.frames.recv().ok()?;
         self.next_t += 1.0 / self.fps as f64;
-        Some(pm)
+        Some(raw)
+    }
+
+    /// RGBA pixels of a frame this reader returned. `None` only if the frame size is invalid.
+    pub fn convert(&self, raw: RawFrame) -> Option<Pixmap> {
+        match self.transport {
+            // The buffer becomes the frame, with no copy.
+            Transport::Rgba => {
+                Pixmap::from_vec(raw.0, tiny_skia::IntSize::from_wh(self.w, self.h)?)
+            }
+            Transport::Yuv420 { colors, .. } => {
+                let mut pm = Pixmap::new(self.w, self.h)?;
+                yuv420_to_rgba(
+                    &raw.0,
+                    self.w as usize,
+                    self.h as usize,
+                    colors,
+                    pm.data_mut(),
+                );
+                Some(pm)
+            }
+        }
+    }
+
+    pub fn read(&mut self) -> Option<Pixmap> {
+        let raw = self.read_raw()?;
+        self.convert(raw)
     }
 }
 
@@ -1155,14 +1224,19 @@ fn yuv420_to_rgba(src: &[u8], w: usize, h: usize, c: Colorimetry, dst: &mut [u8]
             let (u_row, v_row) = (&u_plane[cy * cw..][..cw], &v_plane[cy * cw..][..cw]);
             for (dy, out) in rows.chunks_exact_mut(w * 4).enumerate() {
                 let y_row = &y_plane[(cy * 2 + dy) * w..][..w];
-                for (x, px) in out.chunks_exact_mut(4).enumerate() {
-                    let yv = (y_row[x] as i32 - 16) * ky;
-                    let u = u_row[x / 2] as i32 - 128;
-                    let v = v_row[x / 2] as i32 - 128;
-                    px[0] = clamp(yv + rv * v);
-                    px[1] = clamp(yv - gu * u - gv * v);
-                    px[2] = clamp(yv + bu * u);
-                    px[3] = 255;
+                // Two pixels per chroma sample: its terms are worked out once for both.
+                let pairs = out
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .zip(y_row.as_chunks::<2>().0);
+                for ((px, ys), (&u, &v)) in pairs.zip(u_row.iter().zip(v_row)) {
+                    let (u, v) = (u as i32 - 128, v as i32 - 128);
+                    let (r, g, b) = (rv * v, -gu * u - gv * v, bu * u);
+                    for (p, &y) in px.as_chunks_mut::<4>().0.iter_mut().zip(ys) {
+                        let yv = (y as i32 - 16) * ky;
+                        *p = [clamp(yv + r), clamp(yv + g), clamp(yv + b), 255];
+                    }
                 }
             }
         });

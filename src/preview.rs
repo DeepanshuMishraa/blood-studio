@@ -415,3 +415,69 @@ fn finish(req: &Request, composed: Option<Pixmap>) -> Frame {
         None => blank(req, "Could not allocate the preview canvas.".into()),
     }
 }
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::resources::Resources;
+
+    /// Playback timing on a real capture, frame by frame as the editor asks for them:
+    /// `CUE_BENCH_DIR=~/Movies/Cue/rec-… cargo test --release preview_speed -- --ignored --nocapture`.
+    /// Optional `CUE_BENCH_AT` (output seconds to start from) and `CUE_BENCH_SIZE=WxH`.
+    #[test]
+    #[ignore]
+    fn preview_speed() {
+        let Ok(dir) = std::env::var("CUE_BENCH_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let project = store::load(&dir).expect("load project");
+        let at: f64 = std::env::var("CUE_BENCH_AT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10.0);
+        let size = std::env::var("CUE_BENCH_SIZE")
+            .ok()
+            .and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or((1650, 928));
+        let renderer = Renderer::new(Arc::new(Resources::new()));
+        let mut state = State::default();
+        let mut req = Request {
+            id: 0,
+            dir,
+            project,
+            t: at,
+            size,
+            mask_rev: 0,
+            decode_max_w: PREVIEW_DECODE_MAX_W,
+        };
+        // The first frame opens the decoders.
+        render_one(&renderer, &mut state, &req);
+        let n = 240;
+        let mut worst = 0.0f64;
+        let started = std::time::Instant::now();
+        for i in 1..=n {
+            req.t = at + i as f64 / 60.0;
+            let t0 = std::time::Instant::now();
+            let f = render_one(&renderer, &mut state, &req);
+            assert!(f.error.is_none(), "{:?}", f.error);
+            let dt = t0.elapsed().as_secs_f64();
+            if dt > 0.03 {
+                println!("slow frame {i}: {:.1} ms", dt * 1000.0);
+            }
+            worst = worst.max(dt);
+        }
+        let el = started.elapsed().as_secs_f64();
+        println!(
+            "{}x{}: {:.1} ms/frame avg, {:.1} ms worst = {:.1} fps",
+            size.0,
+            size.1,
+            el / n as f64 * 1000.0,
+            worst * 1000.0,
+            n as f64 / el
+        );
+    }
+}

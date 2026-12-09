@@ -160,10 +160,21 @@ impl VideoSettings {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Progress {
+    pub stage: Stage,
+    /// Units of the stage done: camera frames while analysing, output frames while rendering.
     pub done: u64,
     pub total: u64,
     pub bytes: u64,
     pub remaining_secs: f64,
+}
+
+/// What an export is busy with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Finding the person in the camera video for background effects, once per recording,
+    /// before any frame renders.
+    AnalysingCamera,
+    Rendering,
 }
 
 pub fn output_size(p: &Project, scale: f32) -> (u32, u32) {
@@ -404,21 +415,22 @@ fn atempo_chain(speed: f32) -> String {
 const JOIN_FADE: f64 = 0.04;
 
 /// Fade filters for segment `i`'s audio where it meets a join, so cut-out spans splice
-/// without a pop. Empty when neither edge is a join.
-fn join_fades(p: &Project, i: usize) -> String {
+/// without a pop. `skip` output seconds of the segment's start are left out (playback from
+/// inside it), which drops the fade in. Empty when neither edge is a join.
+fn join_fades(p: &Project, i: usize, skip: f64) -> String {
     let Some(seg) = p.segments.get(i) else {
         return String::new();
     };
     let len = seg.out_len();
     let d = JOIN_FADE.min(len / 2.0);
     let mut f = String::new();
-    if i > 0 && p.is_join(i - 1) {
+    if i > 0 && p.is_join(i - 1) && skip <= 0.0 {
         f.push_str(&format!(",afade=t=in:d={d:.4}:curve=qsin"));
     }
     if p.is_join(i) {
         f.push_str(&format!(
             ",afade=t=out:st={:.4}:d={d:.4}:curve=qsin",
-            len - d
+            (len - d - skip).max(0.0)
         ));
     }
     f
@@ -489,13 +501,46 @@ fn audio_graph(p: &Project, has_clicks: bool) -> Option<String> {
             music: None,
         },
         0.0,
+        0.0,
     )
+}
+
+/// Each segment's part from output second `from` on: (index, segment, output seconds of it
+/// left out). Starting the recorded tracks there, rather than mixing from 0 and trimming the
+/// result, keeps playback from deep in a long recording from starting late and out of sync.
+fn segment_parts(p: &Project, from: f64) -> Vec<(usize, &Segment, f64)> {
+    let mut out_start = 0.0;
+    p.segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, seg)| {
+            let skip = (from - out_start).max(0.0);
+            out_start += seg.out_len();
+            (skip < seg.out_len()).then_some((i, seg, skip))
+        })
+        .collect()
+}
+
+/// Source second to open the screen recording at for audio from output second `from`: a
+/// little before the earliest audio still to play, so ffmpeg skips decoding everything
+/// before it.
+fn audio_seek(p: &Project, from: f64) -> f64 {
+    let earliest = segment_parts(p, from)
+        .iter()
+        .map(|(_, seg, skip)| seg.start + skip * seg.speed as f64)
+        .fold(f64::INFINITY, f64::min);
+    if earliest.is_finite() {
+        (earliest - 1.0).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// Filter graph mixing the soundtrack along the output timeline into `[aout]`: the recorded
 /// tracks (trimmed, sped, levelled, the mic processed), clicks, and music, under the master
-/// level. Output starts at output-timeline second `from`. `None` when nothing is audible.
-fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<String> {
+/// level. Output starts at output-timeline second `from`. `seek` is where the screen input
+/// was opened (`-ss`), in source seconds. `None` when nothing is audible.
+fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64, seek: f64) -> Option<String> {
     if !p.audio.master.on {
         return None;
     }
@@ -510,42 +555,62 @@ fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<Strin
     if tracks.is_empty() && inputs.clicks.is_none() && music.is_none() {
         return None;
     }
+    let parts = segment_parts(p, from);
     let mut g = String::new();
     let mut mix_inputs = vec![];
-    if let Some(input) = inputs.screen {
+    if let (Some(input), false) = (inputs.screen, parts.is_empty()) {
         for (n, t) in tracks.iter().enumerate() {
             let mut seg_labels = String::new();
-            for (i, seg) in p.segments.iter().enumerate() {
+            for &(i, seg, skip) in &parts {
                 // The mic often starts a second or two after the video. Pad the gap with silence
                 // first; trimming on its own would shift the voice early and out of sync.
                 // atempo comes out a few ms short; padding/trimming to the exact output length
                 // stops that error from accumulating across segments and drifting from the video.
                 g.push_str(&format!(
                     "[{input}:a:{s}]aresample=async=1:first_pts=0,atrim=start={:.4}:end={:.4},asetpts=PTS-STARTPTS,{},apad=whole_dur={len:.4},atrim=end={len:.4}{}[s{n}_{i}];",
-                    seg.start,
-                    seg.end,
+                    seg.start + skip * seg.speed as f64 - seek,
+                    seg.end - seek,
                     atempo_chain(seg.speed),
-                    join_fades(p, i),
+                    join_fades(p, i, skip),
                     s = t.stream,
-                    len = seg.out_len(),
+                    len = seg.out_len() - skip,
                 ));
                 seg_labels.push_str(&format!("[s{n}_{i}]"));
             }
             let processing = t.filter.map(|f| format!(",{f}")).unwrap_or_default();
             g.push_str(&format!(
                 "{seg_labels}concat=n={}:v=0:a=1{processing}{}[a{n}];",
-                p.segments.len(),
+                parts.len(),
                 gain_filter(t.gain),
             ));
             mix_inputs.push(format!("[a{n}]"));
         }
     }
+    // Clicks and music are laid out along the whole output timeline; cut them at `from`.
+    let tail = if from > 0.0 {
+        format!("atrim=start={from:.4},asetpts=PTS-STARTPTS")
+    } else {
+        String::new()
+    };
     if let Some(c) = inputs.clicks {
-        mix_inputs.push(format!("[{c}:a]"));
+        if tail.is_empty() {
+            mix_inputs.push(format!("[{c}:a]"));
+        } else {
+            g.push_str(&format!("[{c}:a]{tail}[clk];"));
+            mix_inputs.push("[clk]".into());
+        }
     }
     if let Some((m, music)) = music {
         g.push_str(&music_graph(m, music, p.out_duration()));
-        mix_inputs.push("[mus]".into());
+        if tail.is_empty() {
+            mix_inputs.push("[mus]".into());
+        } else {
+            g.push_str(&format!("[mus]{tail}[musf];"));
+            mix_inputs.push("[musf]".into());
+        }
+    }
+    if mix_inputs.is_empty() {
+        return None;
     }
     let master = p.audio.master.gain();
     // Boosting past unity can clip; a limiter keeps the peaks clean.
@@ -554,13 +619,8 @@ fn audio_graph_from(p: &Project, inputs: AudioInputs, from: f64) -> Option<Strin
     } else {
         ""
     };
-    let tail = if from > 0.0 {
-        format!(",atrim=start={from:.4},asetpts=PTS-STARTPTS")
-    } else {
-        String::new()
-    };
     g.push_str(&format!(
-        "{}amix=inputs={}:normalize=0:duration=longest{}{limit}{tail}[aout]",
+        "{}amix=inputs={}:normalize=0:duration=longest{}{limit}[aout]",
         mix_inputs.join(""),
         mix_inputs.len(),
         gain_filter(master),
@@ -709,8 +769,10 @@ pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::pr
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     let mut inputs = AudioInputs::default();
     let mut next = 0;
+    let seek = audio_seek(p, from);
     if !recorded_tracks(p).is_empty() {
-        cmd.arg("-i").arg(store::screen_video(dir));
+        cmd.args(["-ss", &format!("{seek:.4}"), "-i"])
+            .arg(store::screen_video(dir));
         inputs.screen = Some(next);
         next += 1;
     }
@@ -719,7 +781,7 @@ pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::pr
         cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
         inputs.music = Some(next);
     }
-    let graph = audio_graph_from(p, inputs, from)?;
+    let graph = audio_graph_from(p, inputs, from, seek)?;
     let spawned = cmd
         .args([
             "-filter_complex",
@@ -747,13 +809,19 @@ pub fn spawn_preview_audio(dir: &Path, p: &Project, from: f64) -> Option<std::pr
 
 // ------------------------------------------------------------------ video
 
-pub struct Prepared {
+struct Prepared {
     pub tracks: Tracks,
     pub mask: Option<MaskTrack>,
 }
 
-/// Load cursor/silence/mask data. Runs person segmentation if the project needs it and it is missing.
-pub fn prepare(dir: &Path, p: &Project) -> Result<Prepared, MediaError> {
+/// Load cursor/silence/mask data. Runs person segmentation if the project needs it and it is
+/// missing, reporting it as the `AnalysingCamera` stage.
+fn prepare(
+    dir: &Path,
+    p: &Project,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<Prepared, ExportError> {
     let mut cursor = CursorTrack::load(&store::cursor_file(dir), &p.source);
     if let Some(c) = cursor.as_mut() {
         c.rebuild(p.cursor.motion);
@@ -764,14 +832,35 @@ pub fn prepare(dir: &Path, p: &Project) -> Result<Prepared, MediaError> {
     } else {
         vec![]
     };
-    let needs_mask = p.source.has_camera
-        && (p.camera.style == CameraStyle::Cutout
-            || p.camera.removal.pop_out > 0.0
-            || p.camera.removal.replacement != Fill::None
-            || p.camera.removal.replacement_blur > 0.0);
     let mask_path = store::mask_file(dir);
-    if needs_mask && !mask_path.exists() {
-        media::segment(&store::camera_video(dir), &mask_path)?;
+    if p.source.has_camera && p.camera.needs_person_mask() && !mask_path.exists() {
+        // Said up front: the analysis may first wait for the editor's run to finish.
+        on_progress(Progress {
+            stage: Stage::AnalysingCamera,
+            done: 0,
+            total: 1,
+            bytes: 0,
+            remaining_secs: 0.0,
+        });
+        let started = Instant::now();
+        let finished = media::segment(
+            &store::camera_video(dir),
+            &mask_path,
+            cancel,
+            &mut |done, total| {
+                let rate = done as f64 / started.elapsed().as_secs_f64().max(1e-3);
+                on_progress(Progress {
+                    stage: Stage::AnalysingCamera,
+                    done,
+                    total,
+                    bytes: 0,
+                    remaining_secs: (total - done) as f64 / rate.max(1e-3),
+                });
+            },
+        )?;
+        if !finished {
+            return Err(ExportError::Cancelled);
+        }
     }
     Ok(Prepared {
         tracks: Tracks { cursor, silence },
@@ -826,7 +915,7 @@ pub fn export_video(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), ExportError> {
     let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
-    let prepared = prepare(dir, p)?;
+    let prepared = prepare(dir, p, cancel, on_progress)?;
     let paired = paired(p)?;
     let (w, h) = output_size(p, s.scale);
     let fps = s.effective_fps();
@@ -935,7 +1024,7 @@ pub fn export_video(
         inputs.music = Some(next);
     }
     let graph = if s.format == VideoFormat::Mp4 {
-        audio_graph_from(p, inputs, 0.0)
+        audio_graph_from(p, inputs, 0.0, 0.0)
     } else {
         None
     };
@@ -1189,6 +1278,7 @@ pub fn export_video(
                     let el = started.elapsed().as_secs_f64();
                     let rate = next as f64 / el.max(1e-3);
                     on_progress(Progress {
+                        stage: Stage::Rendering,
                         done: next,
                         total,
                         bytes: std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0),
@@ -1426,18 +1516,35 @@ mod tests {
             },
         );
         assert!(p.split_at(2.0));
-        let g = audio_graph_from(&p, screen_at(0), 1.5).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 1.5, 0.0).unwrap();
         // Both tracks, both segments, each padded from t=0 before trimming.
         assert_eq!(g.matches("aresample=async=1:first_pts=0,atrim").count(), 4);
         assert!(g.contains("[0:a:0]") && g.contains("[0:a:1]") && !g.contains("[1:a"));
-        assert!(g.ends_with("atrim=start=1.5000,asetpts=PTS-STARTPTS[aout]"));
+        // The first segment starts at the playhead, not at 0 to be trimmed off afterwards.
+        assert_eq!(g.matches("atrim=start=1.5000:end=2.0000").count(), 2);
+        assert_eq!(
+            g.matches("apad=whole_dur=0.5000,atrim=end=0.5000").count(),
+            2
+        );
+        assert!(g.ends_with("amix=inputs=2:normalize=0:duration=longest[aout]"));
         // A plain split plays straight through, so nothing fades.
         assert!(!g.contains("afade"));
+        // From inside the second segment the first is left out entirely.
+        let g = audio_graph_from(&p, screen_at(0), 2.5, 0.0).unwrap();
+        assert_eq!(g.matches("aresample=async=1:first_pts=0,atrim").count(), 2);
+        assert_eq!(g.matches("atrim=start=2.5000:end=5.0000").count(), 2);
+        // Nothing is left to play from the end.
+        assert!(audio_graph_from(&p, screen_at(0), 5.0, 0.0).is_none());
+        // Opened a second before the playhead's source time, trims count from there.
+        assert_eq!(audio_seek(&p, 0.0), 0.0);
+        assert!((audio_seek(&p, 2.5) - 1.5).abs() < 1e-9);
+        let g = audio_graph_from(&p, screen_at(0), 2.5, 1.5).unwrap();
+        assert_eq!(g.matches("atrim=start=1.0000:end=3.5000").count(), 2);
 
         // Deleting the middle makes a join: the outgoing side fades out, the incoming one in.
         assert!(p.split_at(3.0));
         assert!(p.remove_segment(1));
-        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 0.0, 0.0).unwrap();
         assert_eq!(g.matches("afade=t=out:st=1.9600:d=0.0400").count(), 2);
         assert_eq!(g.matches("afade=t=in:d=0.0400").count(), 2);
     }
@@ -1499,7 +1606,7 @@ mod tests {
         p.audio.mic.volume = 150.0;
         p.audio.voice = VoiceMode::Warm;
         p.audio.master.volume = 120.0;
-        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 0.0, 0.0).unwrap();
         // System audio is off, so only the mic (stream 1) is mixed, warmed and boosted.
         assert!(!g.contains("[0:a:0]") && g.contains("[0:a:1]"));
         assert!(g.contains(&format!(
@@ -1514,12 +1621,12 @@ mod tests {
         p.audio.voice = VoiceMode::Off;
         p.audio.mic.volume = 100.0;
         p.audio.master.volume = 100.0;
-        let g = audio_graph_from(&p, screen_at(0), 0.0).unwrap();
+        let g = audio_graph_from(&p, screen_at(0), 0.0, 0.0).unwrap();
         assert!(g.contains("concat=n=1:v=0:a=1[a0]"));
         assert!(!g.contains("volume="));
 
         p.audio.master.on = false;
-        assert!(audio_graph_from(&p, screen_at(0), 0.0).is_none());
+        assert!(audio_graph_from(&p, screen_at(0), 0.0, 0.0).is_none());
     }
 
     #[test]
@@ -1532,7 +1639,7 @@ mod tests {
             ..AudioInputs::default()
         };
         assert!(
-            audio_graph_from(&p, inputs, 0.0).is_none(),
+            audio_graph_from(&p, inputs, 0.0, 0.0).is_none(),
             "no music chosen"
         );
         let total = p.out_duration();
@@ -1545,7 +1652,7 @@ mod tests {
             },
             total,
         ));
-        let g = audio_graph_from(&p, inputs, 0.0).unwrap();
+        let g = audio_graph_from(&p, inputs, 0.0, 0.0).unwrap();
         assert!(g.starts_with(&format!(
             "[1:a]aresample=48000[mi0];[mi0]atrim=start=0.0000:end={total:.4},asetpts=PTS-STARTPTS,atempo=1.0000,apad=whole_dur={total:.4},atrim=end={total:.4},afade=t=in:d=0.0400,afade=t=out:st={:.4}:d=1.5000[mc0];[mc0]amix=inputs=1:normalize=0:duration=longest,volume=0.400[mus];",
             total - Music::FADE_OUT
@@ -1555,7 +1662,7 @@ mod tests {
         assert!(recorded_tracks(&p).is_empty());
 
         p.audio.music.as_mut().unwrap().level.on = false;
-        assert!(audio_graph_from(&p, inputs, 0.0).is_none());
+        assert!(audio_graph_from(&p, inputs, 0.0, 0.0).is_none());
     }
 
     #[test]
@@ -1576,6 +1683,7 @@ mod tests {
                 music: Some(1),
                 ..AudioInputs::default()
             },
+            0.0,
             0.0,
         )
         .unwrap();
@@ -1615,6 +1723,7 @@ mod tests {
                 music: Some(1),
                 ..AudioInputs::default()
             },
+            0.0,
             0.0,
         )
         .unwrap();

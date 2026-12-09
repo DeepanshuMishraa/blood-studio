@@ -100,17 +100,25 @@ impl Fetcher {
         let Some(r) = self.reader.as_mut() else {
             return Ok(None);
         };
+        // Frames before `t` are passed over unconverted (a sped-up segment skips most of them);
+        // the last one is kept in case the file ends before `t`.
+        let mut passed = None;
         loop {
             let ft = r.next_t;
-            match r.read() {
-                Some(f) => {
-                    let arc = Arc::new(f);
-                    self.current = Some((ft, arc.clone()));
-                    if ft + step > t {
-                        return Ok(Some(arc));
+            match r.read_raw() {
+                Some(raw) if ft + step > t => {
+                    let frame = r.convert(raw).map(Arc::new);
+                    if let Some(f) = &frame {
+                        self.current = Some((ft, f.clone()));
                     }
+                    return Ok(frame);
                 }
+                Some(raw) => passed = Some((ft, raw)),
                 None => {
+                    if let Some((ft, f)) = passed.and_then(|(ft, raw)| Some((ft, r.convert(raw)?)))
+                    {
+                        self.current = Some((ft, Arc::new(f)));
+                    }
                     self.reader = None;
                     return Ok(self.current.as_ref().map(|(_, f)| f.clone()));
                 }

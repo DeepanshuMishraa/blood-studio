@@ -178,12 +178,25 @@ pub enum SongGrab {
     },
 }
 
+/// The person-mask analysis behind the camera's background effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskJob {
+    /// Not checked yet, or the project has no effect that needs it.
+    Idle,
+    Running,
+    /// The mask file is there.
+    Ready,
+    /// The last run failed. Edits stop starting it again; choosing a style still retries.
+    Failed,
+}
+
 #[derive(Clone, Debug, Default)]
 pub enum ExportUi {
     #[default]
     Closed,
     Settings,
     Running {
+        stage: export::Stage,
         done: u64,
         total: u64,
         bytes: u64,
@@ -304,7 +317,7 @@ pub struct Editor {
     pub dirty: bool,
     pub req_id: u64,
     pub mask_rev: u64,
-    pub mask_busy: bool,
+    pub mask_job: MaskJob,
     pub playhead: f64,
     pub playing: Option<(Instant, f64)>,
     /// Audio for the current `playing` run, tagged with that run's start instant.
@@ -540,7 +553,7 @@ impl Editor {
             dirty: true,
             req_id: 0,
             mask_rev: 0,
-            mask_busy: false,
+            mask_job: MaskJob::Idle,
             playhead: 0.0,
             playing: None,
             preview_audio: None,
@@ -1198,6 +1211,11 @@ impl Editor {
             self.dirty = true;
             cx.notify();
         }
+        // A project opened or edited into a background effect (the blur slider too) starts
+        // the analysis now, so the preview shows it and the export doesn't wait for it.
+        if self.mask_job == MaskJob::Idle && self.project.camera.needs_person_mask() {
+            self.ensure_mask(cx);
+        }
         self.sync_preview_audio();
         self.sync_music_preview(cx);
         self.sync_pair(cx);
@@ -1324,10 +1342,14 @@ impl Editor {
     /// Build the person mask (Apple Vision) for the camera track if a style needs it.
     pub fn ensure_mask(&mut self, cx: &mut Context<Self>) {
         let mask = store::mask_file(&self.dir);
-        if !self.project.source.has_camera || mask.exists() || self.mask_busy {
+        if !self.project.source.has_camera || self.mask_job == MaskJob::Running {
             return;
         }
-        self.mask_busy = true;
+        if mask.exists() {
+            self.mask_job = MaskJob::Ready;
+            return;
+        }
+        self.mask_job = MaskJob::Running;
         self.toast(
             "Analysing the camera for background removal. This runs once per recording.".into(),
             cx,
@@ -1335,17 +1357,26 @@ impl Editor {
         let cam = store::camera_video(&self.dir);
         cx.spawn(async move |this, cx| {
             let res = cx
-                .background_spawn(async move { crate::media::segment(&cam, &mask) })
+                .background_spawn(async move {
+                    let never = AtomicBool::new(false);
+                    crate::media::segment(&cam, &mask, &never, &mut |_, _| {})
+                })
                 .await;
             let _ = this.update(cx, |ed, cx| {
-                ed.mask_busy = false;
                 match res {
-                    Ok(()) => {
+                    Ok(_) => {
+                        ed.mask_job = MaskJob::Ready;
                         ed.mask_rev += 1;
                         ed.dirty = true;
                         ed.toast("Background removal is ready.".into(), cx);
                     }
-                    Err(e) => ed.toast(e.to_string(), cx),
+                    Err(e) => {
+                        ed.mask_job = MaskJob::Failed;
+                        ed.toast(
+                            format!("Background removal could not analyse the camera: {e}"),
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             });
@@ -1663,6 +1694,7 @@ impl Editor {
         *progress.lock().unwrap() = None;
         *result.lock().unwrap() = None;
         self.export_ui = ExportUi::Running {
+            stage: export::Stage::Rendering,
             done: 0,
             total: 1,
             bytes: 0,
@@ -1696,6 +1728,7 @@ impl Editor {
         }
         if let Some(p) = *self.export_progress.lock().unwrap() {
             self.export_ui = ExportUi::Running {
+                stage: p.stage,
                 done: p.done,
                 total: p.total,
                 bytes: p.bytes,

@@ -1256,11 +1256,11 @@ impl Renderer {
         }
         let xf = Transform::from_row(sxy.0, 0.0, 0.0, sxy.1, tx, cover.y);
         let q = FilterQuality::Bilinear;
-        let removal_active = cam.style == CameraStyle::Cutout
-            || cam.removal.pop_out > 0.0
-            || cam.removal.replacement_blur > 0.0
-            || cam.removal.replacement != Fill::None;
-        let person_mask = if removal_active { inp.mask } else { None };
+        let person_mask = if cam.needs_person_mask() {
+            inp.mask
+        } else {
+            None
+        };
 
         match (person_mask, cam.style) {
             (Some(m), style) => {
@@ -1287,28 +1287,18 @@ impl Renderer {
                                 Some(&mask),
                             );
                         }
-                    } else {
+                    } else if let Some((x0, y0, bgp)) = blurred_backdrop(
+                        cam_px,
+                        xf,
+                        rect,
+                        cp.radius,
+                        cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
+                        (w, h),
+                    ) {
                         // Blur the original frame as the background.
-                        let mut bgp =
-                            Pixmap::new(w, h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
-                        bgp.draw_pixmap(
-                            0,
-                            0,
-                            cam_px.as_ref(),
-                            &PixmapPaint {
-                                quality: q,
-                                ..PixmapPaint::default()
-                            },
-                            xf,
-                            Some(&mask),
-                        );
-                        blur(
-                            &mut bgp,
-                            cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
-                        );
                         canvas.draw_pixmap(
-                            0,
-                            0,
+                            x0,
+                            y0,
                             bgp.as_ref(),
                             &PixmapPaint::default(),
                             Transform::identity(),
@@ -2207,6 +2197,43 @@ fn rotate_quad(w: f64, h: f64, rx: f64, ry: f64, rz: f64) -> [(f64, f64); 4] {
     out
 }
 
+/// The camera frame (placed by `xf`) clipped to the bubble `rect` and blurred by `radius`,
+/// on a layer only as big as the blur spreads: three box passes reach three radii, and the
+/// layer is clear beyond the bubble. Returns the layer and its top-left on a `canvas`-sized
+/// frame. Blurring a whole-canvas layer was most of every frame's cost.
+fn blurred_backdrop(
+    cam_px: &Pixmap,
+    xf: Transform,
+    rect: R,
+    corner: f32,
+    radius: f32,
+    canvas: (u32, u32),
+) -> Option<(i32, i32, Pixmap)> {
+    let pad = 3.0 * radius.round() + 2.0;
+    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+    let x0 = (rect.x - pad).floor().clamp(0.0, cw - 1.0);
+    let y0 = (rect.y - pad).floor().clamp(0.0, ch - 1.0);
+    let x1 = (rect.x + rect.w + pad).ceil().min(cw).max(x0 + 1.0);
+    let y1 = (rect.y + rect.h + pad).ceil().min(ch).max(y0 + 1.0);
+    let (lw, lh) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let local = R::new(rect.x - x0, rect.y - y0, rect.w, rect.h);
+    let mask = rounded_mask(lw, lh, local, corner)?;
+    let mut layer = Pixmap::new(lw, lh)?;
+    layer.draw_pixmap(
+        0,
+        0,
+        cam_px.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        },
+        xf.post_translate(-x0, -y0),
+        Some(&mask),
+    );
+    blur(&mut layer, radius);
+    Some((x0 as i32, y0 as i32, layer))
+}
+
 /// Camera frame with its alpha replaced by the (softened, inset) person mask.
 fn person_pixmap(cam: &Pixmap, m: &Mask8, softness: f32, inset: f32) -> Option<Pixmap> {
     let mut out = cam.clone();
@@ -2283,6 +2310,65 @@ mod tests {
         assert!((s[s.len() - 1].0 - 500.0).abs() < 1e-3);
         let step = (s[1].0 - s[0].0, s[50].0 - s[49].0);
         assert!((step.0 - step.1).abs() < 1e-3, "{step:?}");
+    }
+
+    /// The bubble-sized blur layer must look exactly like blurring a whole-canvas layer, for
+    /// bubbles in the middle and against the canvas edges.
+    #[test]
+    fn camera_backdrop_blur_matches_whole_canvas_blur() {
+        let mut cam = Pixmap::new(64, 36).unwrap();
+        for (i, px) in cam.data_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[
+                (i * 7 % 256) as u8,
+                (i * 13 % 256) as u8,
+                (i % 256) as u8,
+                255,
+            ]);
+        }
+        let canvas = (320u32, 200u32);
+        for rect in [
+            R::new(100.5, 60.25, 90.0, 70.0),
+            R::new(0.0, 0.0, 120.0, 90.0),
+            R::new(250.0, 150.0, 70.0, 50.0),
+        ] {
+            let cover = rect.cover(64.0 / 36.0);
+            let xf =
+                Transform::from_row(cover.w / 64.0, 0.0, 0.0, cover.h / 36.0, cover.x, cover.y);
+            let radius = 6.4;
+            let mask = rounded_mask(canvas.0, canvas.1, rect, 12.0).unwrap();
+            let mut whole = Pixmap::new(canvas.0, canvas.1).unwrap();
+            whole.draw_pixmap(
+                0,
+                0,
+                cam.as_ref(),
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                },
+                xf,
+                Some(&mask),
+            );
+            blur(&mut whole, radius);
+            let (x0, y0, layer) = blurred_backdrop(&cam, xf, rect, 12.0, radius, canvas).unwrap();
+            for y in 0..canvas.1 {
+                for x in 0..canvas.0 {
+                    let want = whole.pixel(x, y).unwrap();
+                    let (lx, ly) = (x as i32 - x0, y as i32 - y0);
+                    let inside = lx >= 0
+                        && ly >= 0
+                        && (lx as u32) < layer.width()
+                        && (ly as u32) < layer.height();
+                    let got = inside.then(|| layer.pixel(lx as u32, ly as u32)).flatten();
+                    let got = got.map_or([0; 4], |p| [p.red(), p.green(), p.blue(), p.alpha()]);
+                    let want = [want.red(), want.green(), want.blue(), want.alpha()];
+                    let diff = got.iter().zip(want).map(|(a, b)| a.abs_diff(b)).max();
+                    assert!(
+                        diff <= Some(1),
+                        "{rect:?} at ({x},{y}): {got:?} vs {want:?}"
+                    );
+                }
+            }
+        }
     }
 
     fn demo_project() -> Project {

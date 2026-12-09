@@ -1114,7 +1114,7 @@ func runSegment() async {
         var le = v.littleEndian
         header.append(Data(bytes: &le, count: 4))
     }
-    do { try (header + data).write(to: URL(fileURLWithPath: outPath)) } catch { fail("Cannot write mask: \(error.localizedDescription)") }
+    do { try (header + data).write(to: URL(fileURLWithPath: outPath), options: .atomic) } catch { fail("Cannot write mask: \(error.localizedDescription)") }
     emit(["event": "segmented", "path": outPath, "frames": count, "width": mw, "height": mh])
 }
 

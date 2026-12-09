@@ -1116,6 +1116,15 @@ impl CameraLook {
 }
 
 impl Camera {
+    /// Whether the style draws from the person mask: a cut-out, a pop-out, or a replaced or
+    /// blurred background.
+    pub fn needs_person_mask(&self) -> bool {
+        self.style == CameraStyle::Cutout
+            || self.removal.pop_out > 0.0
+            || self.removal.replacement != Fill::None
+            || self.removal.replacement_blur > 0.0
+    }
+
     /// The video-wide look.
     pub fn look(&self) -> CameraLook {
         CameraLook {

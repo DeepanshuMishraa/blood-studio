@@ -1315,6 +1315,7 @@ impl Editor {
             ExportUi::Closed => None,
             ExportUi::Settings => Some(self.video_export_dialog(cx)),
             ExportUi::Running {
+                stage,
                 done,
                 total,
                 bytes,
@@ -1323,10 +1324,17 @@ impl Editor {
                 let frac = (*done as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
                 let mb = *bytes as f64 / 1_048_576.0;
                 let rem = *remaining as u64;
-                let title = match (self.is_video(), self.export_after) {
-                    (true, ExportTarget::Clipboard) => "Preparing clipboard copy",
-                    (true, ExportTarget::File) => "Exporting video",
-                    (false, _) => "Exporting",
+                let analysing = *stage == crate::export::Stage::AnalysingCamera;
+                let title = match (self.is_video(), self.export_after, analysing) {
+                    (true, _, true) => "Finding you in the camera video",
+                    (true, ExportTarget::Clipboard, false) => "Preparing clipboard copy",
+                    (true, ExportTarget::File, false) => "Exporting video",
+                    (false, _, _) => "Exporting",
+                };
+                let first_stat = if analysing {
+                    ("camera-layer", format!("{done} of {total} frames"))
+                } else {
+                    ("hard-drive", format!("{mb:.1} MB"))
                 };
                 let stat = |name: &'static str, text: String| {
                     h_flex()
@@ -1380,7 +1388,7 @@ impl Editor {
                                             .gap(px(16.))
                                             .text_size(px(T_BODY))
                                             .text_color(c(MUTED))
-                                            .child(stat("hard-drive", format!("{mb:.1} MB")))
+                                            .child(stat(first_stat.0, first_stat.1))
                                             .child(stat(
                                                 "clock",
                                                 format!("{:02}:{:02} left", rem / 60, rem % 60),
