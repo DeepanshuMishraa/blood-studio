@@ -6,7 +6,7 @@ use super::*;
 use crate::export::{ImageFormat, Resolution, VideoFormat};
 use crate::project::Fill;
 use crate::project::*;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::{h_flex, v_flex};
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Rgb {
@@ -712,6 +712,65 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_custom_speed(window, cx)),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// The transcript edit dialog: the whole transcript as text, to fix or replace.
+    fn transcript_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let error = self.transcript_edit.as_ref()?;
+        let hint = error.clone().unwrap_or_else(|| {
+            "Words you keep stay in time. Changed words take the place of the ones they replace."
+                .into()
+        });
+        Some(
+            self.modal(
+                v_flex()
+                    .id("transcript-dialog")
+                    .w(px(560.))
+                    .max_w(relative(0.9))
+                    .p_5()
+                    .gap_3()
+                    .rounded(px(R_SHEET))
+                    .floating(PANEL)
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(T_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Edit transcript"),
+                    )
+                    .child(Textarea::new(&self.transcript_input).h(px(340.)))
+                    .child(
+                        div()
+                            .text_size(px(T_SMALL))
+                            .text_color(c(if error.is_some() { DANGER } else { MUTED }))
+                            .child(hint),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                self.dialog_btn("transcript-cancel", "Cancel", false, false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_transcript_edit(window, cx)
+                                    })),
+                            )
+                            .child(
+                                self.dialog_btn("transcript-save", "Save", true, false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_transcript_edit(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_transcript_edit(window, cx)),
             )
             .into_any_element(),
         )
@@ -1841,6 +1900,9 @@ impl Editor {
         }
         if let Some(d) = self.speed_dialog(cx) {
             out.push(animate(d, "speed".into(), 200, 8.0));
+        }
+        if let Some(d) = self.transcript_dialog(cx) {
+            out.push(animate(d, "transcript".into(), 200, 8.0));
         }
         if let Some((tone, msg, at)) = &self.toast {
             let toast = div()

@@ -145,6 +145,12 @@ impl Editor {
                     }
                 },
             )))
+            .child(menu_row("cap-edit", "pencil", "Edit transcript").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.caption_menu = false;
+                    this.open_transcript_edit(window, cx);
+                },
+            )))
             .child(menu_row("cap-redo", "refresh-cw", "Transcribe again").on_click(
                 cx.listener(|this, _, _, cx| {
                     this.caption_menu = false;
@@ -193,6 +199,49 @@ impl Editor {
                 "Click a word to jump there. Words in cut parts of the video are struck through.",
             ))
             .into_any_element()
+    }
+
+    fn open_transcript_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = &self.project.captions.transcript else {
+            return;
+        };
+        let text = t.text();
+        self.transcript_edit = Some(None);
+        self.transcript_input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Replace the transcript with the edited text, each word kept at its spoken time, or say
+    /// why it can't be used and keep the dialog open.
+    pub fn save_transcript_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = &self.project.captions.transcript else {
+            self.close_transcript_edit(window, cx);
+            return;
+        };
+        let typed = self.transcript_input.read(cx).value().to_string();
+        match t.edited(&typed) {
+            Ok(new) => {
+                self.close_transcript_edit(window, cx);
+                if self.project.captions.transcript.as_ref() != Some(&new) {
+                    self.edit(cx, |p| p.captions.transcript = Some(new));
+                    self.toast_ok("Transcript updated".into(), cx);
+                }
+            }
+            Err(e) => {
+                haptic::play(haptic::Haptic::Edge);
+                self.transcript_edit = Some(Some(e.to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn close_transcript_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.transcript_edit = None;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     /// No transcript yet: progress while transcribing, the error and a retry when it failed.

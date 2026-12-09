@@ -70,6 +70,197 @@ impl Transcript {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+
+    /// The transcript rewritten as `text`, keeping each word where it was spoken.
+    ///
+    /// The new words are lined up against the old ones. A word that survives (ignoring case
+    /// and punctuation) keeps its exact timing. Replaced words share the time of the words
+    /// they replace, and inserted words squeeze in beside their neighbours.
+    pub fn edited(&self, text: &str) -> Result<Transcript, EditError> {
+        let new: Vec<&str> = text.split_whitespace().collect();
+        if new.is_empty() {
+            return Err(EditError::Empty);
+        }
+        if self.words.is_empty() {
+            return Err(EditError::Untimed);
+        }
+        let old: Vec<String> = self.words.iter().map(|w| word_key(&w.text)).collect();
+        let keys: Vec<String> = new.iter().map(|w| word_key(w)).collect();
+        let mut out: Vec<Word> = Vec::with_capacity(new.len());
+        let (mut i, mut j) = (0, 0);
+        // Each match, then a sentinel past the end so the trailing gap is placed too.
+        for (ai, aj) in matches(&old, &keys)
+            .into_iter()
+            .chain([(old.len(), new.len())])
+        {
+            let next = self.words.get(ai);
+            let shared = place(&mut out, &self.words[i..ai], &new[j..aj], next);
+            match (next, out.last_mut()) {
+                // `place` already timed the matched word's slot; give it the edited spelling.
+                (Some(_), Some(last)) if shared => last.text = new[aj].to_string(),
+                (Some(n), _) => out.push(Word {
+                    text: new[aj].to_string(),
+                    start: n.start,
+                    end: n.end,
+                }),
+                (None, _) => {}
+            }
+            (i, j) = (ai + 1, aj + 1);
+        }
+        Ok(Transcript {
+            locale: self.locale.clone(),
+            words: out,
+        })
+    }
+}
+
+/// Why an edited transcript can't replace the current one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditError {
+    /// The edited text has no words.
+    Empty,
+    /// The current transcript has no timed words to line the edit up against.
+    Untimed,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            EditError::Empty => {
+                "The transcript is empty. Type some words, or use Delete transcript to remove it."
+            }
+            EditError::Untimed => {
+                "This transcript has no timed words to edit. Transcribe again, then edit it."
+            }
+        })
+    }
+}
+
+/// How a word is compared when lining up an edit: case and punctuation don't count.
+fn word_key(w: &str) -> String {
+    let k: String = w
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if k.is_empty() { w.to_string() } else { k }
+}
+
+/// Above this many cells the middle of an edit is retimed as one block instead of diffed.
+const DIFF_CELLS: usize = 4_000_000;
+
+/// Index pairs of words common to `a` and `b`, in order: the shared prefix and suffix, and a
+/// longest common subsequence of what lies between.
+fn matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..]
+        .iter()
+        .rev()
+        .zip(b[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (ma, mb) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let mut out: Vec<(usize, usize)> = (0..pre).map(|k| (k, k)).collect();
+    let cols = mb.len() + 1;
+    if ma.len() * mb.len() <= DIFF_CELLS {
+        // lcs[i * cols + j]: length of the longest common subsequence of ma[i..] and mb[j..].
+        let mut lcs = vec![0u32; (ma.len() + 1) * cols];
+        for i in (0..ma.len()).rev() {
+            for j in (0..mb.len()).rev() {
+                lcs[i * cols + j] = if ma[i] == mb[j] {
+                    lcs[(i + 1) * cols + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * cols + j].max(lcs[i * cols + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < ma.len() && j < mb.len() {
+            if ma[i] == mb[j] {
+                out.push((pre + i, pre + j));
+                (i, j) = (i + 1, j + 1);
+            } else if lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    out.extend((0..suf).map(|k| (a.len() - suf + k, b.len() - suf + k)));
+    out
+}
+
+/// Longest an inserted word is given when there is silence to put it in.
+const INSERT_WORD: f64 = 0.3;
+
+/// Time the new words `new`, which stand where the old words `old` were, onto `out`. `next`
+/// is the old word just after the gap. Returns true when there was no room and `next`'s slot
+/// was shared with the inserted words; it is then already the last word in `out`.
+fn place(out: &mut Vec<Word>, old: &[Word], new: &[&str], next: Option<&Word>) -> bool {
+    if new.is_empty() {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (old.first(), old.last()) {
+        spread(out, a.start, b.end, new.iter().copied());
+        return false;
+    }
+    let want = INSERT_WORD * new.len() as f64;
+    match (out.last().map(|w| w.end), next.map(|w| w.start)) {
+        (Some(lo), hi) => {
+            let hi = hi.unwrap_or(lo + want).min(lo + want);
+            if hi - lo >= MIN_INSERT * new.len() as f64 {
+                spread(out, lo, hi, new.iter().copied());
+            } else if let Some(prev) = out.pop() {
+                // No silence here: the previous word shares its slot.
+                let texts = std::iter::once(prev.text.as_str()).chain(new.iter().copied());
+                let texts: Vec<String> = texts.map(str::to_string).collect();
+                spread(out, prev.start, prev.end, texts.iter().map(String::as_str));
+            }
+            false
+        }
+        (None, Some(hi)) => {
+            let lo = (hi - want).max(0.0);
+            if hi - lo >= MIN_INSERT * new.len() as f64 {
+                spread(out, lo, hi, new.iter().copied());
+                false
+            } else if let Some(n) = next {
+                // The very start, with no lead-in: the first spoken word shares its slot.
+                let texts = new.iter().copied().chain([n.text.as_str()]);
+                let texts: Vec<String> = texts.map(str::to_string).collect();
+                spread(out, n.start, n.end, texts.iter().map(String::as_str));
+                true
+            } else {
+                false
+            }
+        }
+        // Unreachable: a non-empty transcript always has a word before or after a gap.
+        (None, None) => false,
+    }
+}
+
+/// Shortest slot an inserted word may get from silence before it shares a neighbour's.
+const MIN_INSERT: f64 = 0.08;
+
+/// Split `start..end` over `texts`, each word's share by its length.
+fn spread<'a>(out: &mut Vec<Word>, start: f64, end: f64, texts: impl Iterator<Item = &'a str>) {
+    let texts: Vec<&str> = texts.collect();
+    let weight = |t: &str| t.chars().count() as f64 + 1.0;
+    let total: f64 = texts.iter().map(|t| weight(t)).sum();
+    let (mut at, last) = (start, texts.len().saturating_sub(1));
+    for (k, t) in texts.into_iter().enumerate() {
+        // The last word ends exactly on `end`, so the next word's start isn't overrun.
+        let to = if k == last {
+            end
+        } else {
+            at + (end - start) * weight(t) / total
+        };
+        out.push(Word {
+            text: t.to_string(),
+            start: at,
+            end: to,
+        });
+        at = to;
+    }
 }
 
 /// Pause after a sentence that starts a new transcript paragraph.
@@ -733,6 +924,95 @@ mod tests {
         assert_eq!(t.text(), "Hi there.\n\nOut loud");
         assert_eq!(t.search("OU"), [2, 3]);
         assert!(t.search("  ").is_empty());
+    }
+
+    fn words(t: &Transcript) -> Vec<(&str, f64, f64)> {
+        t.words
+            .iter()
+            .map(|w| (w.text.as_str(), w.start, w.end))
+            .collect()
+    }
+
+    fn spoken() -> Transcript {
+        Transcript {
+            locale: "en_US".into(),
+            words: vec![
+                w("Hello", 1.0, 1.4),
+                w("wrld", 1.4, 1.8),
+                w("this", 2.5, 2.7),
+                w("is", 2.7, 2.8),
+                w("Cue.", 2.8, 3.2),
+            ],
+        }
+    }
+
+    #[test]
+    fn edit_keeps_timings_and_retimes_only_what_changed() {
+        let t = spoken();
+        assert_eq!(t.edited(&t.text()).unwrap(), t);
+        // Case and punctuation fixes keep the exact timing.
+        let e = t.edited("hello, wrld this is cue!").unwrap();
+        assert_eq!(e.words[0].text, "hello,");
+        assert_eq!(
+            e.words.iter().map(|w| (w.start, w.end)).collect::<Vec<_>>(),
+            t.words.iter().map(|w| (w.start, w.end)).collect::<Vec<_>>()
+        );
+        // A fixed word takes the slot of the one it replaces.
+        let e = t.edited("Hello world this is Cue.").unwrap();
+        assert_eq!(words(&e)[1], ("world", 1.4, 1.8));
+        // Two words for one share its slot; the rest don't move.
+        let e = t.edited("Hello big world this is Cue.").unwrap();
+        assert_eq!(words(&e)[0], ("Hello", 1.0, 1.4));
+        assert_eq!((e.words[1].start, e.words[2].end), (1.4, 1.8));
+        assert_eq!(words(&e)[3], ("this", 2.5, 2.7));
+        // Deleting drops words without moving the others.
+        let e = t.edited("Hello this is Cue.").unwrap();
+        assert_eq!(words(&e)[1], ("this", 2.5, 2.7));
+    }
+
+    #[test]
+    fn edit_inserts_into_silence_or_shares_a_neighbour() {
+        let t = spoken();
+        // Into the pause after "wrld".
+        let e = t.edited("Hello wrld, so, this is Cue.").unwrap();
+        let so = &e.words[2];
+        assert_eq!(so.text, "so,");
+        assert!(so.start >= 1.8 && so.end <= 2.5, "{so:?}");
+        // No pause between "this" and "is": "this" shares its slot.
+        let e = t.edited("Hello wrld this really is Cue.").unwrap();
+        assert_eq!((e.words[2].start, e.words[3].end), (2.5, 2.7));
+        assert_eq!(words(&e)[4], ("is", 2.7, 2.8));
+        // Before the first word, in the lead-in.
+        let e = t.edited("Well Hello wrld this is Cue.").unwrap();
+        assert!(e.words[0].start >= 0.0 && e.words[0].end <= 1.0);
+        // After the last word.
+        let e = t.edited("Hello wrld this is Cue. Bye").unwrap();
+        assert!(e.words[5].start >= 3.2);
+        // Times never run backwards.
+        for e in [
+            t.edited("A b c d e f g").unwrap(),
+            t.edited("Now Hello wrld this is Cue. Bye bye").unwrap(),
+        ] {
+            assert!(e.words.windows(2).all(|p| p[0].end <= p[1].start + 1e-9));
+            assert!(e.words.iter().all(|w| w.start <= w.end));
+        }
+    }
+
+    #[test]
+    fn edit_with_no_lead_in_shares_the_first_word() {
+        let t = Transcript {
+            locale: "en_US".into(),
+            words: vec![w("Hi", 0.0, 0.4), w("there", 0.4, 0.8)],
+        };
+        let e = t.edited("Oh hi there").unwrap();
+        assert_eq!(words(&e)[1].0, "hi");
+        assert_eq!((e.words[0].start, e.words[1].end), (0.0, 0.4));
+        assert_eq!(words(&e)[2], ("there", 0.4, 0.8));
+    }
+
+    #[test]
+    fn edit_refuses_empty_text() {
+        assert_eq!(spoken().edited(" \n ").unwrap_err(), EditError::Empty);
     }
 
     #[test]

@@ -1903,6 +1903,15 @@ impl Editor {
             }
             return;
         }
+        // Editing the transcript: Escape cancels, ⌘↩ saves, everything else is typing.
+        if self.transcript_edit.is_some() {
+            if k == "escape" {
+                self.close_transcript_edit(window, cx);
+            } else if k == "enter" && m.platform {
+                self.save_transcript_edit(window, cx);
+            }
+            return;
+        }
         if self.editing_text.is_some() {
             if k == "escape" || k == "enter" {
                 self.end_text_edit(cx);

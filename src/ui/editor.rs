@@ -412,6 +412,9 @@ pub struct Editor {
     pub caption_menu: bool,
     pub caption_search: Entity<gpui_kit::component::input::InputState>,
     pub caption_name: Entity<gpui_kit::component::input::InputState>,
+    /// The transcript edit dialog is open; `Some(reason)` when the last save was refused.
+    pub transcript_edit: Option<Option<String>>,
+    pub transcript_input: Entity<gpui_kit::component::input::TextareaState>,
     /// The paired capture as last read, and when its project file was last seen to change.
     pub pair_info: Option<super::pair_panel::PairInfo>,
     pub pair_checked: Instant,
@@ -477,6 +480,20 @@ impl Editor {
         let caption_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search transcript"));
         let caption_name = cx.new(|cx| InputState::new(window, cx).placeholder("Style name"));
+        let transcript_input = cx.new(|cx| {
+            gpui_kit::component::input::TextareaState::new(window, cx)
+                .placeholder("Paste or type the transcript")
+        });
+        subs.push(
+            cx.subscribe_in(&transcript_input, window, |this, _, ev, _, cx| {
+                // Typing clears a refusal from the last save.
+                if matches!(ev, InputEvent::Change) && matches!(this.transcript_edit, Some(Some(_)))
+                {
+                    this.transcript_edit = Some(None);
+                    cx.notify();
+                }
+            }),
+        );
         subs.push(cx.subscribe_in(&caption_search, window, |_, _, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -640,6 +657,8 @@ impl Editor {
             caption_menu: false,
             caption_search,
             caption_name,
+            transcript_edit: None,
+            transcript_input,
             _subs: subs,
         };
         ed.export_name = ed.project.name.clone();
