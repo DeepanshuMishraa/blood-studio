@@ -221,7 +221,7 @@ impl Editor {
                     .child(
                         // A new panel settles in: a short fade with a slight rise.
                         div()
-                            .when(self.transcript_open(), |d| d.h_full())
+                            .when(self.inspector_list_open(), |d| d.h_full())
                             .child(self.inspector(cx))
                             .with_animation(
                                 ("panel-in", self.panel as usize),

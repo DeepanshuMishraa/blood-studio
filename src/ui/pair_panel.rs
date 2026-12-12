@@ -89,7 +89,7 @@ impl Editor {
                     return;
                 }
                 ed.pair_choices = choices;
-                super::library::refresh_thumbs(ed.pair_choices.iter().map(|c| c.dir.clone()), cx);
+                ed.pair_thumbs.clear();
                 ed.pair_picking = true;
                 cx.notify();
             });
@@ -142,8 +142,8 @@ impl Editor {
     // ------------------------------------------------------------ choosing
 
     fn pair_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let paired_now = self.project.pair.as_ref().map(|p| p.capture.clone());
         let head = v_flex()
+            .flex_none()
             .gap(px(4.))
             .child(
                 div()
@@ -158,6 +158,7 @@ impl Editor {
         // Back to where the list was opened from: the pairing's settings, or the start.
         let back = h_flex()
             .id("pair-list-back")
+            .flex_none()
             .relative()
             .h(px(28.))
             .mx(px(-6.))
@@ -195,12 +196,42 @@ impl Editor {
             note("There are no other captures yet. Record or screenshot something else first.")
                 .into_any_element()
         } else {
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(self.pair_choices.iter().enumerate().map(|(i, cap)| {
-                    let on = paired_now.as_deref()
-                        == cap.dir.file_name().map(|n| n.to_string_lossy()).as_deref();
+            uniform_list(
+                "pair-choices",
+                self.pair_choices.len().div_ceil(2),
+                cx.processor(|this, rows: std::ops::Range<usize>, _, cx| {
+                    let end = (rows.end * 2).min(this.pair_choices.len());
+                    let dirs = (rows.start * 2..end)
+                        .filter(|i| this.pair_thumbs.insert(*i))
+                        .map(|i| this.pair_choices[i].dir.clone());
+                    super::library::refresh_thumbs(dirs, cx);
+                    rows.map(|row| this.pair_row(row, cx)).collect()
+                }),
+            )
+            .w_full()
+            .flex_1()
+            .min_h(px(118.))
+            .into_any_element()
+        };
+        v_flex()
+            .gap_3()
+            .when(self.inspector_list_open(), |d| d.h_full())
+            .child(back)
+            .child(head)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn pair_row(&self, row: usize, cx: &mut Context<Self>) -> Div {
+        let paired_now = self.project.pair.as_ref().map(|p| p.capture.as_str());
+        h_flex()
+            .gap_2()
+            .pb_2()
+            .children(
+                (row * 2..(row * 2 + 2).min(self.pair_choices.len())).map(|i| {
+                    let cap = &self.pair_choices[i];
+                    let on =
+                        paired_now == cap.dir.file_name().map(|n| n.to_string_lossy()).as_deref();
                     let dir = cap.dir.clone();
                     let thumb = super::library::thumb_path(&cap.dir);
                     let meta = match (cap.kind, cap.duration) {
@@ -264,15 +295,8 @@ impl Editor {
                                 .text_color(c(FAINT))
                                 .child(meta),
                         )
-                }))
-                .into_any_element()
-        };
-        v_flex()
-            .gap_3()
-            .child(back)
-            .child(head)
-            .child(list)
-            .into_any_element()
+                }),
+            )
     }
 
     // ------------------------------------------------------------ arranging

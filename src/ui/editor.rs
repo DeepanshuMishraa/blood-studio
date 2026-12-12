@@ -429,6 +429,8 @@ pub struct Editor {
     pub pair_picking: bool,
     /// Captures to pair with, read when the list opens.
     pub pair_choices: Vec<store::Capture>,
+    /// Thumbnails already requested while the current choice list is open.
+    pub(super) pair_thumbs: HashSet<usize>,
     pub _subs: Vec<Subscription>,
 }
 
@@ -666,6 +668,7 @@ impl Editor {
             pair_checked: Instant::now(),
             pair_picking: false,
             pair_choices: vec![],
+            pair_thumbs: HashSet::new(),
             caption_tab: CaptionTab::default(),
             transcribing: Transcribing::default(),
             caption_editing: false,

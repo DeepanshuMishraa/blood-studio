@@ -47,6 +47,9 @@ pub struct Library {
     captures: Vec<Capture>,
     grid: ListState,
     scan: Option<Task<()>>,
+    visible_thumbs: HashSet<usize>,
+    checked_thumbs: HashSet<usize>,
+    thumb_check: Option<Task<()>>,
     search: Entity<InputState>,
     query: String,
     /// The ⌘K search palette, when open.
@@ -202,6 +205,9 @@ impl Library {
             captures: vec![],
             grid: ListState::new(0, ListAlignment::Top, px(100.)),
             scan: None,
+            visible_thumbs: HashSet::new(),
+            checked_thumbs: HashSet::new(),
+            thumb_check: None,
             search,
             query: String::new(),
             palette: None,
@@ -269,18 +275,40 @@ impl Library {
         .detach();
     }
 
+    // The grid and search palette both report the cards they actually draw.
+    // Gather one batch after layout so a fast scroll can skip intermediate rows.
+    fn show_thumb(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.visible_thumbs.insert(i);
+        if self.thumb_check.is_some() || self.checked_thumbs.contains(&i) {
+            return;
+        }
+        self.thumb_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            let _ = this.update(cx, |lib, cx| {
+                lib.check_thumbs(cx);
+                lib.thumb_check = None;
+            });
+        }));
+    }
+
+    fn check_thumbs(&mut self, cx: &mut Context<Self>) {
+        let dirs = self
+            .visible_thumbs
+            .difference(&self.checked_thumbs)
+            .filter_map(|&i| self.captures.get(i).map(|c| c.dir.clone()));
+        refresh_thumbs(dirs, cx);
+        self.checked_thumbs.clone_from(&self.visible_thumbs);
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         // Restarting after a deletion cancels the previous scan's UI update.
         self.scan = Some(cx.spawn(async move |this, cx| {
             loop {
-                let (fresh, dirs) = cx
-                    .background_spawn(async {
-                        let fresh = store::list();
-                        let dirs: Vec<_> = fresh.iter().map(|c| c.dir.clone()).collect();
-                        (fresh, dirs)
-                    })
-                    .await;
+                let fresh = cx.background_spawn(async { store::list() }).await;
                 let updated = this.update(cx, |lib, cx| {
+                    lib.checked_thumbs.clear();
                     if fresh != lib.captures {
                         // A new capture can shift every index while a menu is open.
                         let remap = |i| {
@@ -291,9 +319,12 @@ impl Library {
                         lib.confirm_delete = lib.confirm_delete.and_then(remap);
                         lib.menu_for = lib.menu_for.and_then(remap);
                         lib.captures = fresh;
+                        lib.visible_thumbs.clear();
                         cx.notify();
+                    } else {
+                        // Edits to the appearance needn't change the card metadata.
+                        lib.check_thumbs(cx);
                     }
-                    refresh_thumbs(dirs, cx);
                 });
                 if updated.is_err() {
                     break;
@@ -495,6 +526,7 @@ impl Library {
                     range
                         .filter_map(|pos| {
                             let idx = matches[pos];
+                            this.show_thumb(idx, cx);
                             let cap = this.captures.get(idx)?;
                             Some(div().pb(px(4.)).child(this.palette_row(
                                 pos,
@@ -1468,7 +1500,7 @@ impl Library {
             )
     }
 
-    fn grid_row(&self, row: usize, cols: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn grid_row(&mut self, row: usize, cols: usize, cx: &mut Context<Self>) -> AnyElement {
         let len = self.captures.len();
         let start = row * cols;
         let end = (start + cols).min(len);
@@ -1477,6 +1509,7 @@ impl Library {
                 Filter::Recent => pos,
                 Filter::Oldest => len - 1 - pos,
             };
+            self.show_thumb(i, cx);
             self.card(i, &self.captures[i], cx)
         });
         let items = h_flex()
@@ -1503,6 +1536,7 @@ impl Library {
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.visible_thumbs.clear();
         let width = f32::from(window.viewport_size().width);
         let cols = (((width - 40.0) / LIB_COL_MIN).floor() as usize).clamp(2, 6);
         let rows = self.captures.len().div_ceil(cols);

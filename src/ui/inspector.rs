@@ -29,6 +29,14 @@ pub enum ColorTarget {
 }
 
 impl Editor {
+    /// Give virtual lists the remaining drawer height so only visible rows lay out.
+    pub(super) fn inspector_list_open(&self) -> bool {
+        self.transcript_open()
+            || (self.panel == Panel::Pair
+                && (self.pair_picking || self.project.pair.is_none())
+                && !self.pair_choices.is_empty())
+    }
+
     pub fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let body: AnyElement = match self.panel {
             Panel::Zoom => self.zoom_panel(cx).into_any_element(),
@@ -44,7 +52,7 @@ impl Editor {
         };
         v_flex()
             .gap(px(18.))
-            .when(self.transcript_open(), |d| d.h_full())
+            .when(self.inspector_list_open(), |d| d.h_full())
             .child(body)
             .into_any_element()
     }
