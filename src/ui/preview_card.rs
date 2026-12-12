@@ -7,8 +7,8 @@
 use super::*;
 use crate::app::AppState;
 use crate::export;
-use crate::preview::{Previewer, Request};
-use crate::project::{Project, SourceKind};
+use crate::preview::{Previewer, Request, Snapshot, Update};
+use crate::project::SourceKind;
 use crate::store;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ const TICK: Duration = Duration::from_millis(33);
 /// A recording playing in the card through its own background renderer.
 struct Playback {
     previewer: Previewer,
-    project: Project,
+    snapshot: Arc<Snapshot>,
     /// Pixel size frames are rendered at.
     size: (u32, u32),
     /// Output seconds played.
@@ -122,7 +122,7 @@ pub fn show(dir: PathBuf, cx: &mut App) {
                 ((height * scale).round() as u32).max(2) & !1,
             ),
             len: project.out_duration().min(PLAY_MAX),
-            project,
+            snapshot: Arc::new(Snapshot::new(project)),
             started: None,
             req_id: 0,
             in_flight: false,
@@ -197,10 +197,10 @@ impl PreviewCard {
         while let Ok(f) = play.previewer.rx.try_recv() {
             newest = Some(f);
         }
-        if let Some(f) = newest {
+        if let Some((_, result)) = newest {
             play.in_flight = false;
-            match f.error {
-                None => {
+            match result {
+                Ok(Update::Draw(f)) => {
                     if let Some(buf) = image::RgbaImage::from_raw(f.w, f.h, f.bgra) {
                         let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
                         if let Some(old) = self.frame.replace(img) {
@@ -211,15 +211,14 @@ impl PreviewCard {
                 }
                 // Nothing to show at all: stop and say why. A single bad frame mid-play is
                 // skipped; the last good one stays up.
-                Some(e) if self.frame.is_none() => {
+                Err(e) if self.frame.is_none() => {
                     self.playback = None;
                     self.preview_error = Some(e);
                     cx.notify();
                     return;
                 }
-                Some(_) => {}
+                Ok(Update::Unchanged) | Err(_) => {}
             }
-            cx.notify();
         }
         let t = play.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
         if t >= play.len {
@@ -238,7 +237,7 @@ impl PreviewCard {
             play.previewer.request(Request {
                 id: play.req_id,
                 dir: self.dir.clone(),
-                project: play.project.clone(),
+                snapshot: play.snapshot.clone(),
                 t,
                 size: play.size,
                 mask_rev: 0,

@@ -35,7 +35,7 @@ impl Editor {
             .into_any_element();
         }
         let st = keys.style;
-        let shown = crate::keys::shown(&self.project).len();
+        let shown = self.snapshot().text.keys.len();
 
         let show = v_flex()
             .gap_2()

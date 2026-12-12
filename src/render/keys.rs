@@ -1,8 +1,8 @@
 //! Draws the keys pressed at a moment of the output timeline as caps on the canvas.
 
 use super::gfx::*;
-use crate::keys::{self, Finish, KeyStyle, Motion, Shown, Tone};
-use crate::project::{Project, Rgb};
+use crate::keys::{Finish, KeyStyle, Motion, Shown, Tone};
+use crate::project::Rgb;
 use tiny_skia::*;
 
 /// Seconds the keys take to come in and to go.
@@ -10,18 +10,6 @@ const ENTER: f64 = 0.22;
 const EXIT: f64 = 0.18;
 /// Seconds a released cap takes to spring back up.
 const RELEASE: f64 = 0.09;
-
-/// Draw the keys showing at output time `t`, if any.
-pub fn draw(canvas: &mut Pixmap, fonts: &Fonts, p: &Project, t: f64) {
-    if !p.keys.visible || p.keys.presses.is_empty() {
-        return;
-    }
-    let list = keys::shown(p);
-    let Some(s) = keys::shown_at(&list, t) else {
-        return;
-    };
-    draw_shown(canvas, fonts, &p.keys.style, s, t);
-}
 
 /// Draw one group of caps as it looks at `t`. Also used by the Keys panel's preset tiles.
 pub fn draw_shown(canvas: &mut Pixmap, fonts: &Fonts, style: &KeyStyle, s: &Shown, t: f64) {

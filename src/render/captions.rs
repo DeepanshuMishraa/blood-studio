@@ -1,8 +1,9 @@
 //! Draws the caption line for a moment of the output timeline.
 
 use super::gfx::*;
-use crate::captions::{self, Active, CaptionFont, CaptionStyle, Growth, Line, Reveal};
-use crate::project::{Project, Rgb};
+use crate::captions::{Active, CaptionFont, CaptionStyle, Growth, Line, Reveal};
+use crate::project::Rgb;
+use std::sync::{Arc, Mutex};
 use tiny_skia::*;
 
 /// The face for a caption font, falling back to the regular face.
@@ -15,21 +16,6 @@ pub fn face(fonts: &Fonts, f: CaptionFont) -> Option<&fontdue::Font> {
         CaptionFont::Hand => fonts.hand.as_ref(),
     };
     pick.or_else(|| fonts.regular.as_ref())
-}
-
-/// Draw the caption showing at output time `t`, if any.
-pub fn draw(canvas: &mut Pixmap, fonts: &Fonts, p: &Project, t: f64) {
-    if !p.captions.visible {
-        return;
-    }
-    let lines = captions::lines(p);
-    let Some(line) = captions::line_at(&lines, t) else {
-        return;
-    };
-    let Some(font) = face(fonts, p.captions.style.font) else {
-        return;
-    };
-    draw_line(canvas, font, &p.captions.style, line, t);
 }
 
 /// What a line shows at `t`: which words, and which one is being spoken.
@@ -54,14 +40,93 @@ fn shown(style: &CaptionStyle, line: &Line, t: f64) -> Shown {
     Shown { words, active }
 }
 
-pub fn draw_line(
-    canvas: &mut Pixmap,
+/// Captions change on word boundaries. Keep the last text and shadow separate
+/// so painting over a new video frame preserves the usual blend order.
+#[derive(Default)]
+pub(super) struct Cache(Mutex<Option<Arc<Layer>>>);
+
+struct Layer {
+    size: (u32, u32),
+    style: CaptionStyle,
+    line: Line,
+    active: Option<usize>,
+    bounds: R,
+    origin: (i32, i32),
+    shadow: Option<(Pixmap, i32)>,
+    text: Pixmap,
+}
+
+impl Cache {
+    pub(super) fn draw(
+        &self,
+        canvas: &mut Pixmap,
+        font: &fontdue::Font,
+        style: &CaptionStyle,
+        line: &Line,
+        t: f64,
+    ) {
+        let size = (canvas.width(), canvas.height());
+        let show = shown(style, line, t);
+        let layer = {
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = slot.as_ref().filter(|old| {
+                old.size == size
+                    && old.style == *style
+                    && old.active == show.active
+                    && old.line == *line
+            }) {
+                hit.clone()
+            } else {
+                let Some(layer) = render(size, font, style, line, show) else {
+                    return;
+                };
+                let layer = Arc::new(layer);
+                *slot = Some(layer.clone());
+                layer
+            }
+        };
+        if let Some(b) = style.backdrop {
+            fill_rounded(
+                canvas,
+                layer.bounds,
+                layer.bounds.h * 0.24,
+                &paint_color(color(b.color, b.opacity / 100.0)),
+                None,
+            );
+        }
+        let (x, y) = layer.origin;
+        if let Some((shadow, top)) = &layer.shadow {
+            canvas.draw_pixmap(
+                x,
+                *top,
+                shadow.as_ref(),
+                &PixmapPaint {
+                    opacity: (style.shadow / 100.0).clamp(0.0, 1.0),
+                    ..PixmapPaint::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
+        canvas.draw_pixmap(
+            x,
+            y,
+            layer.text.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+fn render(
+    size: (u32, u32),
     font: &fontdue::Font,
     style: &CaptionStyle,
     line: &Line,
-    t: f64,
-) {
-    let (cw, ch) = (canvas.width() as f32, canvas.height() as f32);
+    show: Shown,
+) -> Option<Layer> {
+    let (cw, ch) = (size.0 as f32, size.1 as f32);
     let s = cw.min(ch) / 1080.0;
     let px = (style.size * s).max(6.0);
     let texts: Vec<String> = line
@@ -74,7 +139,6 @@ pub fn draw_line(
     let span = |r: &std::ops::Range<usize>| -> f32 {
         widths[r.clone()].iter().sum::<f32>() + space * r.len().saturating_sub(1) as f32
     };
-    let show = shown(style, line, t);
     let full = 0..texts.len();
     let (ascent, descent) = font
         .horizontal_line_metrics(px)
@@ -108,24 +172,12 @@ pub fn draw_line(
     };
     let baseline = box_t + pad_y + ascent;
 
-    if let Some(b) = style.backdrop {
-        fill_rounded(
-            canvas,
-            R::new(box_l + shift, box_t, box_w, box_h),
-            box_h * 0.24,
-            &paint_color(color(b.color, b.opacity / 100.0)),
-            None,
-        );
-    }
-
     // Text goes on its own layer so a shadow can be cast from exactly what was drawn.
     let margin = (px * 0.5).ceil();
-    let Some(mut layer) = Pixmap::new(
+    let mut layer = Pixmap::new(
         (box_w + margin * 2.0).ceil().max(1.0) as u32,
         (box_h + margin * 2.0).ceil().max(1.0) as u32,
-    ) else {
-        return;
-    };
+    )?;
     let (lx, ly) = (box_l + shift - margin, box_t - margin);
     for i in show.words.clone() {
         let x = x_of(i) + shift - lx;
@@ -173,32 +225,24 @@ pub fn draw_line(
         draw_text(&mut layer, font, &texts[i], x, y, px, fill, alpha);
     }
 
-    if style.shadow > 0.0 {
+    let shadow = (style.shadow > 0.0).then(|| {
         let mut shadow = layer.clone();
         for px in shadow.pixels_mut() {
             *px = PremultipliedColorU8::from_rgba(0, 0, 0, px.alpha()).unwrap_or(*px);
         }
         blur(&mut shadow, (px * 0.1).max(1.0));
-        canvas.draw_pixmap(
-            lx.round() as i32,
-            (ly + px * 0.05).round() as i32,
-            shadow.as_ref(),
-            &PixmapPaint {
-                opacity: (style.shadow / 100.0).clamp(0.0, 1.0),
-                ..PixmapPaint::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-    canvas.draw_pixmap(
-        lx.round() as i32,
-        ly.round() as i32,
-        layer.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
+        (shadow, (ly + px * 0.05).round() as i32)
+    });
+    Some(Layer {
+        size,
+        style: *style,
+        line: line.clone(),
+        active: show.active,
+        bounds: R::new(box_l + shift, box_t, box_w, box_h),
+        origin: (lx.round() as i32, ly.round() as i32),
+        shadow,
+        text: layer,
+    })
 }
 
 /// An outline: the word stamped round a circle of radius `width` in `c`.
@@ -263,6 +307,27 @@ mod tests {
     }
 
     #[test]
+    fn cached_captions_follow_word_style_and_canvas_changes() {
+        let fonts = Fonts::load();
+        let Some(font) = fonts.regular.as_ref() else {
+            return;
+        };
+        let cache = Cache::default();
+        let mut style = Template::Clarity.style();
+        for (time, width) in [(0.2, 640), (0.3, 640), (0.5, 640), (0.5, 720), (0.9, 720)] {
+            if time > 0.7 {
+                style.size *= 1.2;
+            }
+            let mut pm = Pixmap::new(width, 360).unwrap();
+            pm.fill(Color::from_rgba8(120, 40, 150, 255));
+            let mut reference = pm.clone();
+            cache.draw(&mut pm, font, &style, &line(), time);
+            Cache::default().draw(&mut reference, font, &style, &line(), time);
+            assert_eq!(pm, reference);
+        }
+    }
+
+    #[test]
     fn every_template_draws_something() {
         let fonts = Fonts::load();
         let Some(font) = fonts.regular.as_ref() else {
@@ -270,7 +335,7 @@ mod tests {
         };
         for tpl in Template::ALL {
             let mut pm = Pixmap::new(640, 360).unwrap();
-            draw_line(
+            Cache::default().draw(
                 &mut pm,
                 face(&fonts, tpl.style().font).unwrap_or(font),
                 &tpl.style(),

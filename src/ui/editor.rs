@@ -4,7 +4,7 @@ use super::params::Param;
 use super::*;
 use crate::app::AppState;
 use crate::export::{self, ExportError, ImageFormat, Resolution, VideoFormat, VideoSettings};
-use crate::preview::{Previewer, Request};
+use crate::preview::{Previewer, Request, Snapshot, Update};
 use crate::project::Mode;
 use crate::project::*;
 use crate::store;
@@ -310,6 +310,7 @@ pub struct Editor {
     pub dir: PathBuf,
     pub labels: MorphLabels,
     pub project: Project,
+    snapshot: OnceCell<Arc<Snapshot>>,
     pending_save: Option<Instant>,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
@@ -565,6 +566,7 @@ impl Editor {
         let mut ed = Editor {
             dir,
             project,
+            snapshot: OnceCell::new(),
             pending_save: None,
             undo: vec![],
             redo: vec![],
@@ -767,7 +769,22 @@ impl Editor {
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.project.fit_clips_to_duration();
-        self.output_clicks.take();
+        let last = self.snapshot.take();
+        if last
+            .as_ref()
+            .is_none_or(|old| old.project.segments != self.project.segments)
+        {
+            self.output_clicks.take();
+        }
+        if let Some(old) = last
+            && (self.project.captions.transcript.is_some() || !self.project.keys.presses.is_empty())
+            && old.same_text_inputs(&self.project)
+        {
+            self.snapshot = OnceCell::from(Arc::new(Snapshot {
+                project: self.project.clone(),
+                text: old.text.clone(),
+            }));
+        }
         if self.drag.is_some() {
             // A gesture can send hundreds of moves. Checkpoint long drags, then
             // persist the final value immediately on mouse-up, close or quit.
@@ -1307,20 +1324,27 @@ impl Editor {
         while let Ok(f) = self.previewer.rx.try_recv() {
             newest = Some(f);
         }
-        if let Some(f) = newest {
+        if let Some((id, result)) = newest {
             self.in_flight = false;
-            if f.id == self.req_id || self.frame.is_none() {
-                self.frame_error = f.error.clone();
-                if f.error.is_none() {
-                    if let Some(buf) = image::RgbaImage::from_raw(f.w, f.h, f.bgra) {
-                        let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
-                        if let Some(old) = self.frame.replace(img) {
-                            window.drop_image(old).ok();
+            if id == self.req_id || self.frame.is_none() {
+                match result {
+                    Ok(Update::Unchanged) => {}
+                    Err(error) => {
+                        self.frame_error = Some(error);
+                        cx.notify();
+                    }
+                    Ok(Update::Draw(f)) => {
+                        self.frame_error = None;
+                        if let Some(buf) = image::RgbaImage::from_raw(f.w, f.h, f.bgra) {
+                            let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                            if let Some(old) = self.frame.replace(img) {
+                                window.drop_image(old).ok();
+                            }
+                            self.frame_dims = (f.w, f.h);
                         }
-                        self.frame_dims = (f.w, f.h);
+                        cx.notify();
                     }
                 }
-                cx.notify();
             }
         }
         // Advance playback.
@@ -1424,6 +1448,11 @@ impl Editor {
         preview_pixels(area, aspect, q)
     }
 
+    pub(super) fn snapshot(&self) -> &Arc<Snapshot> {
+        self.snapshot
+            .get_or_init(|| Arc::new(Snapshot::new(self.project.clone())))
+    }
+
     fn send_request(&mut self, window: &Window) {
         self.req_id += 1;
         self.in_flight = true;
@@ -1432,7 +1461,7 @@ impl Editor {
         self.previewer.request(Request {
             id: self.req_id,
             dir: self.dir.clone(),
-            project: self.project.clone(),
+            snapshot: self.snapshot().clone(),
             t: self.playhead.min(self.out_duration()),
             size,
             mask_rev: self.mask_rev,

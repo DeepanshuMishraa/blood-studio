@@ -5,7 +5,7 @@ use crate::cursor::CursorTrack;
 use crate::fetch::Fetcher;
 use crate::media::{self, MaskTrack};
 use crate::project::*;
-use crate::render::{Inputs, Mask8, PairSide, Renderer, Scene};
+use crate::render::{FrameReuse, Inputs, Mask8, PairSide, Renderer, Scene, TextTracks};
 use crate::store;
 use crate::timeline::{self, Tracks};
 use std::path::PathBuf;
@@ -17,10 +17,40 @@ use tiny_skia::Pixmap;
 /// 3K HEVC decodes at ~400 fps here, far above playback needs.
 pub const PREVIEW_DECODE_MAX_W: u32 = 3840;
 
+/// One immutable edit shared by the UI and all preview requests until the next edit.
+pub struct Snapshot {
+    pub project: Project,
+    pub text: Arc<TextTracks>,
+}
+
+impl Snapshot {
+    pub fn new(project: Project) -> Self {
+        Self {
+            text: Arc::new(TextTracks::new(&project)),
+            project,
+        }
+    }
+
+    /// Position, appearance, zoom and animation edits don't change track timing.
+    /// Transcript edits and new captures replace their immutable data wholesale.
+    pub fn same_text_inputs(&self, p: &Project) -> bool {
+        let old = &self.project;
+        let (a, b) = (&old.keys.style, &p.keys.style);
+        old.segments == p.segments
+            && (a.filter, a.layout, a.linger) == (b.filter, b.layout, b.linger)
+            && Arc::ptr_eq(&old.keys.presses, &p.keys.presses)
+            && match (&old.captions.transcript, &p.captions.transcript) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 pub struct Request {
     pub id: u64,
     pub dir: PathBuf,
-    pub project: Project,
+    pub snapshot: Arc<Snapshot>,
     /// Output-timeline seconds.
     pub t: f64,
     pub size: (u32, u32),
@@ -31,23 +61,29 @@ pub struct Request {
 }
 
 pub struct Frame {
-    pub id: u64,
     pub w: u32,
     pub h: u32,
     /// BGRA, as GPUI expects.
     pub bgra: Vec<u8>,
-    pub error: Option<String>,
 }
+
+pub enum Update {
+    Draw(Frame),
+    /// Keep the displayed texture. The playhead can still advance.
+    Unchanged,
+}
+
+type Reply = (u64, Result<Update, String>);
 
 pub struct Previewer {
     tx: Sender<Request>,
-    pub rx: Receiver<Frame>,
+    pub rx: Receiver<Reply>,
 }
 
 impl Previewer {
     pub fn spawn(renderer: Arc<Renderer>) -> Previewer {
         let (tx, req_rx) = channel::<Request>();
-        let (frame_tx, rx) = channel::<Frame>();
+        let (frame_tx, rx) = channel::<Reply>();
         std::thread::Builder::new()
             .name("cue-preview".into())
             .spawn(move || worker(renderer, req_rx, frame_tx))
@@ -72,17 +108,16 @@ pub fn render_frame(
     let req = Request {
         id: 0,
         dir: dir.clone(),
-        project: project.clone(),
+        snapshot: Arc::new(Snapshot::new(project.clone())),
         t,
         size,
         mask_rev: 0,
         decode_max_w: PREVIEW_DECODE_MAX_W,
     };
     let mut state = State::default();
-    let frame = render_one(renderer, &mut state, &req);
-    match frame.error {
-        Some(e) => Err(e),
-        None => Ok(frame),
+    match render_one(renderer, &mut state, &req)? {
+        Update::Draw(frame) => Ok(frame),
+        Update::Unchanged => Err("No initial preview frame was rendered.".into()),
     }
 }
 
@@ -105,7 +140,7 @@ pub struct Session {
     silence_for: Option<bool>,
 }
 
-fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Frame>) {
+fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Reply>) {
     let mut state = State::default();
     while let Ok(mut req) = rx.recv() {
         // Keep only the newest request.
@@ -113,19 +148,9 @@ fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Frame>) {
             req = next;
         }
         let frame = render_one(&renderer, &mut state, &req);
-        if tx.send(frame).is_err() {
+        if tx.send((req.id, frame)).is_err() {
             return;
         }
-    }
-}
-
-fn blank(req: &Request, msg: String) -> Frame {
-    Frame {
-        id: req.id,
-        w: 1,
-        h: 1,
-        bgra: vec![0, 0, 0, 255],
-        error: Some(msg),
     }
 }
 
@@ -153,11 +178,12 @@ pub fn gather(
     renderer: &Renderer,
     session: &mut Option<Session>,
     dir: &std::path::Path,
-    p: &Project,
+    snapshot: &Snapshot,
     t: f64,
     mask_rev: u64,
     decode_max_w: u32,
 ) -> Result<Gathered, String> {
+    let p = &snapshot.project;
     let need_new = session
         .as_ref()
         .map(|s| s.dir != dir || s.kind != p.source.kind)
@@ -183,6 +209,7 @@ pub fn gather(
     let Some(s) = session.as_mut() else {
         return Err("no session".into());
     };
+    s.tracks.text.clone_from(&snapshot.text);
 
     // Source frames.
     let screen_px: Arc<Pixmap>;
@@ -201,11 +228,12 @@ pub fn gather(
             screen_px = still;
             // Motion plays the zoom blocks against the playhead. Static keeps the manual zoom.
             scene = if p.mode == Mode::Motion {
-                let mut sc = timeline::scene_at(p, &Tracks::default(), t).0;
+                let mut sc = timeline::scene_at(p, &s.tracks, t).0;
                 sc.camera_visible = false;
                 sc
             } else {
                 let mut sc = Scene::still();
+                sc.text = snapshot.text.clone();
                 sc.zoom = p.zoom.scale;
                 sc.offset = p.zoom.position;
                 sc.camera_layout = p.camera.layout;
@@ -216,13 +244,13 @@ pub fn gather(
             };
         }
         SourceKind::Recording => {
-            if s.motion != Some(p.cursor.motion) || s.tracks.cursor.is_none() && s.motion.is_none()
-            {
-                let mut c = CursorTrack::load(&store::cursor_file(dir), &p.source);
-                if let Some(c) = c.as_mut() {
+            if s.motion != Some(p.cursor.motion) {
+                if s.motion.is_none() {
+                    s.tracks.cursor = CursorTrack::load(&store::cursor_file(dir), &p.source);
+                }
+                if let Some(c) = s.tracks.cursor.as_mut() {
                     c.rebuild(p.cursor.motion);
                 }
-                s.tracks.cursor = c;
                 s.motion = Some(p.cursor.motion);
             }
             if s.silence_for != Some(p.camera.hide_during_silence) {
@@ -236,8 +264,13 @@ pub fn gather(
                     vec![]
                 };
             }
-            if s.mask_rev != mask_rev {
+            if !p.camera.needs_person_mask() {
+                s.mask = None;
+                s.mask_cache = None;
+                s.mask_rev = u64::MAX;
+            } else if s.mask_rev != mask_rev {
                 s.mask = MaskTrack::load(&store::mask_file(dir));
+                s.mask_cache = None;
                 s.mask_rev = mask_rev;
             }
             // Fixed decode width (not tied to the preview size) so switching between playback
@@ -257,7 +290,8 @@ pub fn gather(
                 s.screen = Some(screen);
                 s.dec_w = dec_w;
             }
-            if p.source.has_camera && s.camera.is_none() {
+            let (sc, src_t) = timeline::scene_at(p, &s.tracks, t);
+            if p.source.has_camera && sc.camera_visible && s.camera.is_none() {
                 s.camera = media::probe(&store::camera_video(dir)).ok().map(|cp| {
                     let cw = cp.width.min(640);
                     let ch = (cw as f32 * cp.height as f32 / cp.width as f32).round() as u32;
@@ -268,10 +302,10 @@ pub fn gather(
                         cp.fps.clamp(15.0, 30.0),
                         cp.duration,
                     )
+                    .probed(&cp)
                 });
                 s.camera_held = s.camera.as_ref().map(Fetcher::sibling);
             }
-            let (sc, src_t) = timeline::scene_at(p, &s.tracks, t);
             let held = p.join_at(t).map(|j| j.held());
             let (Some(fetch), Some(fetch_held)) = (s.screen.as_mut(), s.screen_held.as_mut())
             else {
@@ -319,7 +353,7 @@ pub fn gather(
 struct PairState {
     dir: PathBuf,
     stamp: Option<std::time::SystemTime>,
-    project: Project,
+    snapshot: Snapshot,
     session: Option<Session>,
 }
 
@@ -328,22 +362,36 @@ struct PairState {
 pub struct State {
     host: Option<Session>,
     pair: Option<PairState>,
+    last_snapshot: std::sync::Weak<Snapshot>,
+    last_size: (u32, u32),
+    reuse: FrameReuse,
 }
 
-fn render_one(renderer: &Renderer, state: &mut State, req: &Request) -> Frame {
-    let p = &req.project;
-    let host = match gather(
+fn render_one(renderer: &Renderer, state: &mut State, req: &Request) -> Result<Update, String> {
+    let p = &req.snapshot.project;
+    let mut reuse = std::mem::take(&mut state.reuse);
+    let host = gather(
         renderer,
         &mut state.host,
         &req.dir,
-        p,
+        &req.snapshot,
         req.t,
         req.mask_rev,
         req.decode_max_w,
-    ) {
-        Ok(g) => g,
-        Err(e) => return blank(req, e),
-    };
+    )?;
+    let snapshot = Arc::downgrade(&req.snapshot);
+    if state.last_size != req.size || !state.last_snapshot.ptr_eq(&snapshot) {
+        state.last_snapshot = snapshot;
+        state.last_size = req.size;
+        reuse = FrameReuse::default();
+    }
+    if reuse.repeated(p, &host.screen, &host.scene) {
+        state.reuse = reuse;
+        return Ok(Update::Unchanged);
+    }
+    if p.pair.is_none() {
+        state.pair = None;
+    }
     // The paired side. If it can't be read the host still renders alone; the Pair panel
     // says why.
     let paired = p.pair.as_ref().and_then(|pair| {
@@ -365,23 +413,23 @@ fn render_one(renderer: &Renderer, state: &mut State, req: &Request) -> Frame {
             state.pair = Some(PairState {
                 dir,
                 stamp,
-                project,
+                snapshot: Snapshot::new(project),
                 session,
             });
         }
         let ps = state.pair.as_mut()?;
-        let t = pair.time_in(req.t, ps.project.out_duration());
+        let t = pair.time_in(req.t, ps.snapshot.project.out_duration());
         let g = gather(
             renderer,
             &mut ps.session,
             &ps.dir,
-            &ps.project,
+            &ps.snapshot,
             t,
             0,
             req.decode_max_w,
         )
         .ok()?;
-        Some((&ps.project, g))
+        Some((&ps.snapshot.project, g))
     });
     let (w, h) = req.size;
     let inputs = host.inputs();
@@ -390,36 +438,78 @@ fn render_one(renderer: &Renderer, state: &mut State, req: &Request) -> Frame {
         inputs: g.inputs(),
         scene: &g.scene,
     });
-    finish(
-        req,
-        renderer.compose_paired(p, (w, h), &inputs, &host.scene, side),
-    )
-}
-
-fn finish(req: &Request, composed: Option<Pixmap>) -> Frame {
-    let (w, h) = req.size;
-    match composed {
-        Some(mut pm) => {
-            // tiny-skia is RGBA premultiplied and fully opaque here; swap to BGRA for GPUI.
-            for px in pm.data_mut().chunks_exact_mut(4) {
-                px.swap(0, 2);
-            }
-            Frame {
-                id: req.id,
-                w,
-                h,
-                bgra: pm.take(),
-                error: None,
-            }
-        }
-        None => blank(req, "Could not allocate the preview canvas.".into()),
+    let mut pm = renderer
+        .compose_paired(p, (w, h), &inputs, &host.scene, side)
+        .ok_or("Could not allocate the preview canvas.")?;
+    state.reuse = reuse;
+    // tiny-skia is RGBA premultiplied and fully opaque here; swap to BGRA for GPUI.
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        px.swap(0, 2);
     }
+    Ok(Update::Draw(Frame {
+        w,
+        h,
+        bgra: pm.take(),
+    }))
 }
 
 #[cfg(test)]
 mod bench {
     use super::*;
     use crate::resources::Resources;
+
+    #[test]
+    fn held_preview_redraws_after_resize_edit_or_error() {
+        let dir = std::env::temp_dir().join(format!("cue-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut pm = Pixmap::new(32, 18).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        pm.save_png(store::screenshot_file(&dir)).unwrap();
+        let p = store::import_screenshot(&dir, 32, 18, Framing::Bare).unwrap();
+        let renderer = Renderer::new(Arc::new(Resources::new()));
+        let mut state = State::default();
+        let mut req = Request {
+            id: 0,
+            dir: dir.clone(),
+            snapshot: Arc::new(Snapshot::new(p)),
+            t: 0.0,
+            size: (64, 36),
+            mask_rev: 0,
+            decode_max_w: 64,
+        };
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req),
+            Ok(Update::Draw(_))
+        ));
+        req.t = 0.1;
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req),
+            Ok(Update::Unchanged)
+        ));
+        req.size = (96, 54);
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req),
+            Ok(Update::Draw(_))
+        ));
+        let mut edited = req.snapshot.project.clone();
+        edited.appearance.border.thickness = 3.;
+        assert!(req.snapshot.same_text_inputs(&edited));
+        edited.keys.style.linger += 0.2;
+        assert!(!req.snapshot.same_text_inputs(&edited));
+        req.snapshot = Arc::new(Snapshot::new(edited));
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req),
+            Ok(Update::Draw(_))
+        ));
+        req.dir = dir.join("missing");
+        assert!(render_one(&renderer, &mut state, &req).is_err());
+        req.dir = dir.clone();
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req),
+            Ok(Update::Draw(_))
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Playback timing on a real capture, frame by frame as the editor asks for them:
     /// `CUE_BENCH_DIR=~/Movies/Cue/rec-… cargo test --release preview_speed -- --ignored --nocapture`.
@@ -448,22 +538,30 @@ mod bench {
         let mut req = Request {
             id: 0,
             dir,
-            project,
+            snapshot: Arc::new(Snapshot::new(project)),
             t: at,
             size,
             mask_rev: 0,
             decode_max_w: PREVIEW_DECODE_MAX_W,
         };
         // The first frame opens the decoders.
-        render_one(&renderer, &mut state, &req);
+        assert!(matches!(
+            render_one(&renderer, &mut state, &req).expect("initial frame"),
+            Update::Draw(_)
+        ));
+        let mut reused = 0;
         let n = 240;
         let mut worst = 0.0f64;
         let started = std::time::Instant::now();
         for i in 1..=n {
             req.t = at + i as f64 / 60.0;
             let t0 = std::time::Instant::now();
-            let f = render_one(&renderer, &mut state, &req);
-            assert!(f.error.is_none(), "{:?}", f.error);
+            if matches!(
+                render_one(&renderer, &mut state, &req).expect("preview"),
+                Update::Unchanged
+            ) {
+                reused += 1;
+            }
             let dt = t0.elapsed().as_secs_f64();
             if dt > 0.03 {
                 println!("slow frame {i}: {:.1} ms", dt * 1000.0);
@@ -471,6 +569,7 @@ mod bench {
             worst = worst.max(dt);
         }
         let el = started.elapsed().as_secs_f64();
+        println!("{reused}/{n} frames reused");
         println!(
             "{}x{}: {:.1} ms/frame avg, {:.1} ms worst = {:.1} fps",
             size.0,

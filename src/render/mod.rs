@@ -60,9 +60,52 @@ pub enum Aim {
     Place,
 }
 
+/// Group words and presses once per project revision, not once per output frame.
+#[derive(Default)]
+pub struct TextTracks {
+    pub captions: Vec<crate::captions::Line>,
+    pub keys: Vec<crate::keys::Shown>,
+    captions_ordered: bool,
+    keys_ordered: bool,
+}
+
+impl TextTracks {
+    pub fn new(p: &Project) -> Self {
+        let captions = crate::captions::lines(p);
+        let keys = crate::keys::shown(p);
+        Self {
+            captions_ordered: captions
+                .windows(2)
+                .all(|w| w[0].start <= w[1].start && w[0].end <= w[1].start),
+            keys_ordered: keys
+                .windows(2)
+                .all(|w| w[0].start <= w[1].start && w[0].end <= w[1].start),
+            captions,
+            keys,
+        }
+    }
+
+    fn caption_at(&self, t: f64) -> Option<&crate::captions::Line> {
+        if !self.captions_ordered {
+            return crate::captions::line_at(&self.captions, t);
+        }
+        let i = self.captions.partition_point(|l| l.start <= t);
+        self.captions[..i].last().filter(|l| t < l.end)
+    }
+
+    fn keys_at(&self, t: f64) -> Option<&crate::keys::Shown> {
+        if !self.keys_ordered {
+            return crate::keys::shown_at(&self.keys, t);
+        }
+        let i = self.keys.partition_point(|k| k.start <= t);
+        self.keys[..i].last().filter(|k| t < k.end)
+    }
+}
+
 /// Per-frame dynamic state computed by the timeline.
 pub struct Scene {
     pub time: f64,
+    pub text: Arc<TextTracks>,
     pub zoom: f32,
     /// Source-normalised point the zoom looks at (None: canvas centre).
     pub focus: Option<(f32, f32)>,
@@ -89,6 +132,7 @@ impl Scene {
     pub fn still() -> Scene {
         Scene {
             time: 0.0,
+            text: Arc::default(),
             zoom: 1.0,
             focus: None,
             aim: Aim::Centre,
@@ -102,6 +146,61 @@ impl Scene {
             camera_variant: 0,
             fold: None,
         }
+    }
+}
+
+/// A still or a slowed recording can hold the same decoded image across many
+/// output times. Reuse is valid only within one project revision and canvas size.
+#[derive(Default)]
+pub struct FrameReuse {
+    last: Option<(std::sync::Weak<Pixmap>, Pose)>,
+}
+
+#[derive(PartialEq)]
+struct Pose {
+    zoom: f32,
+    zoom_amount: f32,
+    focus: Option<(f32, f32)>,
+    aim: Aim,
+    offset: (f32, f32),
+    rotation: Option<Rotation3d>,
+    fold: Option<f32>,
+}
+
+impl FrameReuse {
+    pub fn repeated(&mut self, p: &Project, screen: &Arc<Pixmap>, scene: &Scene) -> bool {
+        // These layers can animate independently of the screen and its framing.
+        if p.pair.is_some()
+            || p.source.has_camera
+            || scene.cursor.is_some()
+            || !p.camera.clips.is_empty()
+            || p.camera.hide_during_silence
+            || (p.keys.visible && !scene.text.keys.is_empty())
+            || (p.captions.visible && !scene.text.captions.is_empty())
+            || p.annotations.iter().any(|a| a.time.is_some())
+        {
+            self.last = None;
+            return false;
+        }
+        let pose = Pose {
+            zoom: scene.zoom,
+            zoom_amount: scene.zoom_amount,
+            focus: scene.focus,
+            aim: scene.aim,
+            offset: scene.offset,
+            rotation: scene.rotation,
+            fold: scene.fold,
+        };
+        let screen = Arc::downgrade(screen);
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(prev, old)| prev.ptr_eq(&screen) && *old == pose)
+        {
+            return true;
+        }
+        self.last = Some((screen, pose));
+        false
     }
 }
 
@@ -160,6 +259,7 @@ pub struct Inputs<'a> {
 pub struct Renderer {
     pub assets: Arc<Resources>,
     fonts: Fonts,
+    captions: captions::Cache,
     /// Recent backgrounds, newest last. A few, since a paired frame draws up to three.
     bg_cache: Mutex<Vec<(BackgroundKey, SharedBackground)>>,
     /// The stationary background, shadow and clip behind a flat recording.
@@ -223,6 +323,7 @@ impl Renderer {
         Renderer {
             assets,
             fonts: Fonts::load(),
+            captions: captions::Cache::default(),
             bg_cache: Mutex::new(Vec::new()),
             flat_cache: Mutex::new(None),
             device_cache: Mutex::new(None),
@@ -527,9 +628,23 @@ impl Renderer {
             place(paired);
             place(host);
         }
-        keys::draw(&mut canvas, &self.fonts, p, scene.time);
-        captions::draw(&mut canvas, &self.fonts, p, scene.time);
+        self.draw_text_tracks(&mut canvas, p, scene);
         Some(canvas)
+    }
+
+    fn draw_text_tracks(&self, canvas: &mut Pixmap, p: &Project, scene: &Scene) {
+        if p.keys.visible
+            && let Some(keys) = scene.text.keys_at(scene.time)
+        {
+            keys::draw_shown(canvas, &self.fonts, &p.keys.style, keys, scene.time);
+        }
+        if p.captions.visible
+            && let Some(line) = scene.text.caption_at(scene.time)
+            && let Some(font) = captions::face(&self.fonts, p.captions.style.font)
+        {
+            self.captions
+                .draw(canvas, font, &p.captions.style, line, scene.time);
+        }
     }
 
     /// Draws `q` for pane `r` and says where its top-left goes. With a transparent backdrop
@@ -708,8 +823,7 @@ impl Renderer {
 
         self.draw_annotations(&mut canvas, p, scene);
         if layer.text {
-            keys::draw(&mut canvas, &self.fonts, p, scene.time);
-            captions::draw(&mut canvas, &self.fonts, p, scene.time);
+            self.draw_text_tracks(&mut canvas, p, scene);
         }
         Some(canvas)
     }
@@ -2537,6 +2651,28 @@ mod tests {
 
     fn renderer() -> Renderer {
         Renderer::new(Arc::new(Resources::new()))
+    }
+
+    #[test]
+    fn only_reuse_the_same_image_and_pose_without_independent_motion() {
+        let mut p = demo_project();
+        let mut scene = Scene::still();
+        let first = Arc::new(flat(4, 4, [11, 22, 33, 255]));
+        let next = Arc::new(first.as_ref().clone());
+        let mut reuse = FrameReuse::default();
+        assert!(!reuse.repeated(&p, &first, &scene));
+        scene.time = 0.1;
+        assert!(reuse.repeated(&p, &first, &scene));
+        assert!(!reuse.repeated(&p, &next, &scene));
+        scene.zoom_amount = 0.3;
+        assert!(!reuse.repeated(&p, &next, &scene));
+        scene.focus = Some((0.2, 0.6));
+        assert!(!reuse.repeated(&p, &next, &scene));
+        assert!(reuse.repeated(&p, &next, &scene));
+        p.source.has_camera = true;
+        assert!(!reuse.repeated(&p, &next, &scene));
+        p.source.has_camera = false;
+        assert!(!reuse.repeated(&p, &next, &scene));
     }
 
     /// The editor's text box (normalised) must cover exactly the pixels the renderer paints,

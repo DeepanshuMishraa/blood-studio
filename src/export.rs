@@ -3,8 +3,9 @@
 use crate::cursor::CursorTrack;
 use crate::fetch::Fetcher;
 use crate::media::{self, MaskTrack, MediaError};
+use crate::preview::Snapshot;
 use crate::project::*;
-use crate::render::{Inputs, Mask8, Renderer, Scene};
+use crate::render::{Inputs, Mask8, Renderer, Scene, TextTracks};
 use crate::resources::Resources;
 use crate::store;
 use crate::timeline::{self, Tracks};
@@ -198,11 +199,12 @@ fn still_decode_size(src: (u32, u32), max: (u32, u32)) -> (u32, u32) {
 
 /// The paired capture, when this project has one. An error when it can't be read, so an
 /// export never quietly drops half the frame.
-fn paired(p: &Project) -> Result<Option<(PathBuf, Project)>, ExportError> {
+fn paired(p: &Project) -> Result<Option<(PathBuf, Snapshot)>, ExportError> {
     p.pair
         .as_ref()
         .map(crate::pair::load)
         .transpose()
+        .map(|pair| pair.map(|(dir, p)| (dir, Snapshot::new(p))))
         .map_err(ExportError::Pair)
 }
 
@@ -210,7 +212,7 @@ fn paired(p: &Project) -> Result<Option<(PathBuf, Project)>, ExportError> {
 fn gather_pair(
     renderer: &Renderer,
     p: &Project,
-    paired: &(PathBuf, Project),
+    paired: &(PathBuf, Snapshot),
     session: &mut Option<crate::preview::Session>,
     t: f64,
     decode_max_w: u32,
@@ -218,9 +220,9 @@ fn gather_pair(
     let Some(pair) = &p.pair else {
         return Ok(None);
     };
-    let (dir, project) = paired;
-    let pt = pair.time_in(t, project.out_duration());
-    crate::preview::gather(renderer, session, dir, project, pt, 0, decode_max_w)
+    let (dir, snapshot) = paired;
+    let pt = pair.time_in(t, snapshot.project.out_duration());
+    crate::preview::gather(renderer, session, dir, snapshot, pt, 0, decode_max_w)
         .map(Some)
         .map_err(|e| ExportError::Pair(crate::pair::PairError::Unreadable(e)))
 }
@@ -248,6 +250,7 @@ pub fn render_still(
         }
     };
     let mut scene = crate::render::Scene::still();
+    scene.text = Arc::new(TextTracks::new(p));
     scene.zoom = p.zoom.scale;
     scene.offset = p.zoom.position;
     scene.camera_layout = p.camera.layout;
@@ -270,8 +273,8 @@ pub fn render_still(
             &scene,
             side.as_ref()
                 .zip(paired.as_ref())
-                .map(|(g, (_, project))| crate::render::PairSide {
-                    project,
+                .map(|(g, (_, snapshot))| crate::render::PairSide {
+                    project: &snapshot.project,
                     inputs: g.inputs(),
                     scene: &g.scene,
                 }),
@@ -833,7 +836,9 @@ fn prepare(
         vec![]
     };
     let mask_path = store::mask_file(dir);
-    if p.source.has_camera && p.camera.needs_person_mask() && !mask_path.exists() {
+    let needs_mask = p.source.has_camera && p.camera.needs_person_mask();
+    let mut mask = needs_mask.then(|| MaskTrack::load(&mask_path)).flatten();
+    if needs_mask && mask.is_none() {
         // Said up front: the analysis may first wait for the editor's run to finish.
         on_progress(Progress {
             stage: Stage::AnalysingCamera,
@@ -861,10 +866,17 @@ fn prepare(
         if !finished {
             return Err(ExportError::Cancelled);
         }
+        mask = Some(MaskTrack::load(&mask_path).ok_or(ExportError::Compose(
+            "The camera mask could not be opened. Retry background removal.",
+        ))?);
     }
     Ok(Prepared {
-        tracks: Tracks { cursor, silence },
-        mask: MaskTrack::load(&mask_path),
+        tracks: Tracks {
+            cursor,
+            silence,
+            text: Arc::new(TextTracks::new(p)),
+        },
+        mask,
     })
 }
 
@@ -965,6 +977,7 @@ pub fn export_video(
                 cp.fps.max(24.0).min(fps as f32),
                 cp.duration,
             )
+            .probed(&cp)
             .hardware_decode()
         })
     } else {
@@ -1225,8 +1238,8 @@ pub fn export_video(
                             job.pair
                                 .as_ref()
                                 .zip(paired.as_ref())
-                                .map(|(g, (_, project))| crate::render::PairSide {
-                                    project,
+                                .map(|(g, (_, snapshot))| crate::render::PairSide {
+                                    project: &snapshot.project,
                                     inputs: g.inputs(),
                                     scene: &g.scene,
                                 }),

@@ -8,6 +8,7 @@ use crate::render::{Aim, CursorDraw, CursorPose, Ripple, Scene};
 #[derive(Default)]
 pub struct Tracks {
     pub cursor: Option<CursorTrack>,
+    pub text: std::sync::Arc<crate::render::TextTracks>,
     /// Silent spans of the mic, in source time.
     pub silence: Vec<(f64, f64)>,
 }
@@ -322,7 +323,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
     let cursor = tracks
         .cursor
         .as_ref()
-        .filter(|_| !hide_cursor)
+        .filter(|_| p.cursor.visible && !hide_cursor)
         .and_then(|c| {
             let pose = |t: f64| {
                 c.at(t).map(|(x, y, vx, _)| CursorPose {
@@ -373,6 +374,7 @@ pub fn scene_at(p: &Project, tracks: &Tracks, out_t: f64) -> (Scene, f64) {
     (
         Scene {
             time: out_t,
+            text: tracks.text.clone(),
             zoom,
             focus,
             aim: fx.aim,
@@ -527,7 +529,7 @@ mod tests {
         c.rebuild(CursorMotion::DEFAULT);
         let t = Tracks {
             cursor: Some(c),
-            silence: vec![],
+            ..Tracks::default()
         };
         let fx = |o: f64| scene_at(&p, &t, o).0.focus.expect("focus").0;
         assert!(fx(2.8) < 0.05, "{}", fx(2.8));
@@ -600,7 +602,7 @@ mod tests {
         p.camera.hide_during_silence = true;
         let t = Tracks {
             silence: vec![(3.0, 5.0)],
-            cursor: None,
+            ..Tracks::default()
         };
         assert!(scene_at(&p, &t, 1.0).0.camera_visible);
         assert!(!scene_at(&p, &t, 4.0).0.camera_visible);
@@ -757,7 +759,7 @@ mod tests {
         c.rebuild(CursorMotion::DEFAULT);
         Tracks {
             cursor: Some(c),
-            silence: vec![],
+            ..Tracks::default()
         }
     }
 
@@ -846,7 +848,7 @@ mod tests {
         c.rebuild(CursorMotion::DEFAULT);
         let t = Tracks {
             cursor: Some(c),
-            silence: vec![],
+            ..Tracks::default()
         };
         assert!(scene_at(&p, &t, 1.0).0.cursor.is_none());
     }
