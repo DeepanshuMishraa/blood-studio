@@ -117,6 +117,8 @@ impl CursorTrack {
             }
         }
         raw.sort_by(|a, b| a.t.total_cmp(&b.t));
+        clicks.sort_by(|a, b| a.t.total_cmp(&b.t));
+        releases.sort_by(|a, b| a.t.total_cmp(&b.t));
         let moves = movement_spans(&raw);
         CursorTrack {
             raw,
@@ -130,11 +132,15 @@ impl CursorTrack {
         }
     }
 
-    fn raw_at(&self, t: f64) -> (f32, f32) {
+    fn raw_at(&self, t: f64, next: &mut usize) -> (f32, f32) {
         if self.raw.is_empty() {
             return (0.5, 0.5);
         }
-        let i = self.raw.partition_point(|p| p.t <= t);
+        // Spring samples visit increasing times, so walk the input only once.
+        while self.raw.get(*next).is_some_and(|p| p.t <= t) {
+            *next += 1;
+        }
+        let i = *next;
         if i == 0 {
             return (self.raw[0].x, self.raw[0].y);
         }
@@ -157,7 +163,8 @@ impl CursorTrack {
         let k = m.snappiness.max(1.0);
         let c = m.drag.max(0.0);
         let mass = m.weight.max(0.05);
-        let (x0, y0) = self.raw_at(0.0);
+        let mut next = 0;
+        let (x0, y0) = self.raw_at(0.0, &mut next);
         let mut s = Sample {
             x: x0,
             y: y0,
@@ -173,10 +180,12 @@ impl CursorTrack {
         // Camera follow: two low-pass stages in a row (critically damped), so a pan gathers
         // pace and settles instead of leaving at full speed.
         let cam = 1.0 - (-dt / FOLLOW_TAU).exp();
-        self.smooth = Vec::with_capacity(n);
-        self.follow = Vec::with_capacity(n);
+        self.smooth.clear();
+        self.follow.clear();
+        self.smooth.reserve(n);
+        self.follow.reserve(n);
         for i in 0..n {
-            let (rx, ry) = self.raw_at(i as f64 / HZ);
+            let (rx, ry) = self.raw_at(i as f64 / HZ, &mut next);
             aim.0 += (rx - aim.0) * pre;
             aim.1 += (ry - aim.1) * pre;
             let (tx, ty) = aim;
@@ -259,15 +268,17 @@ impl CursorTrack {
             return false;
         }
         let last = self.clicks[down - 1].t;
-        !self.releases.iter().any(|r| r.t > last && r.t <= t)
+        let up = self.releases.partition_point(|r| r.t <= t);
+        up == 0 || self.releases[up - 1].t <= last
     }
 
     /// Click ripples alive at `t`: (x, y, age 0..1).
     pub fn ripples(&self, t: f64) -> Vec<(f32, f32, f32)> {
         const LIFE: f64 = 0.55;
-        self.clicks
+        let first = self.clicks.partition_point(|c| t - c.t >= LIFE);
+        self.clicks[first..]
             .iter()
-            .filter(|c| t >= c.t && t - c.t < LIFE)
+            .take_while(|c| c.t <= t)
             .map(|c| (c.x, c.y, ((t - c.t) / LIFE) as f32))
             .collect()
     }
@@ -438,6 +449,23 @@ mod tests {
         assert!(max <= 0.9 + 0.004, "overshoots to {max}");
         let x = |s: f64| t.at(s).unwrap().0;
         assert!(x(0.6) < 0.8, "arrives too abruptly: {} after 0.1s", x(0.6));
+    }
+
+    #[test]
+    fn out_of_order_clicks_keep_exact_release_and_ripple_boundaries() {
+        let t = track(&[
+            (0.9, 40., 20., "up"),
+            (0.5, 25., 30., "down"),
+            (0.2, 10., 20., "up"),
+            (0.0, 15., 20., "down"),
+        ]);
+        assert!(t.pressed(0.0));
+        assert!(!t.pressed(0.2));
+        assert!(t.pressed(0.5));
+        assert_eq!(t.ripples(0.5).len(), 2);
+        assert_eq!(t.ripples(0.55).len(), 1);
+        assert!(!t.pressed(0.9));
+        assert!(t.ripples(1.1).is_empty());
     }
 
     #[test]
