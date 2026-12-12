@@ -1078,43 +1078,69 @@ func runSegment() async {
     let out = AVAssetReaderTrackOutput(
         track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
     reader.add(out)
-    reader.startReading()
+    guard reader.startReading() else { fail(reader.error?.localizedDescription ?? "Cannot decode the camera video.") }
     let fps = (try? await track.load(.nominalFrameRate)) ?? 30
     let size = (try? await track.load(.naturalSize)) ?? CGSize(width: 1280, height: 720)
+    guard size.width > 0, size.height > 0 else { fail("The camera video has no frame dimensions.") }
     let mw = 256
     let mh = max(2, Int((Double(mw) * Double(size.height) / Double(size.width)).rounded()))
-    var data = Data()
+    // Reserve the header, then stream masks into a sibling file. The app can
+    // remove the staging file even when it has to stop this helper mid-frame.
+    let staging = flag("--temporary") ? outPath : "\(outPath).\(UUID().uuidString).partial"
+    let url = URL(fileURLWithPath: staging)
+    do { try Data(count: 16).write(to: url, options: .withoutOverwriting) }
+    catch { fail("Cannot create camera mask: \(error.localizedDescription)") }
     var count = 0
     let req = VNGeneratePersonSegmentationRequest()
     req.qualityLevel = .balanced
     req.outputPixelFormat = kCVPixelFormatType_OneComponent8
     let ctx = CIContext()
-    while let sb = out.copyNextSampleBuffer() {
-        guard let pb = CMSampleBufferGetImageBuffer(sb) else { continue }
-        let h = VNImageRequestHandler(cvPixelBuffer: pb, options: [:])
-        try? h.perform([req])
-        guard let mask = req.results?.first?.pixelBuffer else {
-            data.append(Data(count: mw * mh))
+    let gray = CGColorSpaceCreateDeviceGray()
+    let empty = Data(count: mw * mh)
+    var frame = Data(count: mw * mh)
+    do {
+        let file = try FileHandle(forWritingTo: url)
+        try file.seek(toOffset: 16)
+        while let sb = out.copyNextSampleBuffer() {
+            guard let pb = CMSampleBufferGetImageBuffer(sb) else { continue }
+            try autoreleasepool {
+                let handler = VNImageRequestHandler(cvPixelBuffer: pb, options: [:])
+                guard (try? handler.perform([req])) != nil, let mask = req.results?.first?.pixelBuffer else {
+                    try file.write(contentsOf: empty)
+                    return
+                }
+                var ci = CIImage(cvPixelBuffer: mask)
+                ci = ci.transformed(by: CGAffineTransform(
+                    scaleX: CGFloat(mw) / ci.extent.width, y: CGFloat(mh) / ci.extent.height))
+                frame.withUnsafeMutableBytes { bytes in
+                    guard let base = bytes.baseAddress else { return }
+                    ctx.render(
+                        ci, toBitmap: base, rowBytes: mw, bounds: CGRect(x: 0, y: 0, width: mw, height: mh),
+                        format: .L8, colorSpace: gray)
+                }
+                try file.write(contentsOf: frame)
+            }
             count += 1
-            continue
+            if count % 15 == 0 { emit(["event": "progress", "frames": count]) }
         }
-        var ci = CIImage(cvPixelBuffer: mask)
-        ci = ci.transformed(by: CGAffineTransform(
-            scaleX: CGFloat(mw) / ci.extent.width, y: CGFloat(mh) / ci.extent.height))
-        var buf = [UInt8](repeating: 0, count: mw * mh)
-        ctx.render(
-            ci, toBitmap: &buf, rowBytes: mw, bounds: CGRect(x: 0, y: 0, width: mw, height: mh),
-            format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
-        data.append(contentsOf: buf)
-        count += 1
-        if count % 15 == 0 { emit(["event": "progress", "frames": count]) }
+        guard reader.status == .completed, count > 0 else {
+            throw reader.error ?? CocoaError(.fileReadCorruptFile)
+        }
+        var header = Data()
+        for v in [UInt32(mw), UInt32(mh), UInt32(count), UInt32(max(1, fps.rounded()))] {
+            var le = v.littleEndian
+            header.append(Data(bytes: &le, count: 4))
+        }
+        try file.seek(toOffset: 0)
+        try file.write(contentsOf: header)
+        try file.close()
+        if staging != outPath && rename(staging, outPath) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    } catch {
+        try? FileManager.default.removeItem(at: url)
+        fail("Camera mask was not saved: \(error.localizedDescription)")
     }
-    var header = Data()
-    for v in [UInt32(mw), UInt32(mh), UInt32(count), UInt32(fps.rounded())] {
-        var le = v.littleEndian
-        header.append(Data(bytes: &le, count: 4))
-    }
-    do { try (header + data).write(to: URL(fileURLWithPath: outPath), options: .atomic) } catch { fail("Cannot write mask: \(error.localizedDescription)") }
     emit(["event": "segmented", "path": outPath, "frames": count, "width": mw, "height": mh])
 }
 

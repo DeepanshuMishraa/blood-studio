@@ -4,7 +4,7 @@
 use crate::media::{self, MediaError, Transport, VideoReader};
 use crate::render::dissolve;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tiny_skia::Pixmap;
 
 pub struct Fetcher {
@@ -13,8 +13,9 @@ pub struct Fetcher {
     h: u32,
     fps: f32,
     duration: f64,
-    /// Probed on the first open; YUV when its colours can be converted exactly like ffmpeg.
-    transport: Option<Transport>,
+    /// A held frame and the live stream need the same colour metadata. Share
+    /// the first probe while allowing each reader to choose its own decoder.
+    colors: Arc<OnceLock<Option<media::Colorimetry>>>,
     hardware: bool,
     reader: Option<VideoReader>,
     current: Option<(f64, Arc<Pixmap>)>,
@@ -28,7 +29,7 @@ impl Fetcher {
             h,
             fps: fps.clamp(1.0, 120.0),
             duration,
-            transport: None,
+            colors: Arc::default(),
             hardware: false,
             reader: None,
             current: None,
@@ -42,16 +43,19 @@ impl Fetcher {
         self
     }
 
-    fn transport(&mut self) -> Transport {
-        let hardware = self.hardware;
-        *self.transport.get_or_insert_with(|| {
-            media::probe(&self.path)
-                .ok()
-                .and_then(|p| p.colorimetry)
-                .map_or(Transport::Rgba, |colors| Transport::Yuv420 {
-                    colors,
-                    hardware,
-                })
+    /// Camera setup already read the stream metadata to choose its size.
+    pub fn probed(self, probe: &media::Probe) -> Self {
+        self.colors.get_or_init(|| probe.colorimetry);
+        self
+    }
+
+    fn transport(&self) -> Transport {
+        let colors = self
+            .colors
+            .get_or_init(|| media::probe(&self.path).ok().and_then(|p| p.colorimetry));
+        colors.map_or(Transport::Rgba, |colors| Transport::Yuv420 {
+            colors,
+            hardware: self.hardware,
         })
     }
 
@@ -75,7 +79,10 @@ impl Fetcher {
 
     /// Another reader of the same file, for frames away from this one's position.
     pub fn sibling(&self) -> Fetcher {
-        Fetcher::new(self.path.clone(), self.w, self.h, self.fps, self.duration)
+        Fetcher {
+            colors: self.colors.clone(),
+            ..Fetcher::new(self.path.clone(), self.w, self.h, self.fps, self.duration)
+        }
     }
 
     /// Frame whose timestamp is the latest one at or before `t`.
@@ -107,13 +114,20 @@ impl Fetcher {
             let ft = r.next_t;
             match r.read_raw() {
                 Some(raw) if ft + step > t => {
+                    if let Some((_, previous)) = passed.take() {
+                        r.recycle(previous);
+                    }
                     let frame = r.convert(raw).map(Arc::new);
                     if let Some(f) = &frame {
                         self.current = Some((ft, f.clone()));
                     }
                     return Ok(frame);
                 }
-                Some(raw) => passed = Some((ft, raw)),
+                Some(raw) => {
+                    if let Some((_, previous)) = passed.replace((ft, raw)) {
+                        r.recycle(previous);
+                    }
+                }
                 None => {
                     if let Some((ft, f)) = passed.and_then(|(ft, raw)| Some((ft, r.convert(raw)?)))
                     {

@@ -694,17 +694,45 @@ pub fn segment(
     use std::sync::atomic::Ordering;
     static RUNNING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     if MaskTrack::load(out).is_some() {
         return Ok(true);
     }
     let total = probe(camera)
         .map(|p| (p.duration * p.fps as f64).round().max(1.0) as u64)
         .unwrap_or(1);
+    // Only the parent publishes the result. Cancellation can race the helper's
+    // last progress event, even after it has finished writing every frame.
+    let staging = out.with_extension(format!("{}.partial", uuid::Uuid::new_v4()));
+    let result = segment_to_file(camera, &staging, cancel, total, on_frames).and_then(|finished| {
+        if !finished || cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        std::fs::rename(&staging, out)?;
+        Ok(true)
+    });
+    if !matches!(result, Ok(true)) {
+        let _ = std::fs::remove_file(staging);
+    }
+    result
+}
+
+fn segment_to_file(
+    camera: &Path,
+    out: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    total: u64,
+    on_frames: &mut dyn FnMut(u64, u64),
+) -> Result<bool, MediaError> {
+    use std::sync::atomic::Ordering;
     let mut child = helper_cmd()?
         .args(["segment", "--in"])
         .arg(camera)
         .arg("--out")
         .arg(out)
+        .arg("--temporary")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -717,7 +745,7 @@ pub fn segment(
         .stdout
         .take()
         .ok_or_else(|| MediaError::Helper("no cue-helper stdout".into()))?;
-    let mut log = String::new();
+    let mut last = String::new();
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
         if cancel.load(Ordering::Relaxed) {
@@ -725,57 +753,68 @@ pub fn segment(
             let _ = child.wait();
             return Ok(false);
         }
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
-            && let Some(n) = v["frames"].as_u64()
-        {
-            on_frames(n.min(total), total);
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if let Some(n) = v["frames"].as_u64() {
+                on_frames(n.min(total), total);
+            }
+            last = line;
         }
-        log.push_str(&line);
-        log.push('\n');
     }
-    let _ = child.wait();
-    last_event(&log).map(|_| true)
+    let status = child.wait()?;
+    let event = last_event(&last)?;
+    if !status.success() || event["event"] != "segmented" || MaskTrack::load(out).is_none() {
+        return Err(MediaError::Helper(
+            "Camera analysis stopped before the mask was complete. Retry background removal."
+                .into(),
+        ));
+    }
+    Ok(true)
 }
 
 pub struct MaskTrack {
     pub w: u32,
     pub h: u32,
     pub fps: f32,
-    frames: Vec<u8>,
+    file: std::fs::File,
+    frame_len: usize,
     count: usize,
 }
 
 impl MaskTrack {
     pub fn load(path: &Path) -> Option<MaskTrack> {
-        let b = std::fs::read(path).ok()?;
-        if b.len() < 16 {
-            return None;
-        }
+        // An hour of 256x144 masks at 30 fps is nearly 4 GB. Keep the file open
+        // and read just the requested frame, even when sampling out of order.
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut b = [0u8; 16];
+        file.read_exact(&mut b).ok()?;
         let rd = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let (w, h, count, fps) = (rd(0), rd(4), rd(8) as usize, rd(12));
-        let body = b[16..].to_vec();
-        if body.len() < w as usize * h as usize * count {
+        let frame_len = (w as usize).checked_mul(h as usize)?;
+        let len = frame_len.checked_mul(count)?.checked_add(b.len())?;
+        if frame_len == 0 || count == 0 || file.metadata().ok()?.len() < len as u64 {
             return None;
         }
         Some(MaskTrack {
             w,
             h,
             fps: fps.max(1) as f32,
-            frames: body,
+            file,
+            frame_len,
             count,
         })
     }
 
     pub fn at(&self, t: f64) -> Option<Mask8> {
-        if self.count == 0 {
-            return None;
-        }
+        use std::os::unix::fs::FileExt;
         let i = ((t.max(0.0) * self.fps as f64) as usize).min(self.count - 1);
-        let n = (self.w * self.h) as usize;
+        let mut data = vec![0; self.frame_len];
+        self.file
+            .read_exact_at(&mut data, (16 + i * self.frame_len) as u64)
+            .ok()?;
         Some(Mask8 {
             w: self.w,
             h: self.h,
-            data: self.frames[i * n..(i + 1) * n].to_vec(),
+            data,
         })
     }
 }
@@ -958,7 +997,7 @@ impl AudioPeaks {
                 "[a]",
             ]);
         }
-        let out = cmd
+        let mut child = cmd
             .args([
                 "-ac",
                 "1",
@@ -969,26 +1008,60 @@ impl AudioPeaks {
                 "-",
             ])
             .stderr(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .spawn()
             .ok()?;
-        if !out.status.success() {
+        let peaks = child.stdout.take().and_then(|out| Self::from_pcm(out).ok());
+        if peaks.is_none() {
+            let _ = child.kill();
+        }
+        if !child.wait().ok()?.success() {
             return None;
         }
-        let per = (Self::RATE as f64 / Self::PER_SEC) as usize;
-        let mut levels: Vec<f32> = out
-            .stdout
-            .chunks_exact(2)
-            .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).abs())
-            .collect::<Vec<_>>()
-            .chunks(per)
-            .map(|c| c.iter().copied().fold(0.0, f32::max))
-            .collect();
+        peaks
+    }
+
+    fn from_pcm(mut input: impl Read) -> std::io::Result<AudioPeaks> {
+        const BUCKET: usize = (AudioPeaks::RATE as f64 / AudioPeaks::PER_SEC) as usize * 2;
+        let mut levels = Vec::new();
+        let mut buf = [0u8; BUCKET * 256];
+        let mut carry = 0;
+        loop {
+            let read = match input.read(&mut buf[carry..]) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                res => res?,
+            };
+            let end = carry + read;
+            if read == 0 && end % 2 != 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let complete = if read == 0 {
+                end
+            } else {
+                end / BUCKET * BUCKET
+            };
+            for bucket in buf[..complete].chunks(BUCKET) {
+                let peak = bucket
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
+                levels.push(peak as f32 / 32768.0);
+            }
+            if read == 0 {
+                break;
+            }
+            buf.copy_within(complete..end, 0);
+            carry = end - complete;
+        }
         // Quiet recordings still get a readable shape; near-silence stays flat.
         let max = levels.iter().copied().fold(0.0, f32::max).max(0.05);
         for l in &mut levels {
             *l = (*l / max).sqrt();
         }
-        Some(AudioPeaks { levels })
+        Ok(AudioPeaks { levels })
     }
 
     /// Loudest level within source seconds `a..b`.
@@ -1056,6 +1129,7 @@ pub struct VideoReader {
     /// and compose. The pipe alone holds 64 KB, which stalled the decoder on every frame.
     /// They stay unconverted until asked for, so frames a caller passes over cost nothing.
     frames: std::sync::mpsc::Receiver<RawFrame>,
+    recycle: std::sync::mpsc::SyncSender<Vec<u8>>,
     w: u32,
     h: u32,
     transport: Transport,
@@ -1118,9 +1192,12 @@ impl VideoReader {
         // Reads frames ahead of the caller. Ends when ffmpeg stops (end of file, or killed on
         // drop) or the reader is dropped.
         let (tx, frames) = std::sync::mpsc::sync_channel(3);
+        // Return converted YUV buffers to the pump. Neither side waits for
+        // recycling, so seeking and dropping a reader can always make progress.
+        let (recycle, spare) = std::sync::mpsc::sync_channel(2);
         std::thread::spawn(move || {
             loop {
-                let mut raw = vec![0u8; frame_len];
+                let mut raw = spare.try_recv().unwrap_or_else(|_| vec![0u8; frame_len]);
                 if out.read_exact(&mut raw).is_err() {
                     return;
                 }
@@ -1132,6 +1209,7 @@ impl VideoReader {
         Ok(VideoReader {
             child,
             frames,
+            recycle,
             w,
             h,
             transport,
@@ -1145,6 +1223,11 @@ impl VideoReader {
         let raw = self.frames.recv().ok()?;
         self.next_t += 1.0 / self.fps as f64;
         Some(raw)
+    }
+
+    /// A fast-forward can skip several frames for every one it displays.
+    pub fn recycle(&self, raw: RawFrame) {
+        let _ = self.recycle.try_send(raw.0);
     }
 
     /// RGBA pixels of a frame this reader returned. `None` only if the frame size is invalid.
@@ -1163,6 +1246,7 @@ impl VideoReader {
                     colors,
                     pm.data_mut(),
                 );
+                self.recycle(raw);
                 Some(pm)
             }
         }
@@ -1219,6 +1303,7 @@ fn yuv420_to_rgba(src: &[u8], w: usize, h: usize, c: Colorimetry, dst: &mut [u8]
     let (ky, rv, gu, gv, bu) = c.coefficients();
     let clamp = |v: i32| ((v + 32768) >> 16).clamp(0, 255) as u8;
     dst.par_chunks_mut(w * 8)
+        .with_min_len(8)
         .enumerate()
         .for_each(|(cy, rows)| {
             let (u_row, v_row) = (&u_plane[cy * cw..][..cw], &v_plane[cy * cw..][..cw]);
@@ -1396,7 +1481,7 @@ mod tests {
 
     #[test]
     fn mask_track_round_trips_header() {
-        let dir = std::env::temp_dir().join("cue-mask-test.bin");
+        let dir = std::env::temp_dir().join(format!("cue-mask-{}.bin", uuid::Uuid::new_v4()));
         let mut b = vec![];
         for v in [2u32, 2, 2, 30] {
             b.extend_from_slice(&v.to_le_bytes());
@@ -1406,7 +1491,29 @@ mod tests {
         let m = MaskTrack::load(&dir).unwrap();
         assert_eq!(m.at(0.0).unwrap().data, vec![0, 64, 128, 255]);
         assert_eq!(m.at(1.0).unwrap().data, vec![1, 2, 3, 4]);
+        assert_eq!(m.at(-1.0).unwrap().data, vec![0, 64, 128, 255]);
+        // A truncated cache must not be mistaken for completed analysis.
+        std::fs::write(&dir, [1; 16]).unwrap();
+        assert!(MaskTrack::load(&dir).is_none());
+        assert!(m.at(0.0).is_none());
+        for invalid in [[0; 16], [255; 16]] {
+            std::fs::write(&dir, invalid).unwrap();
+            assert!(MaskTrack::load(&dir).is_none());
+        }
         let _ = std::fs::remove_file(dir);
+    }
+
+    #[test]
+    fn audio_peaks_keep_split_samples_and_partial_final_bucket() {
+        let mut samples = vec![0i16; 81];
+        samples[39] = i16::MIN;
+        samples[40] = -8192;
+        samples[80] = 2048;
+        let data: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+        let split = data[..79].chain(&data[79..]);
+        let peaks = AudioPeaks::from_pcm(split).unwrap();
+        assert_eq!(peaks.levels, [1.0, 0.5, 0.25]);
+        assert!(AudioPeaks::from_pcm(&data[..81]).is_err());
     }
 
     #[test]
