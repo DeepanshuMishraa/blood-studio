@@ -8,7 +8,7 @@ use crate::preview::{Previewer, Request};
 use crate::project::Mode;
 use crate::project::*;
 use crate::store;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -248,7 +248,9 @@ struct PreviewAudio {
     segments: Vec<Segment>,
     /// The mix it was rendered with; a level, mode or music change mid-play restarts it.
     audio: Audio,
-    child: std::process::Child,
+    // A silent run also counts as started. Don't probe files or retry a failed
+    // ffmpeg launch 125 times per second until the mix or playhead changes.
+    child: Option<std::process::Child>,
 }
 
 /// Which half of the Captions panel is showing.
@@ -284,8 +286,10 @@ impl Drop for MusicPreview {
 
 impl Drop for PreviewAudio {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -306,6 +310,7 @@ pub struct Editor {
     pub dir: PathBuf,
     pub labels: MorphLabels,
     pub project: Project,
+    pending_save: Option<Instant>,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     pub app: AppState,
@@ -324,6 +329,7 @@ pub struct Editor {
     preview_audio: Option<PreviewAudio>,
     /// Click times (source seconds) from cursor.json, loaded on first playback.
     pub click_times: Option<Vec<f64>>,
+    output_clicks: OnceCell<Vec<f64>>,
     /// Whether the capture has a pointer track. Uploaded videos have none, so no auto zoom.
     pub has_pointer: bool,
     pub panel: Panel,
@@ -559,6 +565,7 @@ impl Editor {
         let mut ed = Editor {
             dir,
             project,
+            pending_save: None,
             undo: vec![],
             redo: vec![],
             app,
@@ -575,6 +582,7 @@ impl Editor {
             playing: None,
             preview_audio: None,
             click_times: None,
+            output_clicks: OnceCell::new(),
             has_pointer,
             panel,
             drawer_open: true,
@@ -671,6 +679,21 @@ impl Editor {
             }
         });
         ed._subs.push(refocus);
+        ed._subs
+            .push(cx.on_release(|ed, _| ed.flush_before_close()));
+        ed._subs.push(cx.on_app_quit(|ed, _| {
+            ed.flush_before_close();
+            std::future::ready(())
+        }));
+        ed._subs
+            .push(cx.observe_window_bounds(window, |_, window, cx| {
+                cx.on_next_frame(window, |ed, window, cx| {
+                    if ed.preview_size(window) != ed.frame_dims {
+                        ed.dirty = true;
+                    }
+                    cx.notify();
+                });
+            }));
         ed.start_poll_loop(window, cx);
         ed.load_audio_peaks(cx);
         ed.load_music_peaks(cx);
@@ -723,11 +746,7 @@ impl Editor {
 
     /// Apply a change, snapshot for undo, persist, and refresh the preview.
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Project)) {
-        self.undo.push(self.project.clone());
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.snapshot_for_undo();
         f(&mut self.project);
         self.changed(cx);
     }
@@ -740,19 +759,45 @@ impl Editor {
 
     pub fn snapshot_for_undo(&mut self) {
         self.undo.push(self.project.clone());
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
         self.redo.clear();
     }
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.project.fit_clips_to_duration();
+        self.output_clicks.take();
+        if self.drag.is_some() {
+            // A gesture can send hundreds of moves. Checkpoint long drags, then
+            // persist the final value immediately on mouse-up, close or quit.
+            self.pending_save.get_or_insert_with(Instant::now);
+        } else {
+            self.save(cx);
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.pending_save = None;
         if let Err(e) = store::save(&self.dir, &self.project) {
             self.toast(
                 format!("Could not save the project: {e}. Your edits are still on screen."),
                 cx,
             );
         }
-        self.dirty = true;
-        cx.notify();
+    }
+
+    fn flush_before_close(&mut self) {
+        if self.pending_save.take().is_some()
+            && let Err(e) = store::save(&self.dir, &self.project)
+        {
+            eprintln!(
+                "Could not save the final drag in {} before closing: {e}",
+                self.dir.display()
+            );
+        }
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
@@ -941,18 +986,24 @@ impl Editor {
         if to <= from || !self.is_video() {
             return;
         }
-        let dir = self.dir.clone();
-        let source = self.project.source.clone();
         let clicks = self.click_times.get_or_insert_with(|| {
-            crate::cursor::CursorTrack::load(&store::cursor_file(&dir), &source)
+            crate::cursor::CursorTrack::load(&store::cursor_file(&self.dir), &self.project.source)
                 .map(|t| t.clicks.iter().map(|c| c.t).collect())
                 .unwrap_or_default()
         });
-        let hit = clicks
-            .iter()
-            .filter_map(|c| self.project.out_time(*c))
-            .any(|o| o > from && o <= to);
-        if hit {
+        let output = self.output_clicks.get_or_init(|| {
+            let mut times: Vec<_> = clicks
+                .iter()
+                .copied()
+                .filter_map(self.project.out_time_lookup())
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times
+        });
+        if output
+            .get(output.partition_point(|&o| o <= from))
+            .is_some_and(|&o| o <= to)
+        {
             let (press, _) = export::click_sound_files(kind);
             crate::sound::play_file(press, (vol / 100.0).clamp(0.05, 1.0));
         }
@@ -972,13 +1023,12 @@ impl Editor {
         match (want, &self.preview_audio) {
             (Some((started, _)), Some(a)) if a.started == started => {}
             (Some((started, from)), _) => {
-                self.preview_audio = export::spawn_preview_audio(&self.dir, &self.project, from)
-                    .map(|child| PreviewAudio {
-                        started,
-                        segments: self.project.segments.clone(),
-                        audio: self.project.audio.clone(),
-                        child,
-                    });
+                self.preview_audio = Some(PreviewAudio {
+                    started,
+                    segments: self.project.segments.clone(),
+                    audio: self.project.audio.clone(),
+                    child: export::spawn_preview_audio(&self.dir, &self.project, from),
+                });
             }
             (None, Some(_)) => self.preview_audio = None,
             (None, None) => {}
@@ -1179,13 +1229,47 @@ impl Editor {
     // ------------------------------------------------------------ playback + preview loop
 
     fn start_poll_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use futures_core::Stream;
+        use std::future::poll_fn;
+        use std::pin::Pin;
+
+        // One wakeup suffices for a burst of edits. A paused editor with nothing
+        // outstanding can sleep until a notification instead of polling at 125 Hz.
+        let (mut wake, mut changes) = futures_channel::mpsc::channel(0);
+        self._subs.push(cx.observe_self(move |_, _| {
+            let _ = wake.try_send(());
+        }));
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(8))
-                    .await;
-                let alive = this.update_in(cx, |ed, window, cx| ed.tick(window, cx));
-                if alive.is_err() {
+                let Ok(delay) = this.update_in(cx, |ed, window, cx| {
+                    ed.tick(window, cx);
+                    ed.tick_delay()
+                }) else {
+                    break;
+                };
+                // Progress ticks can notify the view themselves. Pace those
+                // updates even when a notification is already queued.
+                if let Some(ms @ (8 | 33)) = delay {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(ms))
+                        .await;
+                    continue;
+                }
+                let mut timer = delay
+                    .map(|ms| Box::pin(cx.background_executor().timer(Duration::from_millis(ms))));
+                let alive = poll_fn(|cx| {
+                    if let std::task::Poll::Ready(event) = Pin::new(&mut changes).poll_next(cx) {
+                        return std::task::Poll::Ready(event.is_some());
+                    }
+                    if let Some(timer) = timer.as_mut()
+                        && timer.as_mut().poll(cx).is_ready()
+                    {
+                        return std::task::Poll::Ready(true);
+                    }
+                    std::task::Poll::Pending
+                })
+                .await;
+                if !alive {
                     break;
                 }
             }
@@ -1193,7 +1277,31 @@ impl Editor {
         .detach();
     }
 
+    fn tick_delay(&self) -> Option<u64> {
+        if self.playing.is_some() || self.in_flight || self.dirty || self.drag.is_some() {
+            Some(8)
+        } else if self.music_preview.is_some()
+            || matches!(self.export_ui, ExportUi::Running { .. })
+            || matches!(self.transcribing, Transcribing::Running(_))
+                && self.panel == Panel::Captions
+        {
+            Some(33)
+        } else if self.toast.is_some() || self.pending_save.is_some() {
+            Some(100)
+        } else if self.project.pair.is_some() {
+            Some(400)
+        } else {
+            None
+        }
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .pending_save
+            .is_some_and(|start| start.elapsed() >= Duration::from_millis(250))
+        {
+            self.save(cx);
+        }
         // Drain finished frames.
         let mut newest = None;
         while let Ok(f) = self.previewer.rx.try_recv() {
@@ -1364,7 +1472,7 @@ impl Editor {
         if !self.project.source.has_camera || self.mask_job == MaskJob::Running {
             return;
         }
-        if mask.exists() {
+        if crate::media::MaskTrack::load(&mask).is_some() {
             self.mask_job = MaskJob::Ready;
             return;
         }
@@ -1515,6 +1623,9 @@ impl Editor {
                 self.finish_annotation(cx);
             }
             self.drag = None;
+            if self.pending_save.is_some() {
+                self.save(cx);
+            }
             cx.notify();
         }
     }
@@ -1745,7 +1856,7 @@ impl Editor {
         if !matches!(self.export_ui, ExportUi::Running { .. }) {
             return;
         }
-        if let Some(p) = *self.export_progress.lock().unwrap() {
+        if let Some(p) = self.export_progress.lock().unwrap().take() {
             self.export_ui = ExportUi::Running {
                 stage: p.stage,
                 done: p.done,
