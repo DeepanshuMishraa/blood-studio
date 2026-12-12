@@ -290,26 +290,41 @@ pub fn export_image(
     format: ImageFormat,
     out: &Path,
 ) -> Result<(), ExportError> {
-    let pm = render_still(renderer, dir, p, output_size(p, scale))?;
-    write_image(&pm, format, out)
-}
-
-pub fn write_image(pm: &Pixmap, format: ImageFormat, out: &Path) -> Result<(), ExportError> {
-    let (w, h) = (pm.width(), pm.height());
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in pm.pixels() {
-        let c = px.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    let img = image::RgbaImage::from_raw(w, h, rgba)
-        .ok_or(ExportError::Compose("pixel buffer size mismatch"))?;
+    let img = still_image(renderer, dir, p, scale)?;
     match format {
         ImageFormat::Png => img.save_with_format(out, image::ImageFormat::Png),
         ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(img)
-            .to_rgb8()
+            .into_rgb8()
             .save_with_format(out, image::ImageFormat::Jpeg),
     }
     .map_err(|e| ExportError::Encoder(e.to_string()))
+}
+
+fn still_image(
+    renderer: &Renderer,
+    dir: &Path,
+    p: &Project,
+    scale: f32,
+) -> Result<image::RgbaImage, ExportError> {
+    let pm = render_still(renderer, dir, p, output_size(p, scale))?;
+    let (w, h) = (pm.width(), pm.height());
+    // Reuse the canvas allocation. Opaque images already contain straight RGB.
+    let bytes = if pm.pixels().iter().all(|px| px.alpha() == 255) {
+        pm.take()
+    } else {
+        pm.take_demultiplied()
+    };
+    image::RgbaImage::from_raw(w, h, bytes)
+        .ok_or(ExportError::Compose("pixel buffer size mismatch"))
+}
+
+/// Render and encode on a worker. Only the final pasteboard write needs AppKit.
+pub fn clipboard_png(renderer: &Renderer, dir: &Path, p: &Project) -> Result<Vec<u8>, ExportError> {
+    let img = still_image(renderer, dir, p, 1.0)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| ExportError::Encoder(e.to_string()))?;
+    Ok(out.into_inner())
 }
 
 /// Put a PNG on the macOS clipboard.

@@ -56,7 +56,11 @@ pub fn copy_png(png: &Path) -> Result<(), ClipboardError> {
         path: png.to_path_buf(),
         source,
     })?;
-    let data = NSData::with_bytes(&bytes);
+    copy_png_bytes(&bytes)
+}
+
+pub fn copy_png_bytes(bytes: &[u8]) -> Result<(), ClipboardError> {
+    let data = NSData::with_bytes(bytes);
     let pb = NSPasteboard::generalPasteboard();
     pb.clearContents();
     // SAFETY: NSPasteboardTypePNG is an immutable AppKit constant.

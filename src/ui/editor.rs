@@ -311,6 +311,7 @@ pub struct Editor {
     pub labels: MorphLabels,
     pub project: Project,
     snapshot: OnceCell<Arc<Snapshot>>,
+    copy_task: Option<Task<()>>,
     pending_save: Option<Instant>,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
@@ -573,6 +574,7 @@ impl Editor {
             dir,
             project,
             snapshot: OnceCell::new(),
+            copy_task: None,
             pending_save: None,
             undo: vec![],
             redo: vec![],
@@ -1947,23 +1949,30 @@ impl Editor {
             cx.notify();
             return;
         }
-        let tmp = std::env::temp_dir().join("cue-clipboard.png");
-        match export::export_image(
-            &self.app.renderer,
-            &self.dir,
-            &self.project,
-            1.0,
-            ImageFormat::Png,
-            &tmp,
-        )
-        .and_then(|_| export::copy_png_to_clipboard(&tmp))
-        {
-            Ok(()) => {
-                crate::sound::play(crate::settings::SoundEvent::Copied, cx);
-                self.toast_ok("Copied to clipboard".into(), cx)
-            }
-            Err(e) => self.toast(e.to_string(), cx),
-        }
+        let renderer = self.app.renderer.clone();
+        let dir = self.dir.clone();
+        let snapshot = self.snapshot().clone();
+        // Replacing the task cancels an older request's pasteboard write.
+        self.copy_task = Some(cx.spawn(async move |this, cx| {
+            let png = cx
+                .background_spawn(async move {
+                    export::clipboard_png(&renderer, &dir, &snapshot.project)
+                })
+                .await;
+            let _ = this.update(cx, |ed, cx| {
+                match png.and_then(|bytes| {
+                    crate::clipboard::copy_png_bytes(&bytes)
+                        .map_err(|e| ExportError::Clipboard(e.to_string()))
+                }) {
+                    Ok(()) => {
+                        crate::sound::play(crate::settings::SoundEvent::Copied, cx);
+                        ed.toast_ok("Copied to clipboard".into(), cx);
+                    }
+                    Err(e) => ed.toast(e.to_string(), cx),
+                }
+            });
+        }));
+        cx.notify();
     }
 }
 
