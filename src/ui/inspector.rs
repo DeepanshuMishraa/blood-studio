@@ -1787,7 +1787,7 @@ impl Editor {
         };
         let dragging = matches!(self.drag, Some(Drag::SongRange(_)));
         let ready = secs.is_some();
-        // A grip at each end of the selection: a short rounded bar, ember once a part is chosen.
+        // A grip at each end of the selection: a short rounded bar, signal once a part is chosen.
         let grip = |left: f32| {
             div()
                 .absolute()
@@ -2113,18 +2113,7 @@ impl Editor {
                     .rounded(px(R_CONTROL + 2.))
                     .sunken()
                     .overflow_hidden()
-                    .child(
-                        div().absolute().size_full().child(
-                            dither::ramp(
-                                dither_core::Direction::Right,
-                                0.35,
-                                0.0,
-                                c(CLIP_CAMERA).opacity(0.5),
-                            )
-                            .cell(2.),
-                        ),
-                    )
-                    .child(icon("camera-layer", 18.0, TEXT))
+                    .child(icon("camera-layer", 18.0, CLIP_CAMERA))
                     .child(
                         v_flex()
                             .flex_1()

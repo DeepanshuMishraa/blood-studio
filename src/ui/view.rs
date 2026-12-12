@@ -198,7 +198,7 @@ impl Editor {
         content: impl IntoElement,
     ) -> Stateful<Div> {
         // A mounted print: the picture sits inside a thin mat; the selected one is ringed in
-        // ember with a gap, like a frame lifted off the wall.
+        // signal with a gap, like a frame lifted off the wall.
         div()
             .id(id)
             .relative()
@@ -268,7 +268,7 @@ impl Editor {
             .cursor_pointer()
             .child(self.track(key))
             .children(dots)
-            // The puck: a raised key with an ember core, gliding between spots.
+            // The puck: a key with a signal core, gliding between spots.
             .child(
                 div()
                     .absolute()
@@ -353,13 +353,13 @@ impl Editor {
         let travel = w + band + shear;
         let rows = (0..ROWS).map(|i| {
             let shift = shear * (1.0 - i as f32 / (ROWS - 1) as f32);
-            // Dithered light: the band is a printed sheen, densest along its spine.
-            let half = |dir: dither_core::Direction| {
-                div()
-                    .relative()
-                    .w(px(band / 2.0))
-                    .h_full()
-                    .child(dither::ramp(dir, 0.0, 0.7, raw(0xffffff).opacity(0.75)).cell(3.))
+            // Smooth light: each half fades from clear at its edge to bright at the band's spine.
+            let half = |angle: f32| {
+                div().w(px(band / 2.0)).h_full().bg(linear_gradient(
+                    angle,
+                    linear_color_stop(raw(0xffffff).opacity(0.0), 0.),
+                    linear_color_stop(raw(0xffffff).opacity(0.28), 1.),
+                ))
             };
             div()
                 .absolute()
@@ -367,8 +367,8 @@ impl Editor {
                 .left(px(shift))
                 .h(px(row_h + 1.0))
                 .flex()
-                .child(half(dither_core::Direction::Right))
-                .child(half(dither_core::Direction::Left))
+                .child(half(90.))
+                .child(half(270.))
         });
         let sweep = div()
             .absolute()
@@ -434,24 +434,6 @@ impl Editor {
             .min_h_0()
             .overflow_hidden()
             .child(self.track(bkey("stage-area", 0)))
-            // The stage light: a soft dithered pool behind the canvas, showing only around
-            // its edges. A fixed size, so its dots are computed once and never on a resize.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .w(px(STAGE_LIGHT.0))
-                            .h(px(STAGE_LIGHT.1))
-                            .child(dither::glow(1.0, ca(0xffffff16)).cell(3.)),
-                    ),
-            )
             // The canvas box, at offsets worked out from measured bounds (see `canvas_box`) rather
             // than left to the flex layout, which twice let the canvas run under the deck.
             .child(
@@ -553,9 +535,6 @@ impl Editor {
         }
     }
 }
-
-/// Size of the dithered light pool behind the canvas.
-const STAGE_LIGHT: (f32, f32) = (980.0, 640.0);
 
 /// Corner radius of the canvas in the editor preview.
 const CANVAS_RADIUS: f32 = 12.0;

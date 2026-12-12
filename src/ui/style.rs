@@ -1,14 +1,14 @@
-//! Shared look: type, radii and the physical elevation model every control uses.
+//! Shared look: type, radii and the elevation model every control uses.
 //!
-//! Cue is built from three kinds of object, each lit from above:
-//! - **Keycaps** (`raised`, `raised_on`): buttons, selected segments, chips. A lacquered face
-//!   (light at the top, a little deeper at the bottom), a bright lip along the top edge, a darker
-//!   heel along the bottom edge, and two shadows: a tight contact shadow and a short cast.
-//!   Pressing one collapses its shadows and sinks it (see `motion::Veil`).
-//! - **Plates** (`floating`): bars, menus, dialogs, cards. A soft face, a hairline rim, a lip,
-//!   and a three-layer shadow (contact, cast, ambient) so they hover clearly over the desk.
-//! - **Wells** (`sunken`): slider tracks, segmented backgrounds, inputs. Pressed into the
-//!   surface: an inner shadow along the top and a faint catch-light along the bottom.
+//! Cue is lit from above. Surfaces carry a soft sheen, controls sit proud of the page, and
+//! depth is graded by how far something floats:
+//! - **Controls** (`raised`, `raised_on`): buttons, selected segments, chips. A glossy face lit
+//!   at the top, a bright lip, a dark heel and a short shadow. Colour fills (the blue signal,
+//!   danger) add a coloured glow. Pressing one sinks it (see `motion::Veil`).
+//! - **Plates** (`floating`): menus, popovers, dialogs. A faint sheen, a lip, and a layered cast
+//!   shadow so they lift well off the page.
+//! - **Wells** (`sunken`): slider tracks, segmented backgrounds, inputs. Pressed into the page
+//!   with an inner shadow and a catch-light on the lower rim.
 
 use super::{c, ca};
 use gpui_kit::*;
@@ -31,12 +31,12 @@ pub const T_LABEL: f32 = 13.0;
 pub const T_TITLE: f32 = 16.0;
 
 // Radii. Concentric: a keycap inside a plate is the plate's radius minus its padding.
-/// Keycaps: buttons, fields, segments.
-pub const R_CONTROL: f32 = 10.0;
+/// Controls: buttons, fields, segments.
+pub const R_CONTROL: f32 = 8.0;
 /// Plates: cards, popovers, bars.
-pub const R_PLATE: f32 = 16.0;
+pub const R_PLATE: f32 = 14.0;
 /// Sheets and dialogs.
-pub const R_SHEET: f32 = 22.0;
+pub const R_SHEET: f32 = 18.0;
 
 /// Bundled Geist and Geist Mono faces, registered at startup so Cue never depends on installed
 /// fonts.
@@ -87,16 +87,6 @@ fn shade(color: u32, alpha: f32) -> Hsla {
     h
 }
 
-fn drop(y: f32, blur: f32, alpha: f32) -> BoxShadow {
-    BoxShadow {
-        color: shade(0x000000, alpha),
-        offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.),
-        inset: false,
-    }
-}
-
 fn inset(y: f32, blur: f32, color: u32, alpha: f32) -> BoxShadow {
     BoxShadow {
         color: shade(color, alpha),
@@ -104,6 +94,16 @@ fn inset(y: f32, blur: f32, color: u32, alpha: f32) -> BoxShadow {
         blur_radius: px(blur),
         spread_radius: px(0.),
         inset: true,
+    }
+}
+
+fn drop(y: f32, blur: f32, alpha: f32) -> BoxShadow {
+    BoxShadow {
+        color: shade(0x000000, alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
     }
 }
 
@@ -117,48 +117,70 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     m(16) | m(8) | m(0)
 }
 
-/// A keycap's hairline, as (dark, light) alphas for `edge`.
-pub const KEY_EDGE: (u8, u8) = (0x0c, 0x22);
+/// A control's hairline, as (dark, light) alphas for `edge`.
+pub const KEY_EDGE: (u8, u8) = (0x14, 0x1c);
 
-/// A photo or thumbnail resting on the page: a hairline ring and a short contact shadow, no
-/// lacquer, so the picture itself carries the surface.
+/// The one tight shadow small things use to sit on a surface: switch knobs, swatches.
+pub fn contact() -> BoxShadow {
+    drop(1.0, 2.0, 0.28)
+}
+
+/// A photo or thumbnail resting on the page: a hairline ring and a soft contact shadow, so the
+/// picture itself carries the surface.
 pub fn rest() -> Vec<BoxShadow> {
     let ring = BoxShadow {
-        color: edge(0x0c, 0x16),
+        color: edge(0x14, 0x18),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.),
         inset: false,
     };
-    paper(vec![ring, drop(1.0, 3.0, 0.14)])
+    paper(vec![ring, drop(1.0, 3.0, 0.18), drop(6.0, 14.0, 0.14)])
 }
 
-/// A keycap's lip, heel, contact shadow and cast shadow.
+/// A control at rest: a bright lip, a dark heel, a contact shadow and a short cast.
 pub fn lift() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.06),
-        inset(-1.0, 0.0, 0x000000, 0.12),
-        drop(1.0, 1.0, 0.22),
-        drop(2.0, 4.0, 0.10),
+        inset(1.0, 0.0, 0xffffff, 0.10),
+        inset(-1.0, 0.0, 0x000000, 0.18),
+        drop(1.0, 1.0, 0.30),
+        drop(3.0, 6.0, 0.16),
     ]
 }
 
-/// A keycap held down: the lip goes dark, the shadows collapse into the surface.
+/// A control held down: the lip goes dark and the shadows collapse into the surface.
 pub fn pressed() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 3.0, 0x000000, 0.38),
-        inset(-1.0, 0.0, 0xffffff, 0.04),
+        inset(1.0, 3.0, 0x000000, 0.42),
+        inset(-1.0, 0.0, 0xffffff, 0.05),
         drop(0.0, 0.5, 0.30),
     ]
 }
 
-/// A plate floating over the desk: lip, contact, cast and ambient shadow.
+/// A colour fill (blue signal, danger): a glassy lip, a deep heel, and a glow of its own hue.
+pub fn gloss(base: u32) -> Vec<BoxShadow> {
+    let glow = BoxShadow {
+        color: super::raw(super::theme::map(base)).opacity(0.38),
+        offset: point(px(0.), px(3.)),
+        blur_radius: px(10.),
+        spread_radius: px(-2.),
+        inset: false,
+    };
+    vec![
+        inset(1.0, 0.0, 0xffffff, 0.34),
+        inset(-1.0, 0.0, 0x000000, 0.22),
+        drop(1.0, 1.0, 0.30),
+        glow,
+    ]
+}
+
+/// A plate over the page: lip, contact, cast and ambient shadow.
 pub fn float() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.05),
-        drop(1.0, 2.0, 0.20),
-        drop(6.0, 16.0, 0.14),
-        drop(20.0, 44.0, 0.18),
+        inset(1.0, 0.0, 0xffffff, 0.06),
+        drop(1.0, 2.0, 0.22),
+        drop(8.0, 20.0, 0.18),
+        drop(22.0, 48.0, 0.24),
     ]
 }
 
@@ -167,33 +189,34 @@ pub fn float() -> Vec<BoxShadow> {
 /// plate, so this one stays within ~12pt of the edge.
 pub fn overlay() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 0.0, 0xffffff, 0.05),
-        drop(1.0, 2.0, 0.22),
-        drop(3.0, 8.0, 0.16),
+        inset(1.0, 0.0, 0xffffff, 0.06),
+        drop(1.0, 2.0, 0.24),
+        drop(4.0, 10.0, 0.20),
     ]
 }
 
 /// Inner shadow for wells and tracks, with a catch-light on the lower rim.
 pub fn well() -> Vec<BoxShadow> {
     vec![
-        inset(1.0, 2.0, 0x000000, 0.26),
-        inset(-1.0, 0.0, 0xffffff, 0.03),
+        inset(1.0, 2.0, 0x000000, 0.30),
+        inset(-1.0, 0.0, 0xffffff, 0.04),
     ]
 }
 
-/// The lacquered face of a keycap or plate of colour `base`: lit at the top, a shade deeper at
+/// The glossy face of a control or plate of colour `base`: lit at the top, a shade deeper at
 /// the foot. The base is mapped to the live palette first, so a token like PANEL lands on its
 /// designed light colour instead of a grey derived from the dark one.
 pub fn gradient(base: u32) -> Background {
     let b = super::theme::map(base);
     let ch = |s: u32| (b >> s) & 0xff;
     let chromatic = ch(16).max(ch(8)).max(ch(0)) - ch(16).min(ch(8)).min(ch(0)) > 24;
-    // Paper surfaces stay flat white: a gradient turns their foot into a greyer white beside
-    // pure white. Colour fills (ember, danger) keep the gentle lacquer.
+    // White paper stays near-flat so it doesn't grey beside the desk; colour fills and dark
+    // surfaces take the full sheen.
     let (lift, sink) = match (super::theme::is_light(), chromatic) {
-        (true, false) => (0.0, 0.0),
-        (true, true) => (0.10, 0.06),
-        _ => (0.06, 0.05),
+        (true, false) => (0.0, 0.035),
+        (true, true) => (0.16, 0.10),
+        (false, true) => (0.22, 0.12),
+        (false, false) => (0.07, 0.05),
     };
     linear_gradient(
         180.,
@@ -202,11 +225,10 @@ pub fn gradient(base: u32) -> Background {
     )
 }
 
-/// An outline. On graphite it's a light rim catching the light; on paper a warm ink line, a
-/// little heavier, since paper has no glow to define an edge.
+/// An outline: translucent white on ink, translucent black on white.
 pub fn edge(dark: u8, light: u8) -> Hsla {
     if super::theme::is_light() {
-        super::raw(0x3a2a1c).opacity(light as f32 / 255.0)
+        super::raw(0x000000).opacity(light as f32 / 255.0)
     } else {
         ca(0xffffff00 | dark as u32)
     }
@@ -222,7 +244,7 @@ pub fn paper(mut shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
             if s.inset {
                 continue;
             }
-            let k = if s.blur_radius > px(24.) { 0.25 } else { 1.15 };
+            let k = if s.blur_radius > px(24.) { 0.35 } else { 0.8 };
             s.color.a = (s.color.a * k).min(0.5);
         }
     }
@@ -235,49 +257,60 @@ pub trait Elevation: Styled + Sized {
         self.raised_on(super::STACK)
     }
 
-    /// A keycap with base colour `base`, e.g. the ember or danger fill.
+    /// A control with base colour `base`, e.g. the signal or danger fill.
     fn raised_on(self, base: u32) -> Self {
-        self.bg(gradient(base))
-            .border_1()
-            .border_color(edge(KEY_EDGE.0, KEY_EDGE.1))
-            .shadow(paper(lift()))
+        let mapped = super::theme::map(base);
+        let ch = |s: u32| (mapped >> s) & 0xff;
+        let colour = ch(16).max(ch(8)).max(ch(0)) - ch(16).min(ch(8)).min(ch(0)) > 24;
+        if colour {
+            // A colour fill gets a rim a shade darker than itself, so it reads as glass.
+            self.bg(gradient(base))
+                .border_1()
+                .border_color(super::raw(mix(mapped, 0x000000, 0.32)))
+                .shadow(paper(gloss(base)))
+        } else {
+            self.bg(gradient(base))
+                .border_1()
+                .border_color(edge(KEY_EDGE.0, KEY_EDGE.1))
+                .shadow(paper(lift()))
+        }
     }
 
-    /// Pressed into the surface: slider tracks, segmented backgrounds, input wells.
+    /// One step below the page: slider tracks, segmented backgrounds, input wells.
     fn sunken(self) -> Self {
         self.bg(c(super::theme::WELL))
             .border_1()
-            .border_color(if super::theme::is_light() {
-                edge(0, 0x24)
-            } else {
-                ca(0x00000040)
-            })
+            .border_color(edge(0x0c, 0x10))
             .shadow(well())
     }
 
-    /// A plate: bars, menus, dialogs, cards.
+    /// A plate that floats: menus, popovers, dialogs.
     fn floating(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(edge(0x14, 0x22))
+            .border_color(edge(0x18, 0x1a))
             .shadow(paper(float()))
     }
 
-    /// A grouped list in the page itself (settings sections, the agents list): one step up
-    /// from the window with a hairline edge and a contact shadow, not a floating plate. It sits
-    /// on the page, so it casts no wide shadow around it.
+    /// A surface laid into the page itself (settings sections, the inspector, the timeline):
+    /// one step up from the window with a soft sheen, a lip and a contact shadow. It sits on
+    /// the page, so it casts no wide shadow.
     fn grouped(self) -> Self {
-        self.bg(c(super::PANEL))
+        self.bg(gradient(super::PANEL))
             .border_1()
-            .border_color(edge(0x10, 0x1c))
-            .shadow(paper(vec![drop(1.0, 2.0, 0.10)]))
+            .border_color(edge(0x12, 0x16))
+            .shadow(paper(vec![
+                inset(1.0, 0.0, 0xffffff, 0.05),
+                drop(1.0, 2.0, 0.18),
+                drop(4.0, 12.0, 0.10),
+            ]))
     }
 
     /// A plate that is a window of its own over other apps (see `overlay`).
     fn overlaid(self, base: u32) -> Self {
         self.bg(gradient(base))
             .border_1()
-            .border_color(edge(0x14, 0x22))
+            .border_color(edge(0x18, 0x1a))
             .shadow(paper(overlay()))
     }
 }

@@ -1,10 +1,10 @@
 //! Light / dark / system appearance.
 //!
 //! The UI is authored in one dark palette of plain greys, and every UI colour goes through `c()` /
-//! `ca()`. Neutrals come out warm in both modes: graphite with a breath of umber in dark mode,
-//! paper in light mode. In light mode surfaces are remapped to a paper stack (desk, white plates,
-//! sunken wells) and light text becomes ink. Chromatic colours pass through unchanged, as do pure
-//! white and black (icons on coloured fills, scrims). User content colours use `raw()` instead.
+//! `ca()`. Neutrals are true neutrals in both modes: ink in dark mode, white in light mode. In
+//! light mode surfaces are remapped to a white stack (desk, white plates, wells a breath below)
+//! and light text becomes ink. Chromatic colours pass through unchanged, as do pure white and
+//! black (icons on coloured fills, scrims). User content colours use `raw()` instead.
 
 use crate::settings::{AppSettings, ThemePref};
 use gpui_kit::*;
@@ -48,19 +48,14 @@ fn light_surface(v: u32) -> u32 {
     0xf0
 }
 
-/// A grey of lightness `v` with Cue's warm cast: a touch more red, a little less blue. The cast
-/// grows with lightness so darks stay deep and lights read as cream rather than white.
-fn tint(v: u32) -> u32 {
-    let lift = (1.0 + v as f32 * 0.012).round() as u32;
-    let drop = (2.0 + v as f32 * 0.03).round() as u32;
-    let r = (v + lift).min(0xff);
-    let b = v.saturating_sub(drop);
-    (r << 16) | (v << 8) | b
+/// A neutral grey of lightness `v`.
+fn grey(v: u32) -> u32 {
+    (v << 16) | (v << 8) | v
 }
 
 /// One of Cue's two palettes, token by token. Dark is the palette the UI is authored in; light is
 /// designed to match it role for role, not just inverted. Colours the UI uses that aren't tokens
-/// (one-off greys) still map through the warm neutral ramp below.
+/// (one-off greys) still map through the neutral ramp below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     /// Window background.
@@ -86,7 +81,7 @@ pub struct Palette {
     pub orange: u32,
 }
 
-/// Graphite and ember: the authored palette.
+/// Gloss: the authored palette.
 pub const DARK_PALETTE: Palette = Palette {
     desk: super::BASE,
     plate: super::PANEL,
@@ -105,31 +100,29 @@ pub const DARK_PALETTE: Palette = Palette {
     orange: super::ORANGE,
 };
 
-/// Paper and ember: one family of neutral whites, the way macOS draws light mode. Plates and
-/// keys are pure white; the desk and wells sit only a breath below it, with no cream cast, so
-/// nothing reads as a second, dirtier white beside them. Depth comes from edges and shadows
-/// (see `style`), not from tinting surfaces. Ember deepens a touch so thin marks hold their
-/// contrast on white, and the status colours deepen with it.
+/// White and cobalt: one family of neutral whites. Plates and controls are pure white; the desk
+/// and wells sit a breath below it. Light mode carries the blue a shade deeper, so a thin
+/// playhead or outline still holds on white.
 pub const LIGHT_PALETTE: Palette = Palette {
-    desk: 0xf6f6f6,
+    desk: 0xf7f7f7,
     plate: 0xffffff,
     key: 0xffffff,
-    key_hover: 0xf4f4f4,
-    well: 0xf0f0f0,
-    text: 0x1d1d1d,
-    muted: 0x6b6b6b,
-    faint: 0x9b9b9b,
-    signal: 0xe2581c,
-    signal_lo: 0xb84412,
-    signal_dim: 0xfce7dc,
+    key_hover: 0xf2f2f2,
+    well: 0xefefef,
+    text: 0x111111,
+    muted: 0x6a6a6a,
+    faint: 0xa3a3a3,
+    signal: 0x2563eb,
+    signal_lo: 0x1d4fc4,
+    signal_dim: 0xe6efff,
     on_signal: 0xffffff,
-    danger: 0xdc3f45,
-    green: 0x23945e,
-    orange: 0xd08a1f,
+    danger: 0xe0393f,
+    green: 0x1f8f58,
+    orange: 0xc9821a,
 };
 
 /// The well colour wells are authored in (see `style::Elevation::sunken`).
-pub const WELL: u32 = 0x0c0c0c;
+pub const WELL: u32 = 0x0a0a0a;
 
 /// The light-mode colour of a dark-palette token, if `hex` is one.
 fn light_token(hex: u32) -> Option<u32> {
@@ -168,23 +161,17 @@ pub fn map(hex: u32) -> u32 {
     let (r, g, b) = channels(hex);
     let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
     if hi - lo > 24 {
-        return hex; // chromatic: ember, reds, greens, clip colours
+        return hex; // chromatic: blue, reds, greens, clip colours
     }
     let v = (r + g + b) / 3;
-    let out = if !is_light() {
+    grey(if !is_light() {
         v
     } else if v < SURFACE_MAX {
         light_surface(v)
     } else {
         // Text and icons: ink, keeping the dark-mode contrast order.
         (255 - v + 0x12).min(0xff)
-    };
-    // Light mode stays neutral: a warm cast turns near-whites into cream next to white.
-    if is_light() {
-        (out << 16) | (out << 8) | out
-    } else {
-        tint(out)
-    }
+    })
 }
 
 /// Map a 0xRRGGBBAA for the current mode. Translucent white (hairlines, hovers) becomes
@@ -192,7 +179,7 @@ pub fn map(hex: u32) -> u32 {
 pub fn map_rgba(hex: u32) -> u32 {
     let (rgb, a) = (hex >> 8, hex & 0xff);
     if is_light() && rgb == 0xffffff && a < 0xc0 {
-        return (0x1d1d1d << 8) | a; // neutral ink, matching the light palette
+        return (0x111111 << 8) | a; // neutral ink, matching the light palette
     }
     (map(rgb) << 8) | a
 }
@@ -281,10 +268,10 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// Warm: red >= green >= blue, and never by more than a whisper.
-    fn is_warm_neutral(hex: u32) -> bool {
+    /// A true neutral: no cast at all.
+    fn is_neutral(hex: u32) -> bool {
         let (r, g, b) = ((hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff);
-        r >= g && g >= b && r - b <= 16
+        r == g && g == b
     }
 
     #[test]
@@ -312,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn light_mode_uses_the_light_palette_and_warm_neutrals() {
+    fn light_mode_uses_the_light_palette_and_true_neutrals() {
         MODE.store(LIGHT, Ordering::Relaxed);
         // Every token lands on its designed light value.
         let (d, l) = (DARK_PALETTE, LIGHT_PALETTE);
@@ -327,15 +314,15 @@ mod tests {
         ] {
             assert_eq!(map(dark), light, "{dark:06x}");
         }
-        // Surfaces turn to paper: plates are whiter than the desk, wells darker; all warm.
+        // Surfaces turn white: plates are whiter than the desk, wells darker; no cast.
         assert!(lum(l.desk) > 3 * 0xd0);
         assert!(lum(l.desk) < lum(l.plate) && lum(l.well) < lum(l.desk));
         for s in [l.desk, l.plate, l.key, l.well, l.text] {
-            assert!(is_warm_neutral(s), "{s:06x} is not a warm neutral");
+            assert!(is_neutral(s), "{s:06x} is not neutral");
         }
-        // Other greys still go through the warm ramp; reds and pure white/black pass through.
+        // Other greys still go through the ramp; reds and pure white/black pass through.
         assert!(lum(map(0xfafafa)) < 3 * 0x24);
-        assert!(is_warm_neutral(map(0x333333)));
+        assert!(is_neutral(map(0x333333)));
         for hex in [0xef4444, 0xffffff, 0x000000] {
             assert_eq!(map(hex), hex);
         }
@@ -344,11 +331,11 @@ mod tests {
         assert!(lum(map_rgba(0xffffff14) >> 8) < 3 * 0x30);
         assert_eq!(map_rgba(0x000000a0), 0x000000a0);
         MODE.store(DARK, Ordering::Relaxed);
-        // Dark mode is the authored palette: tokens and colours pass through, greys only warm.
+        // Dark mode is the authored palette: tokens and colours pass through, greys neutralise.
         assert_eq!(map(super::super::SIGNAL), super::super::SIGNAL);
         for hex in [0x18181b, 0x181818, 0xededed] {
             let m = map(hex);
-            assert!(is_warm_neutral(m), "{m:06x}");
+            assert!(is_neutral(m), "{m:06x}");
             assert_eq!((m >> 8) & 0xff, lum(hex) / 3);
         }
         assert_eq!(map_rgba(0xffffff14), 0xffffff14);

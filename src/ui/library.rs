@@ -624,17 +624,21 @@ impl Library {
                                 )
                             })
                             .when(!has_thumb, |d| {
+                                // Still preparing: a slow breathing fill, so the slot reads as busy.
                                 d.child(
-                                    // Still preparing: a slow dithered shimmer, so the slot reads as busy.
-                                    div().absolute().size_full().child(
-                                        dither::field(
-                                            dither_core::Field::Noise,
-                                            0.22,
-                                            ca(0xffffff20),
-                                        )
-                                        .cell(3.)
-                                        .speed(0.4),
-                                    ),
+                                    div()
+                                        .absolute()
+                                        .size_full()
+                                        .bg(ca(0xffffff08))
+                                        .with_animation(
+                                            ("thumb-wait", idx),
+                                            Animation::new(std::time::Duration::from_millis(1400))
+                                                .repeat()
+                                                .with_easing(ease_in_out),
+                                            |d, t| {
+                                                d.opacity(0.4 + 0.6 * (1. - (2. * t - 1.).abs()))
+                                            },
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -710,16 +714,16 @@ impl Library {
                                     })),
                             ),
                     )
-                    // Hover: an ember ring set 2pt off the picture, like a focus ring. It sits
-                    // outside the clipped thumbnail so the whole ring shows, not just corners.
+                    // Hover: a ring set 3pt off the picture, like a focus ring, fading in. It
+                    // sits outside the clipped thumbnail so the whole ring shows.
                     .child(
                         div()
                             .absolute()
-                            .top(px(-2.))
-                            .left(px(-2.))
-                            .right(px(-2.))
-                            .bottom(px(-2.))
-                            .child(veil(R + 2., Hover::Ring(c(SIGNAL), 2.))),
+                            .top(px(-3.))
+                            .left(px(-3.))
+                            .right(px(-3.))
+                            .bottom(px(-3.))
+                            .child(veil(R + 3., Hover::Ring(c(MUTED), 1.5))),
                     ),
             )
             .child(
@@ -761,7 +765,7 @@ impl Library {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(7.))
+                .rounded(px(R_CONTROL))
                 .cursor_pointer()
                 .text_size(px(T_BODY))
                 .font_weight(FontWeight::MEDIUM)
@@ -782,7 +786,7 @@ impl Library {
         let switch = h_flex()
             .relative()
             .gap(px(2.))
-            .child(segment_pill(usize::from(page == Page::Agents), 2, 0., 2., 7.).tint())
+            .child(segment_pill(usize::from(page == Page::Agents), 2, 0., 2., R_CONTROL).tint())
             .child(tab("page-captures", "Captures", Page::Captures))
             .child(tab("page-agents", "Agents", Page::Agents));
         let importing = self.upload == Uploading::Importing;
@@ -793,10 +797,10 @@ impl Library {
                 .px(px(9.))
                 .gap(px(6.))
                 .items_center()
-                .rounded(px(7.))
+                .rounded(px(R_CONTROL))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .child(veil(7., Hover::Ink))
+                .child(veil(R_CONTROL, Hover::Ink))
         };
         let search = h_flex()
             .id("search")
@@ -806,7 +810,7 @@ impl Library {
             .pr(px(4.))
             .gap(px(6.))
             .items_center()
-            .rounded(px(7.))
+            .rounded(px(R_CONTROL))
             .sunken()
             .cursor_text()
             .child(icon("search", 13.0, FAINT))
@@ -830,14 +834,14 @@ impl Library {
             .h(px(28.))
             .pl(px(10.))
             .pr(px(12.))
-            .gap(px(6.))
+            .gap(px(7.))
             .items_center()
-            .rounded(px(7.))
-            .raised_on(SIGNAL)
+            .rounded(px(R_CONTROL))
+            .bg(c(SIGNAL))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(7., Hover::Wash(raw(0xffffff))))
-            .child(div().size(px(8.)).rounded_full().bg(c(ON_ACCENT)))
+            .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
+            .child(div().size(px(7.)).rounded_full().bg(c(ON_ACCENT)))
             .child(
                 div()
                     .text_size(px(T_BODY))
@@ -1398,7 +1402,7 @@ impl Library {
 fn _kind(_: SourceKind) {}
 
 /// Height of a thumbnail in the grid; widths follow the window.
-const LIB_THUMB_H: f32 = 150.0;
+const LIB_THUMB_H: f32 = 160.0;
 /// Narrowest a grid column gets before the grid drops a column.
 const LIB_COL_MIN: f32 = 230.0;
 
@@ -1424,6 +1428,33 @@ impl Render for Library {
                 motion::stagger_in(("row-in", ri), ri, r)
             }));
         let empty = self.captures.is_empty();
+        // A quiet editorial heading over the grid: the page's name, and how much is in it.
+        let shown = self.visible().len();
+        let recordings = self
+            .captures
+            .iter()
+            .filter(|c| c.duration.is_some())
+            .count();
+        let heading = v_flex()
+            .pb(px(22.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT))
+                    .child("Captures"),
+            )
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(T_SMALL))
+                    .text_color(c(FAINT))
+                    .child(format!(
+                        "{shown} shown  ·  {} stills  ·  {recordings} recordings",
+                        self.captures.len() - recordings
+                    )),
+            );
         let page = if self.page == Page::Agents {
             self.agents(cx).into_any_element()
         } else {
@@ -1432,14 +1463,14 @@ impl Render for Library {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .px(px(22.))
-                .pt(px(20.))
-                .pb(px(28.))
+                .px(px(28.))
+                .pt(px(18.))
+                .pb(px(32.))
                 .overflow_y_scroll()
                 .child(if empty {
                     empty_state().into_any_element()
                 } else {
-                    grid.into_any_element()
+                    v_flex().child(heading).child(grid).into_any_element()
                 })
                 .into_any_element()
         };
@@ -1482,21 +1513,29 @@ fn empty_state() -> impl IntoElement {
                 .relative()
                 .size(px(52.))
                 .mb(px(6.))
-                .rounded(px(14.))
+                .rounded(px(R_PLATE))
                 .flex()
                 .items_center()
                 .justify_center()
-                .raised()
-                // A small ember glow behind the glyph: the only colour on an empty page.
+                .grouped()
+                .child(icon("aperture", 22.0, MUTED))
+                // The one thing moving on an empty page: a signal dot breathing in the corner.
                 .child(
                     div()
                         .absolute()
-                        .top(px(-26.))
-                        .left(px(-26.))
-                        .size(px(104.))
-                        .child(dither::glow(0.85, c(SIGNAL).opacity(0.35)).cell(2.)),
-                )
-                .child(icon("aperture", 24.0, MUTED)),
+                        .top(px(8.))
+                        .right(px(8.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(c(SIGNAL))
+                        .with_animation(
+                            "empty-dot",
+                            Animation::new(std::time::Duration::from_millis(1800))
+                                .repeat()
+                                .with_easing(ease_in_out),
+                            |d, t| d.opacity(0.35 + 0.65 * (1. - (2. * t - 1.).abs())),
+                        ),
+                ),
         )
         .child(
             div()

@@ -12,7 +12,7 @@ use crate::store;
 use gpui_kit::component::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
-// Console tokens. The bar is a plate; its controls are keycaps; "on" is an ember LED, not a fill.
+// Console tokens. The bar is a plate; its controls are keys; "on" is a signal LED, not a fill.
 const BAR_BASE: u32 = 0x1d1d1d;
 const BAR_POP: u32 = 0x191919;
 const BAR_RULE: u32 = 0x2a2a2a;
@@ -43,7 +43,7 @@ fn mode_name(m: CaptureMode) -> &'static str {
     }
 }
 
-/// A status LED in a key's corner: a crisp ember dot when `on`, gone when off.
+/// A status LED in a key's corner: a crisp signal dot when `on`, gone when off.
 fn led(on: bool) -> impl IntoElement {
     div()
         .absolute()
@@ -466,7 +466,7 @@ impl CaptureBar {
     }
 
     fn menu_item(&self, id: impl Into<ElementId>, label: String, checked: bool) -> Stateful<Div> {
-        // Radio row: a dot slot on the left that fills ember when this is the pick.
+        // Radio row: a dot slot on the left that fills signal when this is the pick.
         div()
             .id(id)
             .h(px(32.))
@@ -520,7 +520,7 @@ impl CaptureBar {
         div().h(px(1.)).mx(px(10.)).my(px(5.)).bg(c(BAR_RULE))
     }
 
-    /// Popover rising from its key, with a dithered fade at its foot that points back to it.
+    /// Popover rising from its key.
     fn popover(body: impl IntoElement, align_right: bool) -> impl IntoElement {
         div()
             .absolute()
@@ -1149,9 +1149,8 @@ impl Render for CaptureBar {
             .relative()
             .rounded(px(R_SHEET))
             .overlaid(BAR_BASE)
-            // Set to record: the bar's one dithered touch. Ember light rises from the foot in a
-            // fine dither that fades out before the keys, over a thin ember line. It lives in
-            // the bar's bottom margin, so no icon or label ever has dots on it.
+            // Set to record: one thin red line along the foot of the bar, in its bottom margin,
+            // so the mode reads at a glance without touching a key.
             .when(recording_mode, |d| {
                 d.child(
                     div()
@@ -1161,15 +1160,6 @@ impl Render for CaptureBar {
                         .right(px(28.))
                         .h(px(9.))
                         .child(
-                            dither::ramp(
-                                dither_core::Direction::Up,
-                                0.5,
-                                0.0,
-                                c(SIGNAL).opacity(0.55),
-                            )
-                            .cell(1.5),
-                        )
-                        .child(
                             div()
                                 .absolute()
                                 .bottom_0()
@@ -1177,7 +1167,7 @@ impl Render for CaptureBar {
                                 .right(px(12.))
                                 .h(px(1.5))
                                 .rounded_full()
-                                .bg(c(SIGNAL)),
+                                .bg(c(DANGER)),
                         )
                         .with_animation(
                             "tally-in",
@@ -1561,8 +1551,8 @@ impl Render for Countdown {
                     cx.notify();
                 }
             }))
-            // A round plate. Each second an ember pulse of dithered light blooms out from the
-            // centre and fades, and the numeral drops into place.
+            // A round plate. Each second a soft signal pulse blooms out from the centre and
+            // fades, and the numeral drops into place.
             .child(
                 v_flex()
                     .id("countdown-card")
@@ -1581,7 +1571,8 @@ impl Render for Countdown {
                         div()
                             .absolute()
                             .size_full()
-                            .child(dither::glow(0.85, c(SIGNAL)).cell(2.5).radius(80.))
+                            .rounded_full()
+                            .bg(c(SIGNAL).opacity(0.35))
                             .with_animation(
                                 ("pulse", n as usize),
                                 Animation::new(Duration::from_millis(900))
@@ -1811,25 +1802,6 @@ impl Render for ErrorBox {
             .border_1()
             .border_color(ca(0xffffff14))
             .text_color(c(TEXT))
-            // A dithered warning glow bleeding in from the top corner.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(220.))
-                    .h(px(120.))
-                    .child(
-                        dither::ramp(
-                            dither_core::Direction::Down,
-                            0.22,
-                            0.0,
-                            c(DANGER).opacity(0.5),
-                        )
-                        .cell(2.)
-                        .radius(R_SHEET),
-                    ),
-            )
             .child(
                 h_flex()
                     .gap(px(10.))
@@ -2284,18 +2256,18 @@ impl Hud {
         let secs = self.elapsed().as_secs();
         let paused = matches!(self.phase, HudPhase::Paused { .. });
         let busy = self.phase == HudPhase::Busy;
-        // Stop: a big round ember key holding a square, the one thing you reach for.
+        // Stop: a big red key holding a white square, the one thing you reach for.
         let stop = div()
             .id("hud-stop")
             .size(px(42.))
-            .rounded(px(R_CONTROL + 2.))
+            .rounded(px(R_CONTROL + 4.))
             .flex()
             .items_center()
             .justify_center()
-            .raised_on(SIGNAL)
+            .bg(c(DANGER))
             .cursor_pointer()
-            .child(veil(R_CONTROL + 2., Hover::Wash(raw(0xffffff))))
-            .child(div().size(px(12.)).rounded(px(3.)).bg(c(ON_ACCENT)))
+            .child(veil(R_CONTROL + 4., Hover::Wash(raw(0xffffff))))
+            .child(div().size(px(12.)).rounded(px(3.)).bg(raw(0xffffff)))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Stop and open").build(window, cx)
             })
@@ -2307,18 +2279,30 @@ impl Hud {
                 let handle = window.window_handle();
                 this.stop(handle, cx);
             }));
-        // Tally lamp: a living field of dithered ember while recording; dark glass when paused.
+        // Tally lamp: a red dot that breathes while recording; an empty ring when paused.
         let lamp = div()
             .relative()
-            .size(px(14.))
+            .size(px(12.))
             .rounded_full()
-            .sunken()
+            .border_1()
+            .border_color(c(if paused { FAINT } else { DANGER }))
             .when(!paused, |d| {
                 d.child(
-                    dither::field(dither_core::Field::Plasma, 1.0, c(SIGNAL))
-                        .cell(1.)
-                        .radius(7.)
-                        .speed(2.),
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .left(px(1.))
+                        .right(px(1.))
+                        .bottom(px(1.))
+                        .rounded_full()
+                        .bg(c(DANGER))
+                        .with_animation(
+                            "tally-breathe",
+                            Animation::new(Duration::from_millis(1600))
+                                .repeat()
+                                .with_easing(ease_in_out),
+                            |d, t| d.opacity(0.45 + 0.55 * (1. - (2. * t - 1.).abs())),
+                        ),
                 )
             });
         let clock_color = if paused { MUTED } else { TEXT };

@@ -70,15 +70,29 @@ fn spine_key(
         })
 }
 
-/// An island on the stage: a floating plate.
+/// A surface on the stage: laid into the page, not floating over it.
 fn island(radius: f32) -> Div {
-    div().relative().rounded(px(radius)).floating(PANEL)
+    div().relative().rounded(px(radius)).grouped()
 }
 
-/// A spine island: a plate with a whisper of grain. Spine islands never change size, so
-/// their grain is worked out once and costs only its paint.
+/// The spine's keys sit straight on the desk: no plate, just the icons and the sliding pill.
 fn key_island() -> Div {
-    island(R_PLATE).child(dither::grain(0.035, ca(0xffffff0c)).radius(R_PLATE))
+    div().relative()
+}
+
+/// A quiet square icon button for the title bar: no fill until hovered.
+fn ghost_key(id: &'static str, name: &'static str, color: u32, hover: Hover) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(30.))
+        .rounded(px(R_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+        .child(veil(R_CONTROL, hover))
+        .child(icon(name, 15.0, color))
 }
 
 impl Editor {
@@ -146,52 +160,44 @@ impl Editor {
     fn drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.drawer_open;
         let title = Self::panel_title(self.panel);
-        let card = island(R_PLATE + 2.)
+        let card = island(R_PLATE)
             .w(px(DRAWER_W))
             .h_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            // A faint ember glint in the top corner behind the title, like light catching
-            // the edge of the sheet. Fixed size; it fades out before it reaches any edge.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w(px(200.))
-                    .h(px(84.))
-                    .child(
-                        dither::glow(0.9, c(SIGNAL).opacity(0.2))
-                            .cell(2.)
-                            .radius(R_PLATE + 2.),
-                    ),
-            )
             .child(
                 h_flex()
                     .pl(px(16.))
                     .pr(px(8.))
-                    .h(px(46.))
+                    .h(px(44.))
                     .items_center()
                     .justify_between()
                     .child(
+                        // The title rolls in with each panel, so switching reads as one move.
                         div()
-                            .text_size(px(T_TITLE))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT))
-                            .child(title),
+                            .child(title)
+                            .with_animation(
+                                ("panel-title", self.panel as usize),
+                                Animation::new(Duration::from_millis(240))
+                                    .with_easing(ease_out_quint()),
+                                |d, t| d.opacity(t).mt(px(6. * (1. - t))),
+                            ),
                     )
                     .child(
                         div()
                             .id("drawer-fold")
                             .size(px(28.))
-                            .rounded(px(8.))
+                            .rounded(px(R_CONTROL))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(veil(8., Hover::Ink))
+                            .child(veil(R_CONTROL, Hover::Ink))
                             .child(icon("sidebar-fold-fill", 15.0, FAINT))
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new("Fold   ⌘\\")
@@ -295,9 +301,9 @@ impl Editor {
             )
             .child(badge);
         let export = h_flex()
-            .h(px(32.))
+            .h(px(30.))
             .rounded(px(R_CONTROL))
-            .raised_on(SIGNAL)
+            .bg(c(SIGNAL))
             .child(
                 h_flex()
                     .id("export")
@@ -336,7 +342,7 @@ impl Editor {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
             )
-            .child(div().w(px(1.)).h(px(14.)).bg(raw(0x000000).opacity(0.22)))
+            .child(div().w(px(1.)).h(px(14.)).bg(c(ON_ACCENT).opacity(0.18)))
             .child(
                 div()
                     .id("export-menu")
@@ -365,36 +371,14 @@ impl Editor {
                         cx.notify();
                     })),
             );
-        let done = div()
-            .id("done")
-            .size(px(32.))
-            .rounded(px(R_CONTROL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .raised()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(R_CONTROL, Hover::Ink))
-            .child(icon("check", 15.0, TEXT))
+        let done = ghost_key("done", "check", MUTED, Hover::Ink)
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Done, close the editor")
                     .build(window, cx)
             })
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
-        // Destructive, so it says so at rest: a red icon on a neutral key, washing red on hover.
-        let delete = div()
-            .id("delete")
-            .size(px(32.))
-            .rounded(px(R_CONTROL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .raised()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(R_CONTROL, Hover::Wash(c(DANGER))))
-            .child(icon("trash-fill", 15.0, DANGER))
+        // Destructive, but quiet at rest: a faint icon that only turns red under the pointer.
+        let delete = ghost_key("delete", "trash-fill", FAINT, Hover::Wash(c(DANGER)))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Delete capture").build(window, cx)
             })
@@ -460,10 +444,11 @@ impl Editor {
             .child(chip)
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(4.))
                     .items_center()
                     .child(delete)
                     .child(done)
+                    .child(div().w(px(6.)))
                     .child(export),
             )
     }
@@ -486,8 +471,6 @@ impl Render for Editor {
             .bg(c(BASE))
             .text_color(c(TEXT))
             .text_size(px(T_BODY))
-            // No full-window texture: a dither over the whole stage re-rasterises on every
-            // resize (the drawer sliding is one per frame) and made the editor stutter.
             .on_key_down(
                 cx.listener(|this, e: &KeyDownEvent, window, cx| this.key_down(e, window, cx)),
             )

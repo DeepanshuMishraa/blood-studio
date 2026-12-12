@@ -88,12 +88,26 @@ fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
 
 impl Render for Toast {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (badge, glyph) = match self.kind {
-            ToastKind::Success => (GREEN, "check"),
-            ToastKind::Error => (DANGER, "x"),
-            ToastKind::Busy => (SIGNAL, "scan-text"),
+        // The only colour a toast carries is one small dot; the words stay ink.
+        let tone = match self.kind {
+            ToastKind::Success => c(GREEN),
+            ToastKind::Error => c(DANGER),
+            ToastKind::Busy => c(TEXT),
         };
-        let busy = matches!(self.kind, ToastKind::Busy);
+        let mark = div().size(px(7.)).flex_none().rounded_full().bg(tone);
+        // Working: the dot breathes until the job lands.
+        let dot = if matches!(self.kind, ToastKind::Busy) {
+            mark.with_animation(
+                "toast-busy",
+                Animation::new(Duration::from_millis(1200))
+                    .repeat()
+                    .with_easing(ease_in_out),
+                |d, t| d.opacity(0.25 + 0.75 * (1. - (2. * t - 1.).abs())),
+            )
+            .into_any_element()
+        } else {
+            mark.into_any_element()
+        };
         div()
             .size_full()
             .font_family(SANS)
@@ -104,70 +118,30 @@ impl Render for Toast {
             .child(
                 h_flex()
                     .relative()
-                    .h(px(44.))
-                    .pl(px(8.))
-                    .pr(px(18.))
-                    .gap(px(10.))
+                    .h(px(36.))
+                    .pl(px(14.))
+                    .pr(px(16.))
+                    .gap(px(9.))
                     .items_center()
-                    .rounded(px(R_PLATE - 2.))
+                    .rounded_full()
                     .overlaid(PANEL)
-                    // The status colour bleeds in from the left as dithered light.
+                    .child(dot)
                     .child(
                         div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .h_full()
-                            .w(px(120.))
-                            .child(
-                                dither::ramp(
-                                    dither_core::Direction::Left,
-                                    0.0,
-                                    0.32,
-                                    c(badge).opacity(0.45),
-                                )
-                                .cell(2.)
-                                .radius(R_PLATE - 2.),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .size(px(28.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(!busy, |d| d.raised_on(badge))
-                            .when(busy, |d| {
-                                d.sunken().child(
-                                    dither::field(dither_core::Field::Ripple, 1.0, c(SIGNAL))
-                                        .cell(1.5)
-                                        .radius(8.),
-                                )
-                            })
-                            .child(icon(glyph, 13.0, if busy { TEXT } else { 0xffffff })),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(250.))
-                            .text_size(px(T_LABEL))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .max_w(px(260.))
+                            .text_size(px(T_BODY))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(c(TEXT))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(self.msg.clone()),
                     )
-                    // Drops from under the menu bar and settles a hair past its rest point.
+                    // Rises a few points while it fades in; no overshoot.
                     .with_animation(
                         "toast-in",
-                        Animation::new(Duration::from_millis(280)).with_easing(|t| {
-                            let s = 1.2;
-                            let t = t - 1.0;
-                            1.0 + t * t * ((s + 1.0) * t + s)
-                        }),
-                        |d, t| d.opacity(t.min(1.0)).mt(px(-14.0 * (1.0 - t))),
+                        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t).mt(px(-8.0 * (1.0 - t))),
                     ),
             )
     }

@@ -34,13 +34,13 @@ pub struct PickJob {
 }
 
 // Overlay tokens: fixed, not theme-mapped. The overlay sits on arbitrary screen content.
-const TINT: u32 = 0xff7a3d33;
+const TINT: u32 = 0x3b82f626;
 /// Hairline just inside the hovered window's edge.
-const WINDOW_EDGE: u32 = 0xff7a3de6;
+const WINDOW_EDGE: u32 = 0x3b82f6e6;
 /// Close to macOS window corners, so the tint doesn't poke past them.
 const WINDOW_RADIUS: f32 = 16.0;
-const PILL: u32 = 0x1a1714f0;
-const PILL_EDGE: u32 = 0xffffff1a;
+const PILL: u32 = 0x141414f0;
+const PILL_EDGE: u32 = 0x3b82f626;
 const ON_PILL: u32 = 0xffffff;
 const ON_PILL_DIM: u32 = 0xffffff8c;
 /// Nearly clear but not fully: AppKit sends clicks on fully transparent pixels to the window
@@ -518,7 +518,7 @@ fn area_frame(r: Rect, scale: f32, screen_h: f32) -> impl IntoElement {
                 .w(px(w))
                 .h(px(h))
                 .border(px(1.))
-                .border_color(hex(0xff7a3dd9)),
+                .border_color(hex(0x3b82f6d9)),
         )
         .children([
             mark(r.x, r.y, false, false),

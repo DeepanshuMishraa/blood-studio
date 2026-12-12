@@ -243,29 +243,29 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = self.tab == tab;
-        // A sidebar row: Cue's own glyph, the name beside it, the selected row filled with the
-        // accent.
+        // A sidebar row: Cue's own glyph and the name. The selected row sits on a soft tint that
+        // crossfades as selection moves; its glyph alone takes the signal.
         h_flex()
             .id(label)
+            .relative()
             .h(px(NAV_ROW))
-            .px(px(6.))
-            .gap(px(9.))
+            .px(px(8.))
+            .gap(px(10.))
             .items_center()
-            .rounded(px(7.))
+            .rounded(px(R_CONTROL))
             .cursor_pointer()
-            .when(on, |d| d.bg(c(SIGNAL)))
-            .when(!on, |d| d.child(veil(7., Hover::Ink)))
+            .child(veil(R_CONTROL, if on { Hover::None } else { Hover::Ink }).selected(on, STACK))
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 if !on {
                     haptic::play(haptic::Haptic::Tick)
                 }
             })
-            .child(icon(ic, 16.0, if on { ON_ACCENT } else { MUTED }))
+            .child(icon(ic, 15.0, if on { SIGNAL } else { FAINT }))
             .child(
                 div()
                     .text_size(px(T_BODY))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(if on { ON_ACCENT } else { TEXT }))
+                    .text_color(c(if on { TEXT } else { MUTED }))
                     .child(label),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -335,7 +335,7 @@ impl SettingsView {
                     d.bg(c(ACCENT_DIM)).border_color(c(ACCENT))
                 } else {
                     d.raised_on(STACK)
-                        .child(veil(9., Hover::Ring(c(0x4a4a4a), 1.)))
+                        .child(veil(R_CONTROL, Hover::Ring(c(0x4a4a4a), 1.)))
                 }
             })
             .child(
@@ -420,12 +420,7 @@ impl SettingsView {
                     .gap_1()
                     .items_center()
                     .child(icon("circle-alert", 12.0, DANGER))
-                    .child(
-                        div()
-                            .text_size(px(T_SMALL))
-                            .text_color(c(0xf87171))
-                            .child(m),
-                    )
+                    .child(div().text_size(px(T_SMALL)).text_color(c(DANGER)).child(m))
                     .with_animation(
                         "notice-in",
                         Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
@@ -440,12 +435,7 @@ impl SettingsView {
                             .gap_1()
                             .items_center()
                             .child(icon("triangle-alert", 12.0, ORANGE))
-                            .child(
-                                div()
-                                    .text_size(px(T_SMALL))
-                                    .text_color(c(0xfbbf24))
-                                    .child(w),
-                            )
+                            .child(div().text_size(px(T_SMALL)).text_color(c(ORANGE)).child(w))
                     }),
             )
             .into_any_element()
@@ -799,7 +789,7 @@ impl SettingsView {
                                     div()
                                         .id(("play", ev as usize))
                                         .size(px(28.))
-                                        .rounded(px(9.))
+                                        .rounded(px(R_CONTROL))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -893,7 +883,11 @@ impl SettingsView {
 
     fn capture_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = settings(cx);
-        let mut seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
+        let mut seg = h_flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(R_CONTROL + 2.))
+            .sunken();
         for (i, (label, secs)) in [("Off", 0u32), ("3s", 3), ("5s", 5), ("10s", 10)]
             .into_iter()
             .enumerate()
@@ -904,7 +898,7 @@ impl SettingsView {
                     .id(("cd", i))
                     .h(px(26.))
                     .px_3()
-                    .rounded(px(9.))
+                    .rounded(px(R_CONTROL))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -991,7 +985,11 @@ impl SettingsView {
             |s, v| s.show_dock_icon = v,
             cx,
         );
-        let mut edge_seg = h_flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).sunken();
+        let mut edge_seg = h_flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(R_CONTROL + 2.))
+            .sunken();
         for (i, (label, edge)) in [("Left", HudEdge::Left), ("Right", HudEdge::Right)]
             .into_iter()
             .enumerate()
@@ -1002,7 +1000,7 @@ impl SettingsView {
                     .id(("edge", i))
                     .h(px(26.))
                     .px_3()
-                    .rounded(px(9.))
+                    .rounded(px(R_CONTROL))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -1111,15 +1109,12 @@ impl Render for SettingsView {
             // the open page to its right with its title in the toolbar row.
             .child(
                 v_flex()
-                    .w(px(208.))
+                    .w(px(200.))
                     .h_full()
                     .flex_none()
-                    .pt(px(52.))
-                    .px(px(10.))
+                    .pt(px(56.))
+                    .px(px(12.))
                     .gap(px(2.))
-                    .bg(c(PANEL))
-                    .border_r_1()
-                    .border_color(ca(HAIRLINE))
                     .child(self.nav(Tab::Appearance, "appearance-fill", "Appearance", cx))
                     .child(self.nav(Tab::Shortcuts, "keyboard-fill", "Shortcuts", cx))
                     .child(self.nav(Tab::Sounds, "speaker-fill", "Sounds", cx))
@@ -1132,12 +1127,16 @@ impl Render for SettingsView {
                     .h_full()
                     .child(
                         h_flex()
-                            .h(px(52.))
+                            .w_full()
+                            .max_w(px(620.))
+                            .mx_auto()
+                            .h(px(88.))
                             .flex_none()
                             .px(px(24.))
+                            .pt(px(28.))
                             .items_center()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT))
                             .child(motion::morph_text(
                                 &self.title_text,
@@ -1192,7 +1191,7 @@ const TILE_W: f32 = 150.0;
 const TILE_H: f32 = 98.0;
 
 /// A tiny Cue editor in palette `p`: traffic lights, the spine, the inspector, the canvas and a
-/// timeline with an ember clip. Painted with raw colours so each tile shows its own palette
+/// timeline with a signal clip. Painted with raw colours so each tile shows its own palette
 /// whichever mode is live.
 fn mini_window(p: super::theme::Palette) -> impl IntoElement {
     let bar = |w: f32, color: u32| {
@@ -1290,5 +1289,5 @@ fn mini_window(p: super::theme::Palette) -> impl IntoElement {
 /// The rounded container a settings section sits in: one step up from the window, a hairline
 /// edge and a soft shadow, as System Settings lists are, rather than a floating plate.
 fn inset_list() -> Div {
-    v_flex().rounded(px(10.)).grouped()
+    v_flex().rounded(px(R_PLATE - 2.)).grouped()
 }

@@ -83,7 +83,7 @@ impl Editor {
                         .text_color(c(if cut { FAINT } else { TEXT }))
                         .when(cut, |d| d.line_through())
                         .when(hit, |d| d.bg(ca(0xffd43b40)))
-                        .when(on, |d| d.bg(ca(0xff7a3d38)).text_color(c(SIGNAL)))
+                        .when(on, |d| d.bg(ca((SIGNAL << 8) | 0x26)).text_color(c(SIGNAL)))
                         .cursor_pointer()
                         .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff1f))))
                         .child(w.text.clone())

@@ -1289,9 +1289,17 @@ impl Editor {
                     .overflow_hidden()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .bg(if on { ca(0xff7a3d30) } else { ca(0xffffff0d) })
+                    .bg(if on {
+                        ca((SIGNAL << 8) | 0x26)
+                    } else {
+                        ca(0xffffff0d)
+                    })
                     .border_1()
-                    .border_color(if on { ca(0xff7a3d90) } else { ca(0xffffff10) })
+                    .border_color(if on {
+                        ca((SIGNAL << 8) | 0x90)
+                    } else {
+                        ca(0xffffff10)
+                    })
                     .when(!on, |d| {
                         d.hover(|s| s.bg(ca(0xffffff1f)).border_color(ca(0xffffff30)))
                     })
@@ -1577,27 +1585,24 @@ impl Editor {
                             .bottom(px(14.))
                             .w(px(2.))
                             .bg(c(SIGNAL))
-                            // The head: a round ember key with a dithered halo you can grab.
+                            // The head: a signal dot inside a soft halo of itself, easy to grab.
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(-2.))
-                                    .left(px(-11.))
-                                    .size(px(24.))
-                                    .child(
-                                        dither::glow(0.8, c(SIGNAL).opacity(0.5))
-                                            .cell(2.)
-                                            .radius(12.),
-                                    ),
+                                    .top(px(1.))
+                                    .left(px(-8.))
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .bg(c(SIGNAL).opacity(0.18)),
                             )
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(4.))
-                                    .left(px(-5.))
-                                    .size(px(12.))
+                                    .top(px(5.))
+                                    .left(px(-4.))
+                                    .size(px(10.))
                                     .rounded_full()
-                                    .raised_on(SIGNAL),
+                                    .bg(c(SIGNAL)),
                             ),
                     )
                     .children(cut_x.map(|x| {
@@ -1704,7 +1709,6 @@ impl Editor {
             .shadow(style::lift())
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            // Printed sheen: dithered light along the top edge, a darker hatch at the foot.
             .child(clip_texture(selected))
             .children(backdrop)
             .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
@@ -1980,34 +1984,18 @@ fn trim_grip() -> Div {
         )
 }
 
-/// Texture laid over a clip's colour: dithered light along the top and a darker hatch at the
-/// foot, so clips read as physical tabs. A selected clip is lit a little brighter.
+/// Finish laid over a clip's colour: one fine highlight along the top edge, so clips read as
+/// pieces without any texture. A selected clip's highlight is brighter.
 fn clip_texture(selected: bool) -> Div {
-    let light = if selected { 0.42 } else { 0.28 };
-    div()
-        .absolute()
-        .size_full()
-        .child(
-            dither::ramp(
-                dither_core::Direction::Down,
-                light,
-                0.0,
-                raw(0xffffff).opacity(0.35),
-            )
-            .cell(2.)
-            .radius(R_CONTROL),
-        )
-        .child(
-            dither::ramp(
-                dither_core::Direction::Up,
-                0.22,
-                0.0,
-                raw(0x000000).opacity(0.35),
-            )
-            .cell(2.)
-            .matrix(dither_core::Matrix::Bayer4)
-            .radius(R_CONTROL),
-        )
+    div().absolute().size_full().child(
+        div()
+            .absolute()
+            .top_0()
+            .left(px(R_CONTROL / 2.))
+            .right(px(R_CONTROL / 2.))
+            .h(px(1.))
+            .bg(raw(0xffffff).opacity(if selected { 0.45 } else { 0.22 })),
+    )
 }
 
 pub fn layout_name(l: CameraLayout) -> &'static str {
