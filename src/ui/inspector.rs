@@ -551,15 +551,15 @@ impl Editor {
     }
 
     pub fn set_zoom_mode(&mut self, m: ZoomMode, cx: &mut Context<Self>) {
-        let dir = self.dir.clone();
+        let blocks = if m == ZoomMode::Auto {
+            self.click_zooms()
+        } else {
+            None
+        };
         self.edit(cx, |p| {
             p.zoom.mode = m;
-            if m == ZoomMode::Auto {
-                if let Some(t) =
-                    crate::cursor::CursorTrack::load(&crate::store::cursor_file(&dir), &p.source)
-                {
-                    p.zoom.blocks = t.auto_blocks(p.source.duration, p.zoom.auto_scale);
-                }
+            if let Some(blocks) = blocks {
+                p.zoom.blocks = blocks;
             }
         });
     }

@@ -9,8 +9,8 @@ use crate::render::{FrameReuse, Inputs, Mask8, PairSide, Renderer, Scene, TextTr
 use crate::store;
 use crate::timeline::{self, Tracks};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, OnceLock};
 use tiny_skia::Pixmap;
 
 /// Decode at native resolution (up to 4K) so zooms and Retina previews stay sharp. Full-size
@@ -74,21 +74,37 @@ pub enum Update {
 }
 
 type Reply = (u64, Result<Update, String>);
+type ClickTimes = Arc<OnceLock<Option<Vec<f64>>>>;
 
+/// Each editor or floating card owns one previewer for its capture.
 pub struct Previewer {
     tx: Sender<Request>,
     pub rx: Receiver<Reply>,
+    clicks: ClickTimes,
 }
 
 impl Previewer {
     pub fn spawn(renderer: Arc<Renderer>) -> Previewer {
         let (tx, req_rx) = channel::<Request>();
         let (frame_tx, rx) = channel::<Reply>();
+        let clicks = ClickTimes::default();
+        let publish = clicks.clone();
         std::thread::Builder::new()
             .name("cue-preview".into())
-            .spawn(move || worker(renderer, req_rx, frame_tx))
+            .spawn(move || worker(renderer, req_rx, frame_tx, publish))
             .expect("spawn preview thread");
-        Previewer { tx, rx }
+        Previewer { tx, rx, clicks }
+    }
+
+    /// Playback and auto zoom share the preview decoder's click index. Only
+    /// actions arriving before the first frame need to read it themselves.
+    pub fn click_times(&self, dir: &std::path::Path, source: &Source) -> Option<&[f64]> {
+        self.clicks
+            .get_or_init(|| {
+                CursorTrack::load(&store::cursor_file(dir), source)
+                    .map(|track| track.clicks.into_iter().map(|c| c.t).collect())
+            })
+            .as_deref()
     }
 
     pub fn request(&self, r: Request) {
@@ -140,7 +156,7 @@ pub struct Session {
     silence_for: Option<bool>,
 }
 
-fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Reply>) {
+fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Reply>, clicks: ClickTimes) {
     let mut state = State::default();
     while let Ok(mut req) = rx.recv() {
         // Keep only the newest request.
@@ -148,6 +164,10 @@ fn worker(renderer: Arc<Renderer>, rx: Receiver<Request>, tx: Sender<Reply>) {
             req = next;
         }
         let frame = render_one(&renderer, &mut state, &req);
+        clicks.get_or_init(|| {
+            let cursor = state.host.as_ref()?.tracks.cursor.as_ref()?;
+            Some(cursor.clicks.iter().map(|c| c.t).collect())
+        });
         if tx.send((req.id, frame)).is_err() {
             return;
         }

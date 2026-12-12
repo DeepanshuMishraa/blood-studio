@@ -329,8 +329,6 @@ pub struct Editor {
     pub playing: Option<(Instant, f64)>,
     /// Audio for the current `playing` run, tagged with that run's start instant.
     preview_audio: Option<PreviewAudio>,
-    /// Click times (source seconds) from cursor.json, loaded on first playback.
-    pub click_times: Option<Vec<f64>>,
     output_clicks: OnceCell<Vec<f64>>,
     /// Whether the capture has a pointer track. Uploaded videos have none, so no auto zoom.
     pub has_pointer: bool,
@@ -591,7 +589,6 @@ impl Editor {
             playhead: 0.0,
             playing: None,
             preview_audio: None,
-            click_times: None,
             output_clicks: OnceCell::new(),
             has_pointer,
             panel,
@@ -1006,6 +1003,17 @@ impl Editor {
         });
     }
 
+    pub(super) fn click_zooms(&self) -> Option<Vec<ZoomBlock>> {
+        let times = self
+            .previewer
+            .click_times(&self.dir, &self.project.source)?;
+        Some(crate::cursor::auto_blocks(
+            times.iter().copied(),
+            self.project.source.duration,
+            self.project.zoom.auto_scale,
+        ))
+    }
+
     /// Play the click sound for any click passed between output times `from` and `to`.
     fn play_clicks(&mut self, from: f64, to: f64) {
         let Some((kind, vol)) = self.project.cursor.click_sound else {
@@ -1014,13 +1022,11 @@ impl Editor {
         if to <= from || !self.is_video() {
             return;
         }
-        let clicks = self.click_times.get_or_insert_with(|| {
-            crate::cursor::CursorTrack::load(&store::cursor_file(&self.dir), &self.project.source)
-                .map(|t| t.clicks.iter().map(|c| c.t).collect())
-                .unwrap_or_default()
-        });
         let output = self.output_clicks.get_or_init(|| {
-            let mut times: Vec<_> = clicks
+            let mut times: Vec<_> = self
+                .previewer
+                .click_times(&self.dir, &self.project.source)
+                .unwrap_or_default()
                 .iter()
                 .copied()
                 .filter_map(self.project.out_time_lookup())

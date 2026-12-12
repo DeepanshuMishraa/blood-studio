@@ -199,7 +199,7 @@ pub fn import_recording(
     framing: Framing,
 ) -> Result<Project, MediaError> {
     let probe = media::probe(&screen_video(dir))?;
-    #[derive(serde::Deserialize)]
+    #[derive(Clone, Copy, serde::Deserialize)]
     struct Meta {
         points_w: f32,
         points_h: f32,
@@ -207,21 +207,33 @@ pub fn import_recording(
         has_camera: bool,
     }
     #[derive(serde::Deserialize)]
-    struct File {
+    struct Log {
+        meta: Option<Meta>,
+        #[serde(default)]
+        events: Vec<crate::cursor::RawEvent>,
+        #[serde(flatten)]
+        keys: crate::keys::RawFile,
+    }
+    // The recorder writes all three tracks in one large file. Only fall back
+    // to independent reads when a damaged section would hide the other two.
+    let path = cursor_file(dir);
+    let data = std::fs::read(&path).ok();
+    let log = data
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<Log>(b).ok());
+    #[derive(serde::Deserialize)]
+    struct Header {
         meta: Meta,
     }
-    let meta: Option<File> = std::fs::read(cursor_file(dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
+    let meta = match &log {
+        Some(log) => log.meta,
+        None => data
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<Header>(b).ok())
+            .map(|h| h.meta),
+    };
     let (pw, ph, off, has_cam) = meta
-        .map(|m| {
-            (
-                m.meta.points_w,
-                m.meta.points_h,
-                m.meta.camera_offset,
-                m.meta.has_camera,
-            )
-        })
+        .map(|m| (m.points_w, m.points_h, m.camera_offset, m.has_camera))
         .unwrap_or((
             probe.width as f32 / 2.0,
             probe.height as f32 / 2.0,
@@ -243,10 +255,18 @@ pub fn import_recording(
     };
     let mut p = Project::new(default_name(SourceKind::Recording, Local::now()), source);
     p.appearance = Appearance::for_framing(framing);
-    if let Some(track) = CursorTrack::load(&cursor_file(dir), &p.source) {
-        p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
-    }
-    let (capture, presses) = crate::keys::load(&cursor_file(dir), p.source.duration);
+    let (capture, presses) = if let Some(log) = log {
+        p.zoom.blocks =
+            crate::cursor::recorded_blocks(&log.events, p.source.duration, p.zoom.auto_scale);
+        log.keys.into_presses(p.source.duration)
+    } else if data.is_some() {
+        if let Some(track) = CursorTrack::load(&path, &p.source) {
+            p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
+        }
+        crate::keys::load(&path, p.source.duration)
+    } else {
+        (crate::keys::Capture::Off, vec![])
+    };
     p.keys.capture = capture;
     p.keys.presses = presses.into();
     save(dir, &p).map_err(MediaError::Io)?;

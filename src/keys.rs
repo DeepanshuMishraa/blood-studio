@@ -106,7 +106,7 @@ struct RawKey {
 }
 
 #[derive(Deserialize)]
-struct RawFile {
+pub(crate) struct RawFile {
     #[serde(default)]
     keys: Option<Vec<RawKey>>,
     #[serde(default)]
@@ -122,10 +122,16 @@ pub fn load(path: &Path, duration: f64) -> (Capture, Vec<KeyPress>) {
     else {
         return (Capture::Off, vec![]);
     };
-    match (f.keys, f.keys_access) {
-        (_, Some(false)) => (Capture::Denied, vec![]),
-        (Some(raw), _) => (Capture::Recorded, pair(raw, duration)),
-        (None, _) => (Capture::Off, vec![]),
+    f.into_presses(duration)
+}
+
+impl RawFile {
+    pub(crate) fn into_presses(self, duration: f64) -> (Capture, Vec<KeyPress>) {
+        match (self.keys, self.keys_access) {
+            (_, Some(false)) => (Capture::Denied, vec![]),
+            (Some(raw), _) => (Capture::Recorded, pair(raw, duration)),
+            (None, _) => (Capture::Off, vec![]),
+        }
     }
 }
 

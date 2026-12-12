@@ -1939,11 +1939,7 @@ impl Editor {
 
     /// Rebuild the zoom blocks from the recorded clicks, replacing any hand edits.
     pub fn restore_click_zooms(&mut self, cx: &mut Context<Self>) {
-        let track = crate::cursor::CursorTrack::load(
-            &crate::store::cursor_file(&self.dir),
-            &self.project.source,
-        );
-        let Some(track) = track else {
+        let Some(blocks) = self.click_zooms() else {
             self.toast(
                 "This recording has no cursor data, so there are no click zooms to restore. Your current zooms are unchanged."
                     .into(),
@@ -1953,7 +1949,7 @@ impl Editor {
         };
         self.sel = None;
         self.edit(cx, |p| {
-            p.zoom.blocks = track.auto_blocks(p.source.duration, p.zoom.auto_scale);
+            p.zoom.blocks = blocks;
             if p.zoom.mode == ZoomMode::None {
                 p.zoom.mode = ZoomMode::Manual;
             }

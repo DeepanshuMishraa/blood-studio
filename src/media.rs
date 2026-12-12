@@ -595,8 +595,15 @@ impl Recording {
         }
         // Keep draining stdout so the helper never blocks on a full pipe.
         std::thread::spawn(move || {
-            let mut sink = Vec::new();
-            let _ = reader.read_to_end(&mut sink);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
+                    && event["event"] == "warning"
+                    && let Some(message) = event["message"].as_str()
+                {
+                    eprintln!("cue-helper: {message}");
+                }
+            }
         });
         Ok(Recording {
             child,

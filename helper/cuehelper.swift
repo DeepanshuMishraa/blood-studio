@@ -647,6 +647,41 @@ func runServe() async {
 
 // MARK: - record
 
+// Keep samples contiguous while recording. The field names are the existing
+// cursor.json format shared with the editor and older captures.
+struct CursorLog: Encodable {
+    struct Meta: Encodable {
+        let width, height: Int
+        let scale: CGFloat
+        let fps: Int
+        let points_w, points_h: CGFloat
+        let camera_offset: Double
+        let has_camera, has_system_audio, has_mic: Bool
+    }
+
+    struct Pointer: Encodable {
+        enum Kind: String, Encodable { case move, down, up }
+        var t: Double
+        let x, y: Double
+        let k: Kind
+        let b: Int
+    }
+
+    struct Key: Encodable {
+        enum Kind: String, Encodable { case down, up }
+        var t: Double
+        let k: Kind
+        let code: UInt16
+        let key: String?
+        let mods: [String]?
+    }
+
+    let meta: Meta
+    let events: [Pointer]
+    let keys: [Key]?
+    let keys_access: Bool?
+}
+
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate
 {
@@ -678,7 +713,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     var camT0: Double = 0
 
     // cursor
-    var events: [[String: Any]] = []
+    var events: [CursorLog.Pointer] = []
     var cursorTimer: DispatchSourceTimer?
     var lastLoc = CGPoint(x: -1, y: -1)
     var lastLeft = false
@@ -688,7 +723,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     // keys
     let wantKeys: Bool
     var keysGranted = false
-    var keyEvents: [[String: Any]] = []
+    var keyEvents: [CursorLog.Key] = []
     var keysDown = Set<UInt16>()
     var keyLabels: [UInt16: String] = [:]
     /// AVCaptureDevice.uniqueID of the microphone to record, if any.
@@ -839,13 +874,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         let t = now() - offset
         let left = CGEventSource.buttonState(.combinedSessionState, button: .left)
         let right = CGEventSource.buttonState(.combinedSessionState, button: .right)
-        func push(_ k: String, _ b: Int) {
-            events.append(["t": t, "x": x, "y": y, "k": k, "b": b])
+        func push(_ k: CursorLog.Pointer.Kind, _ b: Int) {
+            events.append(.init(t: t, x: x, y: y, k: k, b: b))
         }
-        if left != lastLeft { push(left ? "down" : "up", 0); lastLeft = left }
-        if right != lastRight { push(right ? "down" : "up", 1); lastRight = right }
+        if left != lastLeft { push(left ? .down : .up, 0); lastLeft = left }
+        if right != lastRight { push(right ? .down : .up, 1); lastRight = right }
         if loc != lastLoc {
-            push("move", 0)
+            push(.move, 0)
             lastLoc = loc
         }
         if wantKeys && keysGranted { pollKeys(t) }
@@ -868,10 +903,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             if down {
                 keysDown.insert(code)
                 guard !secure, let label = keyLabels[code] else { continue }
-                keyEvents.append(["t": t, "k": "down", "code": Int(code), "key": label, "mods": mods])
+                keyEvents.append(.init(t: t, k: .down, code: code, key: label, mods: mods))
             } else {
                 keysDown.remove(code)
-                keyEvents.append(["t": t, "k": "up", "code": Int(code)])
+                keyEvents.append(.init(t: t, k: .up, code: code, key: nil, mods: nil))
             }
         }
     }
@@ -987,26 +1022,24 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
                 }
             }
         }
-        var evs = events
         // Rebase to screen t0. Event timestamps and SCStream PTS share the host clock.
-        for i in evs.indices { evs[i]["t"] = max(0, (evs[i]["t"] as! Double) - t0) }
-        let meta: [String: Any] = [
-            "width": target.width, "height": target.height, "scale": target.scale,
-            "fps": fps, "points_w": target.sizePoints.width, "points_h": target.sizePoints.height,
-            "camera_offset": camStarted ? (camT0 - t0) : 0,
-            "has_camera": camStarted, "has_system_audio": wantSystem, "has_mic": wantMic,
-        ]
-        var keys = keyEvents
-        for i in keys.indices { keys[i]["t"] = max(0, (keys[i]["t"] as! Double) - t0) }
-        var blob: [String: Any] = ["meta": meta, "events": evs]
-        if wantKeys {
-            blob["keys"] = keys
-            blob["keys_access"] = keysGranted
+        for i in events.indices { events[i].t = max(0, events[i].t - t0) }
+        for i in keyEvents.indices { keyEvents[i].t = max(0, keyEvents[i].t - t0) }
+        let meta = CursorLog.Meta(
+            width: target.width, height: target.height, scale: target.scale,
+            fps: fps, points_w: target.sizePoints.width, points_h: target.sizePoints.height,
+            camera_offset: camStarted ? camT0 - t0 : 0, has_camera: camStarted,
+            has_system_audio: wantSystem, has_mic: wantMic)
+        let log = CursorLog(
+            meta: meta, events: events, keys: wantKeys ? keyEvents : nil,
+            keys_access: wantKeys ? keysGranted : nil)
+        do {
+            let data = try JSONEncoder().encode(log)
+            try data.write(to: dir.appendingPathComponent("cursor.json"), options: .atomic)
+        } catch {
+            emit(["event": "warning", "message": "The video was saved without its cursor track. \(error.localizedDescription)"])
         }
-        if let d = try? JSONSerialization.data(withJSONObject: blob) {
-            try? d.write(to: dir.appendingPathComponent("cursor.json"))
-        }
-        emit(["event": "stopped", "dir": dir.path, "events": evs.count])
+        emit(["event": "stopped", "dir": dir.path, "events": events.count])
     }
 }
 

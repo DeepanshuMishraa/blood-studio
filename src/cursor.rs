@@ -10,11 +10,21 @@ struct RawFile {
 }
 
 #[derive(Deserialize)]
-struct RawEvent {
+pub(crate) struct RawEvent {
     t: f64,
     x: f32,
     y: f32,
-    k: String,
+    k: EventKind,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum EventKind {
+    Down,
+    Up,
+    Scroll,
+    #[serde(other)]
+    Move,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,31 +100,45 @@ pub struct CursorTrack {
 impl CursorTrack {
     pub fn load(path: &Path, src: &Source) -> Option<CursorTrack> {
         let f: RawFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        Some(CursorTrack::from_events(
-            f.events.into_iter().map(|e| (e.t, e.x, e.y, e.k)).collect(),
-            src,
-        ))
+        Some(Self::from_samples(f.events, src))
     }
 
     pub fn from_events(events: Vec<(f64, f32, f32, String)>, src: &Source) -> CursorTrack {
+        Self::from_samples(
+            events.into_iter().map(|(t, x, y, k)| RawEvent {
+                t,
+                x,
+                y,
+                k: match k.as_str() {
+                    "down" => EventKind::Down,
+                    "up" => EventKind::Up,
+                    "scroll" => EventKind::Scroll,
+                    _ => EventKind::Move,
+                },
+            }),
+            src,
+        )
+    }
+
+    fn from_samples(events: impl IntoIterator<Item = RawEvent>, src: &Source) -> CursorTrack {
         let (pw, ph) = (src.points_w.max(1.0), src.points_h.max(1.0));
-        let mut raw = vec![];
+        let events = events.into_iter();
+        let mut raw = Vec::with_capacity(events.size_hint().0);
         let mut clicks = vec![];
         let mut releases = vec![];
-        for (t, x, y, k) in events {
+        for RawEvent { t, x, y, k } in events {
             let p = Pt {
                 t,
                 x: (x / pw).clamp(0.0, 1.0),
                 y: (y / ph).clamp(0.0, 1.0),
             };
-            match k.as_str() {
-                "down" => clicks.push(p),
-                "up" => releases.push(p),
-                _ => {}
+            match k {
+                EventKind::Down => clicks.push(p),
+                EventKind::Up => releases.push(p),
+                EventKind::Scroll => continue,
+                EventKind::Move => {}
             }
-            if k != "scroll" {
-                raw.push(p);
-            }
+            raw.push(p);
         }
         raw.sort_by(|a, b| a.t.total_cmp(&b.t));
         clicks.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -283,27 +307,47 @@ impl CursorTrack {
             .collect()
     }
 
-    /// Zoom regions around click activity: clicks closer than 2.5s share one block.
     pub fn auto_blocks(&self, duration: f64, scale: f32) -> Vec<ZoomBlock> {
-        let mut blocks: Vec<ZoomBlock> = vec![];
-        for c in &self.clicks {
-            let (s, e) = ((c.t - 0.7).max(0.0), (c.t + 1.6).min(duration));
-            if e - s < 0.3 {
-                continue;
-            }
-            match blocks.last_mut() {
-                Some(b) if s <= b.end + 1.0 => b.end = e.max(b.end),
-                _ => blocks.push(ZoomBlock {
-                    start: s,
-                    end: e,
-                    scale,
-                    focus: None,
-                    ..ZoomBlock::default()
-                }),
-            }
-        }
-        blocks
+        auto_blocks(self.clicks.iter().map(|p| p.t), duration, scale)
     }
+}
+
+/// During import only button times matter. Don't normalise, sort or compute
+/// movement spans for the whole recording just to place its initial zooms.
+pub(crate) fn recorded_blocks(events: &[RawEvent], duration: f64, scale: f32) -> Vec<ZoomBlock> {
+    let mut times = events
+        .iter()
+        .filter(|e| e.k == EventKind::Down)
+        .map(|e| e.t)
+        .collect::<Vec<_>>();
+    times.sort_by(f64::total_cmp);
+    auto_blocks(times, duration, scale)
+}
+
+/// Zoom regions around click activity: nearby clicks share one block.
+pub fn auto_blocks(
+    times: impl IntoIterator<Item = f64>,
+    duration: f64,
+    scale: f32,
+) -> Vec<ZoomBlock> {
+    let mut blocks: Vec<ZoomBlock> = vec![];
+    for t in times {
+        let (s, e) = ((t - 0.7).max(0.0), (t + 1.6).min(duration));
+        if e - s < 0.3 {
+            continue;
+        }
+        match blocks.last_mut() {
+            Some(b) if s <= b.end + 1.0 => b.end = e.max(b.end),
+            _ => blocks.push(ZoomBlock {
+                start: s,
+                end: e,
+                scale,
+                focus: None,
+                ..ZoomBlock::default()
+            }),
+        }
+    }
+    blocks
 }
 
 #[cfg(test)]
@@ -449,6 +493,25 @@ mod tests {
         assert!(max <= 0.9 + 0.004, "overshoots to {max}");
         let x = |s: f64| t.at(s).unwrap().0;
         assert!(x(0.6) < 0.8, "arrives too abruptly: {} after 0.1s", x(0.6));
+    }
+
+    #[test]
+    fn import_zooms_agree_with_the_editor_on_unsorted_events() {
+        let log: RawFile = serde_json::from_str(
+            r#"{"events":[
+            {"t":8.0,"x":1,"y":2,"k":"down","b":0},
+            {"t":1.0,"x":3,"y":4,"k":"move"},
+            {"t":2.0,"x":5,"y":6,"k":"down","b":1},
+            {"t":2.5,"x":7,"y":8,"k":"up"},
+            {"t":3.0,"x":9,"y":10,"k":"scroll"}
+        ]}"#,
+        )
+        .unwrap();
+        let blocks = recorded_blocks(&log.events, 10.0, 1.8);
+        let track = CursorTrack::from_samples(log.events, &src());
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(track.raw.len(), 4);
+        assert_eq!(blocks, track.auto_blocks(10.0, 1.8));
     }
 
     #[test]
