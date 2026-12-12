@@ -341,9 +341,9 @@ pub fn copy_file_to_clipboard(path: &Path) -> Result<(), ExportError> {
 
 const SAMPLE_RATE: usize = 48_000;
 
-fn decode_sound(renderer_assets: &Resources, name: &str) -> Option<Vec<f32>> {
+fn decode_sound(renderer_assets: &Resources, name: &str) -> Result<Vec<f32>, ExportError> {
     let path = renderer_assets.path(&format!("sounds/{name}"));
-    let ff = media::ffmpeg_path()?;
+    let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
     let out = Command::new(ff)
         .args(["-v", "error", "-i"])
         .arg(path)
@@ -357,13 +357,23 @@ fn decode_sound(renderer_assets: &Resources, name: &str) -> Option<Vec<f32>> {
             "-",
         ])
         .output()
-        .ok()?;
-    Some(
-        out.stdout
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect(),
-    )
+        .map_err(|source| MediaError::Spawn {
+            tool: "ffmpeg",
+            source,
+        })?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(ExportError::Encoder(format!(
+            "Could not decode the click sound {name}. Check the app's sound files or turn off click sounds."
+        )));
+    }
+    Ok(out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
+        .collect())
 }
 
 pub fn click_sound_files(c: ClickSound) -> (&'static str, &'static str) {
@@ -374,41 +384,102 @@ pub fn click_sound_files(c: ClickSound) -> (&'static str, &'static str) {
     }
 }
 
-/// Mix press/release sounds at click times (output timeline) into a raw f32le stereo file.
+/// Each export owns its temporary files, including on cancellation and early errors.
+struct ExportTemp(PathBuf);
+
+impl ExportTemp {
+    fn beside(out: &Path, extension: &str) -> Self {
+        Self(out.with_file_name(format!(".cue-{}.{extension}", uuid::Uuid::new_v4())))
+    }
+}
+
+impl Drop for ExportTemp {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "Could not remove export scratch file {}: {e}",
+                self.0.display()
+            );
+        }
+    }
+}
+
+/// Mix only blocks containing a click. Holes in the raw stereo file read as
+/// silence, so neither memory nor the amount written scales with silent time.
+fn mix_clicks<'a>(
+    out: &std::fs::File,
+    len: usize,
+    gain: f32,
+    sounds: impl IntoIterator<Item = (usize, &'a [f32])>,
+    cancel: &AtomicBool,
+) -> Result<(), ExportError> {
+    use std::os::unix::fs::FileExt;
+    const BLOCK: usize = 8192;
+    let mut blocks = BTreeMap::<usize, Vec<(usize, &[f32])>>::new();
+    for (mut at, mut sound) in sounds {
+        while !sound.is_empty() && at < len {
+            let offset = at % BLOCK;
+            let n = sound.len().min(BLOCK - offset).min(len - at);
+            blocks
+                .entry(at - offset)
+                .or_default()
+                .push((offset, &sound[..n]));
+            at += n;
+            sound = &sound[n..];
+        }
+    }
+    out.set_len(len as u64 * 4)?;
+    let mut mixed = vec![0.0f32; BLOCK];
+    let mut bytes = Vec::with_capacity(BLOCK * 4);
+    for (start, parts) in blocks {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        mixed.fill(0.);
+        for (offset, samples) in parts {
+            for (dst, sample) in mixed[offset..].iter_mut().zip(samples) {
+                *dst += sample * gain;
+            }
+        }
+        bytes.clear();
+        bytes.extend(
+            mixed[..BLOCK.min(len - start)]
+                .iter()
+                .flat_map(|x| x.clamp(-1., 1.).to_le_bytes()),
+        );
+        out.write_all_at(&bytes, start as u64 * 4)?;
+    }
+    Ok(())
+}
+
 fn build_click_track(
     assets: &Resources,
     p: &Project,
     track: &CursorTrack,
-    total_secs: f64,
+    (kind, vol): (ClickSound, f32),
     out: &Path,
-) -> Option<()> {
-    let (kind, vol) = p.cursor.click_sound?;
+    cancel: &AtomicBool,
+) -> Result<ExportTemp, ExportError> {
     let (press_n, release_n) = click_sound_files(kind);
     let press = decode_sound(assets, press_n)?;
     let release = decode_sound(assets, release_n)?;
-    let len = (total_secs * SAMPLE_RATE as f64) as usize * 2 + 2;
-    let mut buf = vec![0f32; len];
-    let gain = (vol / 100.0).clamp(0.0, 1.0);
-    let mut mix = |at: f64, snd: &[f32]| {
-        let Some(out_t) = p.out_time(at) else { return };
-        let start = (out_t * SAMPLE_RATE as f64) as usize * 2;
-        for (i, s) in snd.iter().enumerate() {
-            if let Some(d) = buf.get_mut(start + i) {
-                *d += s * gain;
-            }
-        }
-    };
-    for c in &track.clicks {
-        mix(c.t, &press);
-    }
-    for r in &track.releases {
-        mix(r.t, &release);
-    }
-    let bytes: Vec<u8> = buf
+    let lookup = p.out_time_lookup();
+    let events = track
+        .clicks
         .iter()
-        .flat_map(|f| f.clamp(-1.0, 1.0).to_le_bytes())
-        .collect();
-    std::fs::write(out, bytes).ok()
+        .map(|c| (c, press.as_slice()))
+        .chain(track.releases.iter().map(|r| (r, release.as_slice())))
+        .filter_map(|(event, sound)| {
+            let at = lookup(event.t)?;
+            Some(((at * SAMPLE_RATE as f64) as usize * 2, sound))
+        });
+    let temp = ExportTemp::beside(out, "clicks.raw");
+    let file = std::fs::File::create_new(&temp.0)?;
+    let len = (p.out_duration() * SAMPLE_RATE as f64) as usize * 2 + 2;
+    mix_clicks(&file, len, (vol / 100.0).clamp(0.0, 1.0), events, cancel)?;
+    Ok(temp)
 }
 
 /// Chain of atempo filters (each limited to 0.5..=2.0).
@@ -965,7 +1036,6 @@ pub fn export_video(
     let (w, h) = output_size(p, s.scale);
     let fps = s.effective_fps();
     let total = (p.out_duration() * fps as f64).ceil().max(1.0) as u64;
-    let out_secs = p.out_duration();
 
     // A screenshot has no video to decode: every frame is the still, moved by the timeline.
     let still = if p.source.kind == SourceKind::Screenshot {
@@ -1024,7 +1094,7 @@ pub fn export_video(
     // half the bytes of RGBA, and ffmpeg hands them to the hardware encoder untouched. GIF
     // palette generation wants RGB.
     let yuv_pipe = s.format == VideoFormat::Mp4;
-    let tmp_out = out.with_extension("part");
+    let tmp_out = ExportTemp::beside(out, "part");
     let mut cmd = Command::new(&ff);
     cmd.args([
         "-y",
@@ -1043,12 +1113,16 @@ pub fn export_video(
         "-",
     ]);
 
-    let clicks_path = out.with_extension("clicks.raw");
-    let has_clicks = match (&prepared.tracks.cursor, p.cursor.click_sound) {
-        (Some(c), Some(_)) if s.format == VideoFormat::Mp4 => {
-            build_click_track(&renderer.assets, p, c, out_secs, &clicks_path).is_some()
-        }
-        _ => false,
+    let clicks = match (&prepared.tracks.cursor, p.cursor.click_sound) {
+        (Some(c), Some(sound)) if s.format == VideoFormat::Mp4 => Some(build_click_track(
+            &renderer.assets,
+            p,
+            c,
+            sound,
+            out,
+            cancel,
+        )?),
+        _ => None,
     };
     // Input 0 is the frame pipe; audio sources follow in this order.
     let music = if s.format == VideoFormat::Mp4 {
@@ -1062,7 +1136,7 @@ pub fn export_video(
         inputs.screen = Some(next);
         next += 1;
     }
-    if has_clicks {
+    if clicks.is_some() {
         inputs.clicks = Some(next);
         next += 1;
     }
@@ -1081,7 +1155,7 @@ pub fn export_video(
                 if inputs.screen.is_some() {
                     cmd.arg("-i").arg(store::screen_video(dir));
                 }
-                if inputs.clicks.is_some() {
+                if let Some(path) = &clicks {
                     cmd.args([
                         "-f",
                         "f32le",
@@ -1091,7 +1165,7 @@ pub fn export_video(
                         "2",
                         "-i",
                     ])
-                    .arg(&clicks_path);
+                    .arg(&path.0);
                 }
                 if let Some(path) = &music {
                     cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
@@ -1140,7 +1214,7 @@ pub fn export_video(
             ]);
         }
     }
-    cmd.arg(&tmp_out);
+    cmd.arg(&tmp_out.0);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1357,7 +1431,7 @@ pub fn export_video(
                         stage: Stage::Rendering,
                         done: next,
                         total,
-                        bytes: std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0),
+                        bytes: std::fs::metadata(&tmp_out.0).map(|m| m.len()).unwrap_or(0),
                         remaining_secs: (total - next) as f64 / rate,
                     });
                 }
@@ -1375,7 +1449,6 @@ pub fn export_video(
     });
     drop(stdin);
     let status = child.wait()?;
-    let _ = std::fs::remove_file(&clicks_path);
     if result.is_ok() && !status.success() {
         let mut err = String::new();
         if let Some(mut e) = child.stderr.take() {
@@ -1385,16 +1458,9 @@ pub fn export_video(
             err.lines().last().unwrap_or("ffmpeg failed").to_string(),
         ));
     }
-    match result {
-        Ok(()) => {
-            std::fs::rename(&tmp_out, out)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_out);
-            Err(e)
-        }
-    }
+    result?;
+    std::fs::rename(&tmp_out.0, out)?;
+    Ok(())
 }
 
 pub fn default_export_path(p: &Project, ext: &str) -> PathBuf {
@@ -1410,6 +1476,33 @@ pub fn default_export_path(p: &Project, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_track_mixes_overlaps_across_blocks_and_leaves_gaps_silent() {
+        let file = ExportTemp::beside(&std::env::temp_dir().join("cue"), "test.raw");
+        let out = std::fs::File::create_new(&file.0).unwrap();
+        let samples = 40_002;
+        let events: [(usize, &[f32]); 4] = [
+            (8190, &[0.5, -0.25, 0.75, -0.5]),
+            (8192, &[0.75, -0.75, 0.1, 0.2]),
+            (40_000, &[0.5, -0.5, 1.0, 1.0]),
+            (50_000, &[1.0, 1.0]),
+        ];
+        mix_clicks(&out, samples, 1.0, events, &AtomicBool::new(false)).unwrap();
+        let bytes = std::fs::read(&file.0).unwrap();
+        let actual = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(actual.len(), samples);
+        assert!(actual[..8190].iter().all(|&v| v == 0.0));
+        assert_eq!(&actual[8190..8196], &[0.5, -0.25, 1., -1., 0.1, 0.2]);
+        assert!(actual[8196..40_000].iter().all(|&v| v == 0.0));
+        assert_eq!(&actual[40_000..], &[0.5, -0.5]);
+    }
 
     #[test]
     fn frame_window_limits_large_exports_and_always_allows_progress() {
