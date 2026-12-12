@@ -2,8 +2,7 @@
 //!
 //! `AsyncApp` is not `Send`, so tokio handlers cannot touch it. They post a [`Command`] to a
 //! channel the app pumps on its foreground executor and await the reply. Every command is
-//! handled synchronously on the main thread; anything slow is moved to a worker thread by the
-//! caller and only the cheap main-thread part happens here.
+//! dispatched on the main thread so live editor state stays authoritative while a project loads.
 
 use crate::media::{self, Recording};
 use crate::project::Project;
@@ -30,6 +29,16 @@ pub struct ProjectView {
     /// True when the change went through an open editor (undo entry, live preview).
     pub live: bool,
     pub project: Project,
+}
+
+impl ProjectView {
+    fn live(ed: &Editor) -> Self {
+        Self {
+            dir: ed.dir.clone(),
+            live: true,
+            project: ed.project.clone(),
+        }
+    }
 }
 
 /// A capture target as the MCP client describes it. Resolved to a [`media::Target`] on the
@@ -341,38 +350,37 @@ fn handle(cx: &mut App, bridge: &Bridge, command: Command) {
             let _ = reply.send(mutate(cx, dir, f));
         }
         Command::OpenEditor { dir, reply } => {
-            let result = match store::load(&dir) {
-                Ok(_) => {
-                    crate::open_editor(dir, cx);
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            };
-            let _ = reply.send(result);
+            cx.spawn(async move |cx| {
+                let _ = reply.send(crate::open_editor_async(dir, cx).await);
+            })
+            .detach();
         }
         Command::Undo { dir, reply } => {
-            let result = with_editor(cx, dir.as_deref(), |ed, _window, cx| ed.undo(cx));
-            let _ = reply.send(result.and_then(|dir| view(cx, dir, true)));
+            let result = with_editor(cx, dir.as_deref(), |ed, cx| {
+                ed.undo(cx);
+                ProjectView::live(ed)
+            });
+            let _ = reply.send(result);
         }
         Command::Redo { dir, reply } => {
-            let result = with_editor(cx, dir.as_deref(), |ed, _window, cx| ed.redo(cx));
-            let _ = reply.send(result.and_then(|dir| view(cx, dir, true)));
+            let result = with_editor(cx, dir.as_deref(), |ed, cx| {
+                ed.redo(cx);
+                ProjectView::live(ed)
+            });
+            let _ = reply.send(result);
         }
         Command::Seek { dir, t, reply } => {
-            let result = with_editor(cx, dir.as_deref(), |ed, _window, cx| {
+            let result = with_editor(cx, dir.as_deref(), |ed, cx| {
                 ed.seek(t, cx);
             });
-            let _ = reply.send(result.map(|_| ()));
+            let _ = reply.send(result);
         }
         Command::Status { reply } => {
-            let active = cx
-                .active_window()
-                .and_then(|w| w.downcast::<Editor>())
-                .and_then(|h| h.read(cx).ok().map(|ed| ed.dir.clone()));
+            let active = find_editor(cx, None).map(|ed| ed.read(cx).dir.clone());
             let count = cx
                 .windows()
                 .into_iter()
-                .filter(|w| w.downcast::<Editor>().is_some())
+                .filter(|w| crate::window_content::<Editor>(*w, cx).is_some())
                 .count();
             let _ = reply.send(Ok(AppStatus {
                 pid: std::process::id(),
@@ -428,12 +436,7 @@ fn handle(cx: &mut App, bridge: &Bridge, command: Command) {
 
 fn read(cx: &App, dir: Option<PathBuf>) -> Result<ProjectView, String> {
     if let Some(handle) = find_editor(cx, dir.as_deref()) {
-        let ed = handle.read(cx).map_err(|e| e.to_string())?;
-        return Ok(ProjectView {
-            dir: ed.dir.clone(),
-            live: true,
-            project: ed.project.clone(),
-        });
+        return Ok(ProjectView::live(handle.read(cx)));
     }
     let dir = dir.ok_or_else(|| {
         "No editor is open and no `dir` was given. Pass the capture folder from `captures_list`."
@@ -453,16 +456,13 @@ fn mutate(
     f: Box<dyn FnOnce(&mut Project) -> Result<(), String>>,
 ) -> Result<ProjectView, String> {
     if let Some(handle) = find_editor(cx, dir.as_deref()) {
-        let (dir, mut next) = {
-            let ed = handle.read(cx).map_err(|e| e.to_string())?;
-            (ed.dir.clone(), ed.project.clone())
-        };
+        let mut next = handle.read(cx).project.clone();
         f(&mut next)?;
         next.sanitize();
-        handle
-            .update(cx, |ed, _window, cx| ed.edit(cx, |p| *p = next))
-            .map_err(|e| e.to_string())?;
-        return view(cx, dir, true);
+        return Ok(handle.update(cx, |ed, cx| {
+            ed.edit(cx, |p| *p = next);
+            ProjectView::live(ed)
+        }));
     }
     let dir = dir.ok_or_else(|| {
         "No editor is open and no `dir` was given. Pass the capture folder from `captures_list`."
@@ -479,23 +479,11 @@ fn mutate(
     })
 }
 
-fn view(cx: &App, dir: PathBuf, live: bool) -> Result<ProjectView, String> {
-    let project = if live {
-        match find_editor(cx, Some(&dir)) {
-            Some(handle) => handle.read(cx).map_err(|e| e.to_string())?.project.clone(),
-            None => store::load(&dir)?,
-        }
-    } else {
-        store::load(&dir)?
-    };
-    Ok(ProjectView { dir, live, project })
-}
-
 fn with_editor<R>(
     cx: &mut App,
     dir: Option<&std::path::Path>,
-    f: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) -> R,
-) -> Result<PathBuf, String> {
+    f: impl FnOnce(&mut Editor, &mut Context<Editor>) -> R,
+) -> Result<R, String> {
     let handle = find_editor(cx, dir).ok_or_else(|| {
         if dir.is_some() {
             "No editor is open for this capture. undo, redo and preview_seek only work on a live editor. Call `capture_open` first."
@@ -504,32 +492,16 @@ fn with_editor<R>(
         }
         .to_string()
     })?;
-    let dir = handle.read(cx).map_err(|e| e.to_string())?.dir.clone();
-    handle
-        .update(cx, |ed, window, cx| f(ed, window, cx))
-        .map_err(|e| e.to_string())?;
-    Ok(dir)
+    Ok(handle.update(cx, f))
 }
 
 /// The editor for `dir`, or the frontmost editor when no directory is given.
 /// An omitted `dir` never falls through to some other open editor. Pass `dir` for that.
-fn find_editor(cx: &App, dir: Option<&std::path::Path>) -> Option<WindowHandle<Editor>> {
-    if let Some(dir) = dir {
-        for window in cx.windows() {
-            let Some(handle) = window.downcast::<Editor>() else {
-                continue;
-            };
-            let Ok(ed) = handle.read(cx) else {
-                continue;
-            };
-            if ed.dir == dir {
-                return Some(handle);
-            }
-        }
-        return None;
+fn find_editor(cx: &App, dir: Option<&std::path::Path>) -> Option<Entity<Editor>> {
+    match dir {
+        Some(dir) => crate::editor_for(dir, cx).map(|(_, editor)| editor),
+        None => crate::window_content(cx.active_window()?, cx),
     }
-    let active = cx.active_window().and_then(|w| w.downcast::<Editor>())?;
-    active.read(cx).ok().map(|_| active)
 }
 
 async fn resolve_phone(id: Option<String>) -> Result<media::Target, String> {

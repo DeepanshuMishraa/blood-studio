@@ -28,17 +28,64 @@ mod ui;
 mod upload;
 
 use gpui_kit::*;
+use std::path::{Path, PathBuf};
 
 actions!(cue, [Quit]);
 
-pub fn open_editor(dir: std::path::PathBuf, cx: &mut App) {
-    let project = match store::load(&dir) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            return;
+/// Kit windows host a Base Root. The editor or library is its content.
+fn window_content<V: Render>(window: AnyWindowHandle, cx: &App) -> Option<Entity<V>> {
+    window
+        .read(cx, |root: Entity<base::Root>, cx| {
+            root.read(cx).view().clone().downcast::<V>().ok()
+        })
+        .ok()
+        .flatten()
+}
+
+fn editor_for(dir: &Path, cx: &App) -> Option<(AnyWindowHandle, Entity<ui::editor::Editor>)> {
+    cx.windows().into_iter().find_map(|window| {
+        let editor = window_content::<ui::editor::Editor>(window, cx)?;
+        (editor.read(cx).dir == dir).then_some((window, editor))
+    })
+}
+
+pub fn open_editor(dir: PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = open_editor_async(dir, cx).await {
+            cx.update(|cx| ui::toast::error(error, cx));
         }
-    };
+    })
+    .detach();
+}
+
+async fn open_editor_async(dir: PathBuf, cx: &mut AsyncApp) -> Result<(), String> {
+    fn activate(dir: &Path, cx: &mut App) -> Option<Result<(), String>> {
+        let (window, _) = editor_for(dir, cx)?;
+        Some(
+            window
+                .update(cx, |_, window, _| window.activate_window())
+                .map_err(|e| e.to_string()),
+        )
+    }
+    if let Some(result) = cx.update(|cx| activate(&dir, cx)) {
+        return result;
+    }
+    let (dir, project) = cx
+        .background_spawn(async move {
+            let project = store::load(&dir);
+            (dir, project)
+        })
+        .await;
+    cx.update(|cx| {
+        // A second request may have opened it while this one was loading.
+        if let Some(result) = activate(&dir, cx) {
+            return result;
+        }
+        show_editor(dir, project?, cx)
+    })
+}
+
+fn show_editor(dir: PathBuf, project: project::Project, cx: &mut App) -> Result<(), String> {
     let opts = WindowOptions {
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,
@@ -57,7 +104,8 @@ pub fn open_editor(dir: std::path::PathBuf, cx: &mut App) {
         ui::theme::watch(window);
         cx.new(|cx| ui::editor::Editor::new(dir, project, window, cx))
     })
-    .expect("failed to open editor window");
+    .map(|_| ())
+    .map_err(|e| format!("Could not open the editor window: {e}. The project is still saved."))
 }
 
 fn open_library(cx: &mut App) {
@@ -92,13 +140,10 @@ fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
     }
     match action {
         M::OpenLibrary => {
-            let existing = cx.windows().into_iter().find(|w| {
-                w.read(cx, |root: Entity<base::Root>, cx| {
-                    root.read(cx).view().entity_type()
-                        == std::any::TypeId::of::<ui::library::Library>()
-                })
-                .unwrap_or(false)
-            });
+            let existing = cx
+                .windows()
+                .into_iter()
+                .find(|w| window_content::<ui::library::Library>(*w, cx).is_some());
             match existing {
                 Some(w) => {
                     let _ = w.update(cx, |_, window, _| window.activate_window());
