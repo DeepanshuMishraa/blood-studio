@@ -5,7 +5,7 @@ use crate::fetch::Fetcher;
 use crate::media::{self, MaskTrack, MediaError};
 use crate::preview::Snapshot;
 use crate::project::*;
-use crate::render::{Inputs, Mask8, Renderer, Scene, TextTracks};
+use crate::render::{FrameReuse, Inputs, Mask8, Renderer, Scene, TextTracks};
 use crate::resources::Resources;
 use crate::store;
 use crate::timeline::{self, Tracks};
@@ -917,6 +917,24 @@ struct Job {
     pair: Option<crate::preview::Gathered>,
 }
 
+enum OutputFrame {
+    Pixels(Vec<u8>),
+    Repeat,
+}
+
+/// Limit all decoded, composing and out-of-order frames together. Queue sizes
+/// alone don't bound memory when an early frame is slow and later ones finish.
+fn frame_window(decoded: (u32, u32), output: (u32, u32), cores: usize, paired: bool) -> usize {
+    let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+    // Approximate working set per job: decoded RGBA, canvas and output/scratch.
+    let bytes = pixels(decoded)
+        .saturating_mul(4)
+        .saturating_add(pixels(output).saturating_mul(8))
+        .saturating_mul(if paired { 2 } else { 1 });
+    let budget = 384 * 1024 * 1024;
+    ((budget / bytes.max(1)) as usize).clamp(1, cores * 2)
+}
+
 pub fn export_video(
     renderer: &Renderer,
     dir: &Path,
@@ -1125,12 +1143,15 @@ pub fn export_video(
     // Three stages run at once: one thread decodes in order, a pool composes frames in
     // parallel (compose is the costly part), and this thread writes them to ffmpeg in order.
     let started = Instant::now();
-    let workers = std::thread::available_parallelism()
+    let cores = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .clamp(2, 16);
+        .min(16);
+    let window = frame_window((dec_w, dec_h), (w, h), cores, paired.is_some());
+    let workers = cores.min(window).min(total as usize);
+    let (written, permits) = mpsc::channel::<()>();
     let (job_tx, job_rx) = mpsc::sync_channel::<Job>(workers);
     let job_rx = Arc::new(Mutex::new(job_rx));
-    let (px_tx, px_rx) = mpsc::sync_channel::<Result<(u64, Vec<u8>), ExportError>>(workers);
+    let (px_tx, px_rx) = mpsc::sync_channel::<Result<(u64, OutputFrame), ExportError>>(workers);
     let tracks = &prepared.tracks;
     let mask_track = prepared.mask.as_ref();
 
@@ -1141,7 +1162,11 @@ pub fn export_video(
         sc.spawn(move || {
             let mut mask_cache: Option<(i64, Arc<Mask8>)> = None;
             let mut pair_session = None;
+            let mut reuse = FrameReuse::default();
             for i in 0..total {
+                if i >= window as u64 && permits.recv().is_err() {
+                    return;
+                }
                 if cancel.load(Ordering::Relaxed) {
                     let _ = decode_tx.send(Err(ExportError::Cancelled));
                     return;
@@ -1168,6 +1193,12 @@ pub fn export_video(
                         return;
                     }
                 };
+                if reuse.repeated(p, &frame, &scene) {
+                    if decode_tx.send(Ok((i, OutputFrame::Repeat))).is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 let cam_t = (src_t - p.source.camera_offset).max(0.0);
                 let cam_held = held.map(|(t, o)| ((t - p.source.camera_offset).max(0.0), o));
                 let camera = match (&mut camera, &mut camera_held, scene.camera_visible) {
@@ -1225,6 +1256,10 @@ pub fn export_video(
                         Err(_) => return,
                     };
                     let Ok(job) = job else { return };
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = px_tx.send(Err(ExportError::Cancelled));
+                        return;
+                    }
                     let compose = || {
                         renderer.compose_paired(
                             p,
@@ -1255,7 +1290,7 @@ pub fn export_video(
                         } else {
                             px.take()
                         };
-                        (job.i, bytes)
+                        (job.i, OutputFrame::Pixels(bytes))
                     })
                     .ok_or(ExportError::Compose("canvas allocation failed"));
                     if px_tx.send(px).is_err() {
@@ -1270,6 +1305,7 @@ pub fn export_video(
 
         let mut pending = BTreeMap::new();
         let mut next = 0u64;
+        let mut previous = None;
         for msg in px_rx {
             let (i, px) = match msg {
                 Ok(v) => v,
@@ -1280,12 +1316,24 @@ pub fn export_video(
             };
             pending.insert(i, px);
             while let Some(px) = pending.remove(&next) {
-                if stdin.write_all(&px).is_err() {
+                if cancel.load(Ordering::Relaxed) {
+                    result = Err(ExportError::Cancelled);
+                    break;
+                }
+                if let OutputFrame::Pixels(bytes) = px {
+                    previous = Some(bytes);
+                }
+                let Some(bytes) = &previous else {
+                    result = Err(ExportError::Compose("missing initial frame"));
+                    break;
+                };
+                if stdin.write_all(bytes).is_err() {
                     result = Err(ExportError::Encoder(
                         "encoder closed its input early".into(),
                     ));
                     break;
                 }
+                let _ = written.send(());
                 next += 1;
                 if next.is_multiple_of(4) || next == total {
                     let el = started.elapsed().as_secs_f64();
@@ -1303,8 +1351,9 @@ pub fn export_video(
                 break;
             }
         }
-        // Leaving the loop drops the receiver: workers' sends fail, they exit, and the
-        // decoder's next send fails in turn, so the scope always joins.
+        // Wake a decoder waiting for space on cancellation or encoder failure.
+        // The dropped pixel receiver also releases blocked compose workers.
+        drop(written);
         if result.is_ok() && next < total {
             result = Err(ExportError::Compose("a frame went missing in the pipeline"));
         }
@@ -1346,6 +1395,18 @@ pub fn default_export_path(p: &Project, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_window_limits_large_exports_and_always_allows_progress() {
+        let full_hd = (1920, 1080);
+        let uhd = (3840, 2160);
+        let small = frame_window(full_hd, full_hd, 10, false);
+        let large = frame_window(uhd, uhd, 10, false);
+        assert!((10..=20).contains(&small));
+        assert!(large < small);
+        assert!(frame_window(uhd, uhd, 10, true) < large);
+        assert_eq!(frame_window((u32::MAX, u32::MAX), uhd, 8, true), 1);
+    }
 
     #[test]
     fn output_size_follows_aspect_and_scale() {
