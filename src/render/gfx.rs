@@ -2,6 +2,7 @@
 
 use crate::project::{Rgb, TextBackdrop};
 use rayon::prelude::*;
+use std::sync::LazyLock;
 use tiny_skia::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -504,15 +505,15 @@ pub fn warp_to_quad(layer: &Pixmap, quad: [(f64, f64); 4]) -> Option<Pixmap> {
 // ------------------------------------------------------------------ text
 
 pub struct Fonts {
-    pub regular: Option<fontdue::Font>,
-    pub bold: Option<fontdue::Font>,
-    pub mono: Option<fontdue::Font>,
-    pub rounded: Option<fontdue::Font>,
+    pub regular: LazyLock<Option<fontdue::Font>>,
+    pub bold: LazyLock<Option<fontdue::Font>>,
+    pub mono: LazyLock<Option<fontdue::Font>>,
+    pub rounded: LazyLock<Option<fontdue::Font>>,
     /// Caption faces from macOS: a book serif and a handwritten one.
-    pub serif: Option<fontdue::Font>,
-    pub hand: Option<fontdue::Font>,
+    pub serif: LazyLock<Option<fontdue::Font>>,
+    pub hand: LazyLock<Option<fontdue::Font>>,
     /// Faces with the keyboard symbols (⌘ ⌥ ⇧ ⏎ ⌫) Geist lacks, tried in order.
-    pub symbols: Vec<fontdue::Font>,
+    pub symbols: LazyLock<Vec<fontdue::Font>>,
 }
 
 /// Load one face. Faces fontdue parses but can't draw (e.g. the variable SFNS.ttf rasterizes
@@ -534,33 +535,47 @@ fn load_font(path: &str, index: u32) -> Option<fontdue::Font> {
 impl Fonts {
     pub fn load() -> Fonts {
         // Bundled Geist first (matches the UI), system faces as fallback.
-        let geist = |f: &str| {
+        fn geist(f: &str) -> Option<fontdue::Font> {
             let p = crate::resources::Resources::dir().join("fonts").join(f);
             load_font(&p.to_string_lossy(), 0)
-        };
+        }
+        // A plain recording doesn't need a font, and a caption usually needs
+        // just one. Parsing every system face stalls the first text frame.
         Fonts {
-            regular: geist("Geist-Medium.ttf")
-                .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 10))
-                .or_else(|| load_font("/System/Library/Fonts/SFNS.ttf", 0))
-                .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 0)),
-            bold: geist("Geist-Bold.ttf")
-                .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 1))
-                .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 1)),
-            mono: geist("GeistMono-Medium.ttf")
-                .or_else(|| load_font("/System/Library/Fonts/Menlo.ttc", 0)),
-            rounded: load_font("/System/Library/Fonts/SFNSRounded.ttf", 0),
-            serif: load_font("/System/Library/Fonts/Supplemental/Georgia.ttf", 0)
-                .or_else(|| load_font("/System/Library/Fonts/NewYork.ttf", 0)),
-            hand: load_font("/System/Library/Fonts/Noteworthy.ttc", 0)
-                .or_else(|| load_font("/System/Library/Fonts/Supplemental/ChalkboardSE.ttc", 0)),
-            symbols: [
-                "/System/Library/Fonts/LucidaGrande.ttc",
-                "/System/Library/Fonts/Apple Symbols.ttf",
-                "/System/Library/Fonts/Menlo.ttc",
-            ]
-            .into_iter()
-            .filter_map(|p| load_font(p, 0))
-            .collect(),
+            regular: LazyLock::new(|| {
+                geist("Geist-Medium.ttf")
+                    .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 10))
+                    .or_else(|| load_font("/System/Library/Fonts/SFNS.ttf", 0))
+                    .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 0))
+            }),
+            bold: LazyLock::new(|| {
+                geist("Geist-Bold.ttf")
+                    .or_else(|| load_font("/System/Library/Fonts/HelveticaNeue.ttc", 1))
+                    .or_else(|| load_font("/System/Library/Fonts/Helvetica.ttc", 1))
+            }),
+            mono: LazyLock::new(|| {
+                geist("GeistMono-Medium.ttf")
+                    .or_else(|| load_font("/System/Library/Fonts/Menlo.ttc", 0))
+            }),
+            rounded: LazyLock::new(|| load_font("/System/Library/Fonts/SFNSRounded.ttf", 0)),
+            serif: LazyLock::new(|| {
+                load_font("/System/Library/Fonts/Supplemental/Georgia.ttf", 0)
+                    .or_else(|| load_font("/System/Library/Fonts/NewYork.ttf", 0))
+            }),
+            hand: LazyLock::new(|| {
+                load_font("/System/Library/Fonts/Noteworthy.ttc", 0)
+                    .or_else(|| load_font("/System/Library/Fonts/Supplemental/ChalkboardSE.ttc", 0))
+            }),
+            symbols: LazyLock::new(|| {
+                [
+                    "/System/Library/Fonts/LucidaGrande.ttc",
+                    "/System/Library/Fonts/Apple Symbols.ttf",
+                    "/System/Library/Fonts/Menlo.ttc",
+                ]
+                .into_iter()
+                .filter_map(|p| load_font(p, 0))
+                .collect()
+            }),
         }
     }
 }
@@ -721,19 +736,16 @@ pub fn draw_text(
 }
 
 /// Pixmap from straight-alpha RGBA bytes.
-pub fn pixmap_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(w, h)?;
-    if rgba.len() != (w * h * 4) as usize {
-        return None;
+pub fn pixmap_from_rgba(w: u32, h: u32, mut rgba: Vec<u8>) -> Option<Pixmap> {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a != 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
     }
-    for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-        let a = s[3] as u32;
-        d[0] = ((s[0] as u32 * a + 127) / 255) as u8;
-        d[1] = ((s[1] as u32 * a + 127) / 255) as u8;
-        d[2] = ((s[2] as u32 * a + 127) / 255) as u8;
-        d[3] = s[3];
-    }
-    Some(pm)
+    Pixmap::from_vec(rgba, IntSize::from_wh(w, h)?)
 }
 
 pub fn scaled(pm: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {

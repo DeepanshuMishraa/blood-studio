@@ -1,9 +1,9 @@
 //! Process-wide state shared by every window.
 
 use crate::render::Renderer;
-use crate::resources::Resources;
+use crate::resources::{Resources, WALLPAPER_COUNT};
 use gpui_kit::Global;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -24,17 +24,32 @@ impl AppState {
 }
 
 /// Cached picker thumbnails live here so the UI never decodes 4K wallpapers.
-pub fn thumb_dir() -> std::path::PathBuf {
-    let d = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("cue")
-        .join("thumbs");
-    let _ = std::fs::create_dir_all(&d);
-    d
+pub fn thumb_dir() -> &'static std::path::Path {
+    static DIR: LazyLock<std::path::PathBuf> = LazyLock::new(|| {
+        let d = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("cue")
+            .join("thumbs");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    });
+    &DIR
 }
 
 pub fn wallpaper_thumb_path(i: usize) -> std::path::PathBuf {
-    thumb_dir().join(format!("wallpaper-{i:03}.png"))
+    // Resolve once, including the fallback for source builds without packaged tiles.
+    static PATHS: LazyLock<[std::path::PathBuf; WALLPAPER_COUNT]> = LazyLock::new(|| {
+        let thumbs = Resources::dir().join("thumbs");
+        std::array::from_fn(|i| {
+            let bundled = thumbs.join(format!("wallpaper-{:03}.jpg", i + 1));
+            if bundled.is_file() {
+                bundled
+            } else {
+                thumb_dir().join(format!("wallpaper-{i:03}.png"))
+            }
+        })
+    });
+    PATHS[i.min(WALLPAPER_COUNT - 1)].clone()
 }
 
 pub fn shadow_thumb_path(i: usize) -> std::path::PathBuf {
@@ -59,7 +74,7 @@ pub fn ensure_thumbs(res: Arc<Resources>) {
         let save = |pm: &tiny_skia::Pixmap, path: &std::path::Path| {
             let _ = pm.save_png(path);
         };
-        for i in 0..crate::resources::WALLPAPER_COUNT {
+        for i in 0..WALLPAPER_COUNT {
             let out = wallpaper_thumb_path(i);
             if out.exists() {
                 continue;

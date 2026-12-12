@@ -14,7 +14,7 @@ pub fn face(fonts: &Fonts, f: CaptionFont) -> Option<&fontdue::Font> {
         CaptionFont::Serif => fonts.serif.as_ref(),
         CaptionFont::Hand => fonts.hand.as_ref(),
     };
-    pick.or(fonts.regular.as_ref())
+    pick.or_else(|| fonts.regular.as_ref())
 }
 
 /// Draw the caption showing at output time `t`, if any.

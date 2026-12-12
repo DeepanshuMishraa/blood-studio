@@ -1005,7 +1005,7 @@ impl Renderer {
             &paint_color(color(pill, 1.0)),
             Some(mask),
         );
-        if let Some(f) = &self.fonts.regular {
+        if let Some(f) = self.fonts.regular.as_ref() {
             let url = if b.url.is_empty() {
                 "Search or enter URL"
             } else {
@@ -1460,7 +1460,7 @@ impl Renderer {
             TextFace::Mono => self.fonts.mono.as_ref(),
             TextFace::Rounded => self.fonts.rounded.as_ref(),
         };
-        f.or(self.fonts.regular.as_ref())
+        f.or_else(|| self.fonts.regular.as_ref())
     }
 
     /// Box of a text annotation in canvas-normalised units for a canvas of aspect `w / h`.

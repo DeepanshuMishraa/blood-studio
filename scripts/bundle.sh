@@ -10,6 +10,12 @@ cp target/release/cue "$APP/Contents/MacOS/cue"
 cp target/release/cue-helper "$APP/Contents/MacOS/cue-helper"
 cp -R assets "$APP/Contents/Resources/assets"
 
+# The picker needs 160px tiles. Decode the 6K originals once when packaging
+# instead of making every fresh install resize them on its first launch.
+THUMBS="$APP/Contents/Resources/assets/thumbs"
+mkdir -p "$THUMBS"
+sips -Z 160 assets/ui/wallpaper-*.jpg --out "$THUMBS" >/dev/null
+
 # Turn the source artwork into the multi-resolution icon macOS expects in an app bundle.
 ICONSET=target/Cue.iconset
 rm -rf "$ICONSET"

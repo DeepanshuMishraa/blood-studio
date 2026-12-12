@@ -3,7 +3,6 @@
 
 use crate::project::CursorShape;
 use crate::render::gfx::pixmap_from_rgba;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tiny_skia::Pixmap;
@@ -13,8 +12,12 @@ pub const SHADOW_COUNT: usize = 14;
 
 pub struct Resources {
     dir: PathBuf,
-    cache: Mutex<HashMap<String, Option<Arc<Pixmap>>>>,
+    cache: Mutex<Vec<(PathBuf, Arc<Pixmap>)>>,
 }
+
+// Editors hold their own Arc while using an image. The shared cache only needs
+// a few recent full-size assets, even after browsing a large capture library.
+const CACHE_BYTES: usize = 192 * 1024 * 1024;
 
 pub struct CursorImage {
     pub pm: Arc<Pixmap>,
@@ -44,7 +47,7 @@ impl Resources {
     pub fn new() -> Resources {
         Resources {
             dir: Resources::dir(),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(Vec::new()),
         }
     }
 
@@ -53,39 +56,46 @@ impl Resources {
     }
 
     pub fn load(&self, rel: &str) -> Option<Arc<Pixmap>> {
-        if let Some(hit) = self.cache.lock().ok()?.get(rel) {
-            return hit.clone();
-        }
-        let loaded = load_pixmap(&self.dir.join(rel)).map(Arc::new);
-        self.cache
-            .lock()
-            .ok()?
-            .insert(rel.to_string(), loaded.clone());
-        loaded
+        self.load_abs(&self.dir.join(rel))
     }
 
     /// Loads an arbitrary file and caches it (user wallpapers).
     pub fn load_abs(&self, path: &Path) -> Option<Arc<Pixmap>> {
-        let key = format!("abs:{}", path.display());
-        if let Some(hit) = self.cache.lock().ok()?.get(&key) {
-            return hit.clone();
+        {
+            let mut cache = self.cache.lock().ok()?;
+            if let Some(i) = cache.iter().rposition(|(key, _)| key == path) {
+                let entry = cache.remove(i);
+                let image = entry.1.clone();
+                cache.push(entry);
+                return Some(image);
+            }
         }
-        let loaded = load_pixmap(path).map(Arc::new);
-        self.cache.lock().ok()?.insert(key, loaded.clone());
-        loaded
+        let image = Arc::new(load_pixmap(path)?);
+        let mut bytes = image.data().len();
+        if bytes <= CACHE_BYTES {
+            let mut cache = self.cache.lock().ok()?;
+            cache.retain(|(key, _)| key != path);
+            let keep = cache
+                .iter()
+                .rev()
+                .take(63)
+                .take_while(|(_, pm)| {
+                    bytes += pm.data().len();
+                    bytes <= CACHE_BYTES
+                })
+                .count();
+            let excess = cache.len() - keep;
+            cache.drain(..excess);
+            cache.push((path.to_owned(), image.clone()));
+        }
+        Some(image)
     }
 
-    /// Downscaled copy (cached) for picker thumbnails.
-    pub fn thumb(&self, rel: &str, w: u32) -> Option<Arc<Pixmap>> {
-        let key = format!("thumb:{w}:{rel}");
-        if let Some(hit) = self.cache.lock().ok()?.get(&key) {
-            return hit.clone();
-        }
-        let src = self.load(rel)?;
+    /// Picker thumbnails are cached on disk. Don't retain all 55 original wallpapers.
+    pub fn thumb(&self, rel: &str, w: u32) -> Option<Pixmap> {
+        let src = load_pixmap(&self.dir.join(rel))?;
         let h = ((w as f32 * src.height() as f32 / src.width() as f32).round() as u32).max(1);
-        let out = crate::render::gfx::scaled(&src, w, h).map(Arc::new);
-        self.cache.lock().ok()?.insert(key, out.clone());
-        out
+        crate::render::gfx::scaled(&src, w, h)
     }
 
     pub fn wallpaper_rel(i: usize) -> String {
@@ -139,13 +149,33 @@ fn tip(pm: &Pixmap) -> (f32, f32) {
 }
 
 pub fn load_pixmap(path: &Path) -> Option<Pixmap> {
-    let img = image::open(path).ok()?.to_rgba8();
-    pixmap_from_rgba(img.width(), img.height(), img.as_raw())
+    let img = image::open(path).ok()?;
+    let alpha = img.color().has_alpha();
+    let rgba = img.into_rgba8();
+    if alpha {
+        pixmap_from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+    } else {
+        let size = tiny_skia::IntSize::from_wh(rgba.width(), rgba.height())?;
+        Pixmap::from_vec(rgba.into_raw(), size)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_does_not_keep_the_full_wallpaper_or_evict_the_current_image() {
+        let res = Resources::new();
+        let cursor = res.cursor(CursorShape::Pointer).unwrap();
+        let thumb = res.thumb(&Resources::wallpaper_rel(0), 160).unwrap();
+        assert_eq!(thumb.width(), 160);
+        assert_eq!(res.cache.lock().unwrap().len(), 1);
+        assert!(Arc::ptr_eq(
+            &cursor.pm,
+            &res.cursor(CursorShape::Pointer).unwrap().pm
+        ));
+    }
 
     #[test]
     fn extracted_assets_are_present() {
