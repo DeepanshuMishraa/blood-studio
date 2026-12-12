@@ -10,7 +10,7 @@ use crate::resources::Resources;
 use crate::store;
 use crate::timeline::{self, Tracks};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1030,6 +1030,9 @@ pub fn export_video(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), ExportError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
     let ff = media::ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
     let prepared = prepare(dir, p, cancel, on_progress)?;
     let paired = paired(p)?;
@@ -1228,6 +1231,22 @@ pub fn export_video(
         .stdin
         .take()
         .ok_or_else(|| ExportError::Encoder("no encoder stdin".into()))?;
+    // The encoder can stop reading frames when its error pipe fills. Drain it
+    // while writing, keeping just the last diagnostic even for damaged inputs.
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ExportError::Encoder("no encoder stderr".into()))?;
+    let diagnostic = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut last = Vec::new();
+        for line in BufReader::new(stderr).split(b'\n') {
+            let line = line?;
+            if !line.is_empty() {
+                last = line;
+            }
+        }
+        Ok(last)
+    });
 
     // Three stages run at once: one thread decodes in order, a pool composes frames in
     // parallel (compose is the costly part), and this thread writes them to ffmpeg in order.
@@ -1448,15 +1467,33 @@ pub fn export_video(
         }
     });
     drop(stdin);
-    let status = child.wait()?;
-    if result.is_ok() && !status.success() {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+    // GIF palette generation and MP4 finalization can outlive the last frame.
+    // Cancellation remains effective until the completed file is published.
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
-        result = Err(ExportError::Encoder(
-            err.lines().last().unwrap_or("ffmpeg failed").to_string(),
-        ));
+        if result.is_err() || cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let diagnostic = diagnostic
+        .join()
+        .map_err(|_| ExportError::Encoder("could not read the encoder log".into()))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
+    if !status.success() && matches!(result, Ok(()) | Err(ExportError::Encoder(_))) {
+        let line = diagnostic?;
+        if !line.is_empty() {
+            return Err(ExportError::Encoder(
+                String::from_utf8_lossy(&line).into_owned(),
+            ));
+        }
+        result?;
+        return Err(ExportError::Encoder(format!("ffmpeg exited with {status}")));
     }
     result?;
     std::fs::rename(&tmp_out.0, out)?;
@@ -1476,6 +1513,47 @@ pub fn default_export_path(p: &Project, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_at_the_last_frame_preserves_the_destination() {
+        if media::ffmpeg_path().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cue-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let out = dir.join("existing.gif");
+        std::fs::write(&out, b"keep").unwrap();
+        let mut still = Pixmap::new(10, 10).unwrap();
+        still.fill(tiny_skia::Color::WHITE);
+        still.save_png(store::screenshot_file(&dir)).unwrap();
+        let mut p = Project::new("test".into(), source(SourceKind::Screenshot, false, false));
+        p.appearance.background.fill = Fill::None;
+        p.play_still_for(1.0);
+        let cancel = AtomicBool::new(false);
+        let result = export_video(
+            &Renderer::new(Arc::new(Resources::new())),
+            &dir,
+            &p,
+            &VideoSettings {
+                format: VideoFormat::Gif,
+                fps: 10,
+                scale: 0.05,
+            },
+            &out,
+            &cancel,
+            &mut |progress| {
+                if progress.done == progress.total {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        let saved = std::fs::read(&out).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+        assert_eq!(saved, b"keep");
+        assert_eq!(files, 2);
+    }
 
     #[test]
     fn click_track_mixes_overlaps_across_blocks_and_leaves_gaps_silent() {
