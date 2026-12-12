@@ -81,6 +81,7 @@ pub fn open_settings(cx: &mut App) {
         ..Default::default()
     };
     let _ = cx.open_window(opts, |window, cx| {
+        super::theme::watch(window);
         let view = cx.new(|cx| SettingsView {
             tab: Tab::Appearance,
             title_text: Default::default(),

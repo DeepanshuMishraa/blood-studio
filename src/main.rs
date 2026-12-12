@@ -54,7 +54,8 @@ pub fn open_editor(dir: std::path::PathBuf, cx: &mut App) {
         ..Default::default()
     };
     open_window(opts, cx, move |window, cx| {
-        cx.new(|cx| ui::editor::Editor::new(dir.clone(), project.clone(), window, cx))
+        ui::theme::watch(window);
+        cx.new(|cx| ui::editor::Editor::new(dir, project, window, cx))
     })
     .expect("failed to open editor window");
 }
@@ -75,6 +76,7 @@ fn open_library(cx: &mut App) {
         ..Default::default()
     };
     open_window(opts, cx, |window, cx| {
+        ui::theme::watch(window);
         cx.new(|cx| ui::library::Library::new(window, cx))
     })
     .expect("failed to open library window");
@@ -90,10 +92,13 @@ fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
     }
     match action {
         M::OpenLibrary => {
-            let existing = cx
-                .windows()
-                .into_iter()
-                .find(|w| w.downcast::<ui::library::Library>().is_some());
+            let existing = cx.windows().into_iter().find(|w| {
+                w.read(cx, |root: Entity<base::Root>, cx| {
+                    root.read(cx).view().entity_type()
+                        == std::any::TypeId::of::<ui::library::Library>()
+                })
+                .unwrap_or(false)
+            });
             match existing {
                 Some(w) => {
                     let _ = w.update(cx, |_, window, _| window.activate_window());
@@ -110,6 +115,12 @@ fn handle_menu(action: menubar::MenuAction, cx: &mut App) {
             cx.activate(true);
         }
         M::Quit => cx.quit(),
+    }
+}
+
+fn sync_menu(cx: &App) {
+    if let Some(app) = cx.try_global::<settings::AppSettings>() {
+        menubar::sync(&app.settings, ui::capture_bar::is_recording(cx));
     }
 }
 
@@ -134,7 +145,7 @@ fn main() {
             // Bundled MCP server: lets a local agent drive the app.
             mcp::start(cx);
             // The menu bar item keeps the app running after its last window closes.
-            menubar::install();
+            let mut menu_actions = menubar::install();
             let (loaded, problem) = settings::Settings::load();
             if let Some(p) = &problem {
                 eprintln!("{p}");
@@ -156,6 +167,33 @@ fn main() {
                 problem,
             });
             ui::theme::sync(cx);
+            sync_menu(cx);
+            cx.observe_global::<settings::AppSettings>(|cx| {
+                ui::theme::sync(cx);
+                sync_menu(cx);
+            })
+            .detach();
+            cx.observe_global::<ui::capture_bar::ActiveHud>(|cx| {
+                sync_menu(cx);
+                let mut live = ui::capture_bar::is_recording(cx);
+                if let Some(hud) = cx
+                    .global::<ui::capture_bar::ActiveHud>()
+                    .0
+                    .as_ref()
+                    .and_then(|h| h.upgrade())
+                {
+                    cx.observe(&hud, move |_, cx| {
+                        let now = ui::capture_bar::is_recording(cx);
+                        if now != live {
+                            live = now;
+                            sync_menu(cx);
+                        }
+                    })
+                    .detach();
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| sync_menu(cx)).detach();
             // Shortcuts act the moment they fire, not on the next poll tick.
             let mut presses = hotkeys::Hotkeys::listen();
             cx.spawn(async move |cx| {
@@ -178,21 +216,12 @@ fn main() {
             cx.background_spawn(async { media::warm_screenshots() })
                 .detach();
             cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(40))
-                        .await;
-                    cx.update(|cx| {
-                        ui::theme::sync(cx);
-                        let recording = ui::capture_bar::is_recording(cx);
-                        let picked = match cx.try_global::<settings::AppSettings>() {
-                            Some(s) => menubar::poll(&s.settings, recording),
-                            None => vec![],
-                        };
-                        for a in picked {
-                            handle_menu(a, cx);
-                        }
-                    });
+                use futures_core::Stream;
+                while let Some(action) =
+                    std::future::poll_fn(|w| std::pin::Pin::new(&mut menu_actions).poll_next(w))
+                        .await
+                {
+                    cx.update(|cx| handle_menu(action, cx));
                 }
             })
             .detach();

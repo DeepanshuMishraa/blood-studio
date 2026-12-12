@@ -1,8 +1,8 @@
-//! Menu bar (status item) menu. AppKit calls `pick:` on the main thread; the chosen action is
-//! queued and drained by the app's poll loop, the same way global hotkeys are.
+//! AppKit delivers status menu actions to the app's event loop through a channel.
 
 use crate::settings::{GlobalAction, Settings, Shortcut};
 use crate::ui::capture_bar::CaptureMode;
+use futures_channel::mpsc;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -12,7 +12,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSString;
 use std::cell::RefCell;
-use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -60,9 +59,6 @@ const ENTRIES: &[Entry] = {
     ]
 };
 
-/// Actions picked since the last poll (tags index into `ENTRIES`).
-static PICKED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and MenuTarget has no Drop impl.
     #[unsafe(super(NSObject))]
@@ -73,8 +69,13 @@ define_class!(
     impl MenuTarget {
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &NSMenuItem) {
-            if let Ok(mut q) = PICKED.lock() {
-                q.push(sender.tag());
+            let Ok(tag) = usize::try_from(sender.tag()) else { return };
+            if let Some(Entry::Item(_, action)) = ENTRIES.get(tag) {
+                BAR.with(|b| {
+                    if let Some(bar) = b.borrow().as_ref() {
+                        let _ = bar.actions.unbounded_send(*action);
+                    }
+                });
             }
         }
     }
@@ -98,6 +99,7 @@ struct Shown {
 struct MenuBar {
     item: Retained<NSStatusItem>,
     target: Retained<MenuTarget>,
+    actions: mpsc::UnboundedSender<MenuAction>,
     shown: Option<Shown>,
 }
 
@@ -106,10 +108,11 @@ thread_local! {
 }
 
 /// Install the status item. Must run on the main thread; does nothing elsewhere.
-pub fn install() {
+pub fn install() -> mpsc::UnboundedReceiver<MenuAction> {
+    let (actions, rx) = mpsc::unbounded();
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("Menu bar item not installed: install() was called off the main thread.");
-        return;
+        return rx;
     };
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
@@ -129,13 +132,15 @@ pub fn install() {
         *b.borrow_mut() = Some(MenuBar {
             item,
             target: MenuTarget::new(mtm),
+            actions,
             shown: None,
         })
     });
+    rx
 }
 
-/// Rebuild the menu if the recording state or shortcuts changed, then return picked actions.
-pub fn poll(settings: &Settings, recording: bool) -> Vec<MenuAction> {
+/// Rebuild the menu if the recording state or shortcuts changed.
+pub fn sync(settings: &Settings, recording: bool) {
     let shown = Shown {
         recording,
         shortcuts: ENTRIES
@@ -154,16 +159,6 @@ pub fn poll(settings: &Settings, recording: bool) -> Vec<MenuAction> {
             }
         }
     });
-    let tags = PICKED
-        .lock()
-        .map(|mut q| std::mem::take(&mut *q))
-        .unwrap_or_default();
-    tags.into_iter()
-        .filter_map(|t| match ENTRIES.get(usize::try_from(t).ok()?) {
-            Some(Entry::Item(_, a)) => Some(*a),
-            _ => None,
-        })
-        .collect()
 }
 
 fn rebuild(bar: &MenuBar, shown: &Shown) {

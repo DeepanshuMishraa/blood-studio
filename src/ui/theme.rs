@@ -207,9 +207,12 @@ fn pref_code(pref: ThemePref) -> u8 {
     }
 }
 
+/// GPUI delivers the initial appearance on open and later system changes.
+pub fn watch(window: &Window) {
+    window.observe_window_appearance(|_, cx| sync(cx)).detach();
+}
+
 /// Apply the preferred theme if it changed (including macOS switching under System).
-/// Cheap when nothing changed; called from the app's poll loop every 40ms, so System follows
-/// macOS within a frame or two of it switching.
 pub fn sync(cx: &mut App) {
     let pref = cx
         .try_global::<AppSettings>()

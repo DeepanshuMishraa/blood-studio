@@ -20,6 +20,7 @@ const BORDERLESS_PANEL: usize = 1 << 7;
 /// rectangular frame shadow and rim around the whole window, which shows up as a box behind
 /// rounded bars, HUDs and cards. The views draw their own rounded shadows instead.
 pub fn frameless(window: &Window) {
+    super::theme::watch(window);
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
