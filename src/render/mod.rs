@@ -8,7 +8,7 @@ pub mod wallpaper;
 use crate::project::*;
 use crate::resources::Resources;
 use gfx::*;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tiny_skia::*;
 
 /// A single-channel person mask (0..255), as written by `cue-helper segment`.
@@ -161,9 +161,37 @@ pub struct Renderer {
     pub assets: Arc<Resources>,
     fonts: Fonts,
     /// Recent backgrounds, newest last. A few, since a paired frame draws up to three.
-    bg_cache: Mutex<Vec<(String, Arc<Pixmap>)>>,
+    bg_cache: Mutex<Vec<(BackgroundKey, SharedBackground)>>,
+    /// The stationary background, shadow and clip behind a flat recording.
+    flat_cache: Mutex<Option<(FlatKey, Arc<FlatBase>)>>,
     /// Last device render; reused while the pose, size and shadow hold.
     device_cache: Mutex<Option<(ShotKey, Arc<crate::device::Shot>)>>,
+}
+
+// The first export frames can all ask for the same 6K wallpaper concurrently.
+// Publish the slot before decoding so only one worker ever builds that fill.
+type SharedBackground = Arc<OnceLock<Option<Arc<Pixmap>>>>;
+
+#[derive(PartialEq)]
+struct BackgroundKey {
+    fill: Fill,
+    size: (u32, u32),
+    blur: f32,
+    noise: f32,
+}
+
+#[derive(PartialEq)]
+struct FlatKey {
+    size: (u32, u32),
+    dev: R,
+    radius: f32,
+    background: Background,
+    shadow: Shadow,
+}
+
+struct FlatBase {
+    pixels: Pixmap,
+    mask: Arc<Mask>,
 }
 
 /// Everything a device render depends on, as exact bits.
@@ -196,30 +224,61 @@ impl Renderer {
             assets,
             fonts: Fonts::load(),
             bg_cache: Mutex::new(Vec::new()),
+            flat_cache: Mutex::new(None),
             device_cache: Mutex::new(None),
         }
     }
 
     fn background(&self, app: &Appearance, w: u32, h: u32) -> Option<Arc<Pixmap>> {
         let b = &app.background;
-        let key = format!("{:?}|{w}x{h}|{}|{}", b.fill, b.blur as i32, b.noise as i32);
-        if let Ok(g) = self.bg_cache.lock()
-            && let Some((_, p)) = g.iter().find(|(k, _)| *k == key)
-        {
-            return Some(p.clone());
-        }
-        let mut pm = self.fill_pixmap(&b.fill, w, h, true)?;
-        if b.blur > 0.0 {
-            blur(&mut pm, b.blur / 100.0 * w.min(h) as f32 * 0.05);
-        }
-        add_noise(&mut pm, b.noise);
-        let arc = Arc::new(pm);
-        if let Ok(mut g) = self.bg_cache.lock() {
-            g.push((key, arc.clone()));
-            let excess = g.len().saturating_sub(4);
-            g.drain(..excess);
-        }
-        Some(arc)
+        self.cached_fill(
+            &b.fill,
+            w,
+            h,
+            b.blur / 100.0 * w.min(h) as f32 * 0.05,
+            b.noise,
+        )
+    }
+
+    fn cached_fill(
+        &self,
+        fill: &Fill,
+        w: u32,
+        h: u32,
+        radius: f32,
+        noise: f32,
+    ) -> Option<Arc<Pixmap>> {
+        let key = BackgroundKey {
+            fill: fill.clone(),
+            size: (w, h),
+            blur: radius.round(),
+            noise,
+        };
+        let slot = {
+            let mut cache = self.bg_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
+                let entry = cache.remove(i);
+                let slot = entry.1.clone();
+                cache.push(entry);
+                slot
+            } else {
+                let slot = SharedBackground::default();
+                if cache.len() == 4 {
+                    cache.remove(0);
+                }
+                cache.push((key, slot.clone()));
+                slot
+            }
+        };
+        slot.get_or_init(|| {
+            let mut pm = self.fill_pixmap(fill, w, h, true)?;
+            if radius > 0.0 {
+                blur(&mut pm, radius);
+            }
+            add_noise(&mut pm, noise);
+            Some(Arc::new(pm))
+        })
+        .clone()
     }
 
     /// Render a fill into a fresh pixmap. `opaque_fallback` paints dark grey for Fill::None.
@@ -490,7 +549,10 @@ impl Renderer {
         let size = |w: f32, h: f32| ((w.round() as u32).max(2), (h.round() as u32).max(2));
         let first = self.compose_layer(q, size(r.w, r.h), inp, scene, layer)?;
         let at = (r.x.round() as i32, r.y.round() as i32);
-        let Some(b) = opaque_bounds(&first).filter(|_| !layer.backdrop) else {
+        if layer.backdrop {
+            return Some((first, at.0, at.1));
+        }
+        let Some(b) = opaque_bounds(&first) else {
             return Some((first, at.0, at.1));
         };
         let k = (r.w / b.w).min(r.h / b.h).min(4.0);
@@ -516,14 +578,8 @@ impl Renderer {
     ) -> Option<Pixmap> {
         let (w, h) = out;
         let (wf, hf) = (w as f32, h as f32);
-        let s = wf.min(hf) / 1080.0;
         let app = &p.appearance;
         let backdrop = layer.backdrop;
-
-        let mut canvas = match self.background(app, w, h).filter(|_| backdrop) {
-            Some(bg) => (*bg).clone(),
-            None => Pixmap::new(w, h)?,
-        };
 
         let place = self.placement(p, scene, wf, hf);
 
@@ -549,8 +605,25 @@ impl Renderer {
             let cam = Cam::new(area, focus, scene.aim, scene.zoom, scene.zoom_amount);
             (area, screen, mockup, cam)
         });
+        // A flat, opaque recording can paint just the visible surround. Other
+        // layouts need the full backdrop before the camera or 3D layer.
+        let rot = scene.rotation.unwrap_or(p.zoom.rotation);
+        let flat_backdrop = backdrop
+            && p.source.kind == SourceKind::Recording
+            && !place.camera_below
+            && !place.perspective
+            && rot == Rotation3d::ZERO
+            && app.browser.chrome == BrowserChrome::None
+            && app.scene_shadow.is_none_or(|s| s.overlay)
+            && matches!(&framed, Some((area, _, None, _)) if *area == R::new(0.0, 0.0, wf, hf));
+        let mut canvas = if backdrop && !flat_backdrop {
+            (*self.background(app, w, h)?).clone()
+        } else {
+            Pixmap::new(w, h)?
+        };
         if let Some((area, _, _, cam)) = &framed
             && backdrop
+            && !flat_backdrop
             && !place.camera_below
             && !cam.is_identity()
             && let Some(bg) = self.background(app, w, h)
@@ -579,7 +652,6 @@ impl Renderer {
             if let Some(ss) = app.scene_shadow.filter(|s| !s.overlay) {
                 self.draw_scene_shadow(&mut canvas, ss);
             }
-            let rot = scene.rotation.unwrap_or(p.zoom.rotation);
             let (rx, ry, rz) = if place.perspective {
                 (rot.x - 8.0, rot.y + 14.0, rot.z)
             } else {
@@ -601,7 +673,7 @@ impl Renderer {
                 // A flat frame can't show its back: keep its tilt short of edge-on.
                 let (rx, ry, rz) = (rx.clamp(-80.0, 80.0), ry.clamp(-80.0, 80.0), rz);
                 let mut layer = Pixmap::new(w, h)?;
-                self.draw_device(&mut layer, p, scene, screen, area, &cam, (w, h), s)?;
+                self.draw_device(&mut layer, p, scene, screen, area, &cam, false)?;
                 let quad = rotate_quad(wf as f64, hf as f64, rx as f64, ry as f64, rz as f64);
                 match warp_to_quad(&layer, quad) {
                     Some(warped) => canvas.draw_pixmap(
@@ -622,7 +694,7 @@ impl Renderer {
                     ),
                 }
             } else {
-                self.draw_device(&mut canvas, p, scene, screen, area, &cam, (w, h), s)?;
+                self.draw_device(&mut canvas, p, scene, screen, area, &cam, flat_backdrop)?;
             }
         }
 
@@ -652,11 +724,12 @@ impl Renderer {
         screen: &Pixmap,
         area: R,
         cam: &Cam,
-        (w, h): (u32, u32),
-        s: f32,
+        flat_backdrop: bool,
     ) -> Option<()> {
         let app = &p.appearance;
+        let (w, h) = (layer.width(), layer.height());
         let (wf, hf) = (w as f32, h as f32);
+        let s = wf.min(hf) / 1080.0;
         let (sw, sh) = (screen.width() as f32, screen.height() as f32);
         let Flat {
             crop,
@@ -683,7 +756,7 @@ impl Renderer {
         let dev = if edge_to_edge {
             let cover = |pos: f32, len: f32, lo: f32, span: f32| {
                 if len + 1.5 >= span {
-                    pos.clamp(lo + span - len, lo)
+                    pos.clamp((lo + span - len).min(lo), lo)
                 } else {
                     pos
                 }
@@ -744,8 +817,11 @@ impl Renderer {
             None => vec![R::new(0.0, 0.0, wf, hf)],
         };
 
-        // Shadow: rendered and blurred at quarter resolution, then upscaled (16x less work).
-        if app.shadow.opacity > 0.0 && !ring.is_empty() {
+        let draw_shadow = |layer: &mut Pixmap| {
+            if app.shadow.opacity <= 0.0 || ring.is_empty() {
+                return;
+            }
+            // Render and blur at quarter resolution, then upscale the visible strips.
             const Q: u32 = 4;
             let (qw, qh) = ((w / Q).max(1), (h / Q).max(1));
             if let Some(mut sh_pm) = Pixmap::new(qw, qh) {
@@ -772,7 +848,7 @@ impl Renderer {
                     (app.shadow.blur / 100.0 * wf.min(hf) * 0.05 / qf).max(0.0),
                     2,
                 );
-                for part in ring {
+                for &part in &ring {
                     blit_scaled(
                         layer,
                         &sh_pm,
@@ -780,13 +856,79 @@ impl Renderer {
                         (w as f32 / qw as f32, h as f32 / qh as f32),
                         (0.0, 0.0),
                         None,
+                        None,
                     );
                 }
             }
-        }
+        };
 
-        // Clip everything to the rounded device.
-        let mask = rounded_mask(w, h, dev, radius)?;
+        // The screen overwrites the entire interior. Copying that area first
+        // would move several extra megabytes per frame at Retina resolutions.
+        let copy_ring = |layer: &mut Pixmap, source: &Pixmap| {
+            let stride = w as usize * 4;
+            for part in &ring {
+                let x = part.x as usize * 4;
+                let len = part.w as usize * 4;
+                for y in part.y as usize..(part.y + part.h) as usize {
+                    let start = y * stride + x;
+                    layer.data_mut()[start..start + len]
+                        .copy_from_slice(&source.data()[start..start + len]);
+                }
+            }
+        };
+        let mask = if flat_backdrop && ring.is_empty() {
+            // All four corners are off canvas, including their antialiased edges.
+            None
+        } else if flat_backdrop && cam.is_identity() {
+            let key = FlatKey {
+                size: (w, h),
+                dev,
+                radius,
+                background: app.background.clone(),
+                shadow: app.shadow.clone(),
+            };
+            let base = {
+                let mut cached = self.flat_cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((last, base)) = &*cached
+                    && *last == key
+                {
+                    base.clone()
+                } else {
+                    let mut pixels = (*self.background(app, w, h)?).clone();
+                    draw_shadow(&mut pixels);
+                    let base = Arc::new(FlatBase {
+                        pixels,
+                        mask: Arc::new(rounded_mask(w, h, dev, radius)?),
+                    });
+                    *cached = Some((key, base.clone()));
+                    base
+                }
+            };
+            copy_ring(layer, &base.pixels);
+            Some(base.mask.clone())
+        } else {
+            if flat_backdrop {
+                let bg = self.background(app, w, h)?;
+                copy_ring(layer, &bg);
+                let paint = Paint {
+                    shader: Pattern::new(
+                        bg.as_ref().as_ref(),
+                        SpreadMode::Pad,
+                        FilterQuality::Bilinear,
+                        1.0,
+                        cam.within(area).transform(),
+                    ),
+                    anti_alias: false,
+                    ..Paint::default()
+                };
+                for part in &ring {
+                    layer.fill_rect(part.skia()?, &paint, Transform::identity(), None);
+                }
+            }
+            draw_shadow(layer);
+            Some(Arc::new(rounded_mask(w, h, dev, radius)?))
+        };
+        let mask = mask.as_deref();
 
         // Screen content.
         let sx = screen_rect.w / cw;
@@ -797,7 +939,8 @@ impl Renderer {
             screen_rect,
             (sx, sy),
             (screen_rect.x - cx0 * sx, screen_rect.y - cy0 * sy),
-            Some(&mask),
+            mask,
+            hidden.filter(|_| flat_backdrop),
         );
 
         if chrome_h > 0.0 {
@@ -805,7 +948,7 @@ impl Renderer {
                 layer,
                 &app.browser,
                 R::new(dev.x, dev.y, dev.w, chrome_h),
-                &mask,
+                mask?,
                 s * k,
             );
         }
@@ -817,7 +960,7 @@ impl Renderer {
                 &p.cursor,
                 c,
                 screen_rect,
-                &mask,
+                mask,
                 s * k,
                 (sw, sh),
                 crop,
@@ -1043,7 +1186,7 @@ impl Renderer {
         cur: &Cursor,
         c: &CursorDraw,
         screen_rect: R,
-        mask: &Mask,
+        mask: Option<&Mask>,
         k: f32,
         _src: (f32, f32),
         crop: CropRect,
@@ -1075,7 +1218,7 @@ impl Renderer {
                         &paint_color(color(Rgb::WHITE, 0.7 * (1.0 - r.age))),
                         &stroke,
                         Transform::identity(),
-                        Some(mask),
+                        mask,
                     );
                 }
             }
@@ -1124,7 +1267,7 @@ impl Renderer {
         let poses = blur_samples(&c.blur, to_px, target);
         if poses.len() < 2 {
             let t = sprite(px, py, c.angle);
-            layer.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, Some(mask));
+            layer.draw_pixmap(0, 0, Pixmap::as_ref(&img.pm), &paint, t, mask);
             return;
         }
         // Motion blur: average the sprite over every pose in the shutter. Each pose renders into
@@ -1196,7 +1339,7 @@ impl Renderer {
                 ..PixmapPaint::default()
             },
             Transform::identity(),
-            Some(mask),
+            mask,
         );
     }
 
@@ -1267,17 +1410,13 @@ impl Renderer {
                 // Background layer inside the bubble.
                 if style == CameraStyle::Background {
                     if cam.removal.replacement != Fill::None {
-                        if let Some(bg) = self.fill_pixmap(
+                        if let Some(bg) = self.cached_fill(
                             &cam.removal.replacement,
                             rect.w.max(2.0) as u32,
                             rect.h.max(2.0) as u32,
-                            false,
+                            cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
+                            0.0,
                         ) {
-                            let mut bg = bg;
-                            blur(
-                                &mut bg,
-                                cam.removal.replacement_blur / 100.0 * rect.w * 0.06,
-                            );
                             canvas.draw_pixmap(
                                 rect.x as i32,
                                 rect.y as i32,
@@ -2630,6 +2769,44 @@ mod tests {
             start(2, 2),
             "top-left slider ends touch the top-left corner"
         );
+    }
+
+    #[test]
+    fn flat_recording_surround_matches_the_full_backdrop_through_zooms_and_edits() {
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Gradient {
+            from: Rgb(22, 41, 130),
+            to: Rgb(255, 153, 4),
+        };
+        let renderer = renderer();
+        let screen = flat(320, 180, [14, 76, 88, 255]);
+        let inp = Inputs {
+            screen: Some(&screen),
+            camera: None,
+            mask: None,
+        };
+        let mut scene = Scene::still();
+        for (padding, zoom, offset) in [
+            (10., 1., 0.),
+            (10., 1., 17.),
+            (8., 1.15, -14.),
+            (10., 1.6, 0.),
+            (0., 1., 3.),
+        ] {
+            p.appearance.background.padding = padding;
+            scene.zoom = zoom;
+            scene.offset = (offset, 0.);
+            scene.focus = Some((0.76, 0.4));
+            // An opaque screenshot draws the same scene through the full compositing path.
+            p.source.kind = SourceKind::Screenshot;
+            let expected = renderer.compose(&p, (420, 236), &inp, &scene).unwrap();
+            p.source.kind = SourceKind::Recording;
+            let actual = renderer.compose(&p, (420, 236), &inp, &scene).unwrap();
+            assert_eq!(
+                actual, expected,
+                "padding {padding} zoom {zoom} offset {offset}"
+            );
+        }
     }
 
     #[test]

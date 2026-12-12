@@ -158,6 +158,7 @@ pub fn fill_rounded(pm: &mut Pixmap, r: R, radius: f32, paint: &Paint, mask: Opt
 /// edge-clamped, covering `rect` (fractional edges antialiased) and clipped by `mask`, which
 /// must be `dst`-sized when given. It matches a tiny-skia bilinear `Pattern` fill, but in fixed point
 /// and row-parallel: that fill was the single biggest cost of every composed frame.
+/// `opaque` is an optional integral interior where both source and mask are fully opaque.
 pub fn blit_scaled(
     dst: &mut Pixmap,
     src: &Pixmap,
@@ -165,6 +166,7 @@ pub fn blit_scaled(
     scale: (f32, f32),
     offset: (f32, f32),
     mask: Option<&Mask>,
+    opaque: Option<R>,
 ) {
     let (w, h) = (dst.width() as usize, dst.height() as usize);
     let (sw, sh) = (src.width() as usize, src.height() as usize);
@@ -206,12 +208,7 @@ pub fn blit_scaled(
     let cols: Vec<(usize, usize, u32, u32)> = (x_lo..x_hi)
         .map(|x| {
             let (a, b, f) = tap(x, scale.0, offset.0, sw);
-            (
-                (a - s_lo) * 4,
-                (b - s_lo) * 4,
-                f,
-                cover(x, rect.x, rect.x + rect.w),
-            )
+            (a - s_lo, b - s_lo, f, cover(x, rect.x, rect.x + rect.w))
         })
         .collect();
     let (sdata, stride) = (src.data(), sw * 4);
@@ -221,7 +218,10 @@ pub fn blit_scaled(
         .enumerate()
         .skip(y_lo)
         .take(y_hi - y_lo)
-        .for_each_init(Vec::<u32>::new, |vrow, (y, row)| {
+        // Keep scratch buffers hot across adjacent rows. A narrow shadow strip
+        // shouldn't dispatch a separate task for every handful of pixels.
+        .with_min_len((65_536 / (x_hi - x_lo)).max(8))
+        .for_each_init(Vec::<[u32; 4]>::new, |vrow, (y, row)| {
             let cy = cover(y, rect.y, rect.y + rect.h);
             if cy == 0 {
                 return;
@@ -232,32 +232,47 @@ pub fn blit_scaled(
             let r1 = &sdata[y1 * stride + s_lo * 4..y1 * stride + (s_hi + 1) * 4];
             vrow.clear();
             vrow.extend(
-                r0.iter()
-                    .zip(r1)
-                    .map(|(&a, &b)| a as u32 * (256 - fy) + b as u32 * fy),
+                r0.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(r1.as_chunks::<4>().0)
+                    .map(|(a, b)| {
+                        std::array::from_fn(|k| a[k] as u32 * (256 - fy) + b[k] as u32 * fy)
+                    }),
             );
+            let sample = |(x0, x1, fx, _): (usize, usize, u32, u32)| -> [u32; 4] {
+                let (left, right) = (&vrow[x0], &vrow[x1]);
+                std::array::from_fn(|k| (left[k] * (256 - fx) + right[k] * fx + (1 << 15)) >> 16)
+            };
             let mrow = mdata.map(|m| &m[y * w..(y + 1) * w]);
-            for (x, &(x0, x1, fx, cx)) in (x_lo..x_hi).zip(&cols) {
+            let pixels = &mut row.as_chunks_mut::<4>().0[x_lo..x_hi];
+            let (a, b) = match opaque {
+                Some(r) if y >= r.y as usize && y < (r.y + r.h) as usize => (
+                    (r.x as usize).clamp(x_lo, x_hi) - x_lo,
+                    ((r.x + r.w) as usize).clamp(x_lo, x_hi) - x_lo,
+                ),
+                _ => (0, 0),
+            };
+            for (d, &col) in pixels[a..b].iter_mut().zip(&cols[a..b]) {
+                *d = sample(col).map(|v| v as u8);
+            }
+            for i in (0..a).chain(b..pixels.len()) {
                 // Coverage 0..=256.
-                let m = mrow.map_or(255, |r| r[x]) as u32;
+                let d = &mut pixels[i];
+                let cx = cols[i].3;
+                let m = mrow.map_or(255, |r| r[x_lo + i]) as u32;
                 let a = (((m * cx) >> 8) * cy) >> 8;
                 let a = a + (a >> 7);
                 if a == 0 {
                     continue;
                 }
-                let mut px = [0u32; 4];
-                for (k, v) in px.iter_mut().enumerate() {
-                    *v = (vrow[x0 + k] * (256 - fx) + vrow[x1 + k] * fx + (1 << 15)) >> 16;
-                }
+                let px = sample(cols[i]);
                 // Premultiplied: zero alpha means nothing to draw (most of a shadow layer).
                 if px[3] == 0 {
                     continue;
                 }
-                let d = &mut row[x * 4..x * 4 + 4];
                 if a >= 256 && px[3] == 255 {
-                    for k in 0..4 {
-                        d[k] = px[k] as u8;
-                    }
+                    *d = px.map(|v| v as u8);
                     continue;
                 }
                 let inv = 255 - ((px[3] * a) >> 8);
@@ -282,49 +297,53 @@ pub fn blur_passes(pm: &mut Pixmap, radius: f32, passes: usize) {
         return;
     }
     let (w, h) = (pm.width() as usize, pm.height() as usize);
-    let mut a = pm.data().to_vec();
+    let a = pm.data_mut();
     let mut b = vec![0u8; a.len()];
     for _ in 0..passes {
-        box_rows(&mut a, w, r);
+        box_rows(a, w, r);
     }
-    transpose(&a, &mut b, w, h);
+    transpose(a, &mut b, w, h);
     for _ in 0..passes {
         box_rows(&mut b, h, r);
     }
-    transpose(&b, &mut a, h, w);
-    pm.data_mut().copy_from_slice(&a);
+    transpose(&b, a, h, w);
 }
 
 fn transpose(src: &[u8], dst: &mut [u8], w: usize, h: usize) {
     // dst is h wide, w tall.
-    dst.par_chunks_mut(h * 4).enumerate().for_each(|(x, col)| {
-        for y in 0..h {
-            let s = (y * w + x) * 4;
-            col[y * 4..y * 4 + 4].copy_from_slice(&src[s..s + 4]);
-        }
-    });
+    dst.par_chunks_mut(h * 4)
+        .with_min_len((16_384 / h).max(16))
+        .enumerate()
+        .for_each(|(x, col)| {
+            for y in 0..h {
+                let s = (y * w + x) * 4;
+                col[y * 4..y * 4 + 4].copy_from_slice(&src[s..s + 4]);
+            }
+        });
 }
 
 fn box_rows(data: &mut [u8], w: usize, r: usize) {
-    data.par_chunks_mut(w * 4).for_each_init(
-        || vec![0u8; w * 4],
-        |scratch, row| {
-            scratch.copy_from_slice(row);
-            let win = (2 * r + 1) as u32;
-            for c in 0..4 {
-                let mut sum: u32 = scratch[c] as u32 * r as u32;
-                for i in 0..=r {
-                    sum += scratch[i.min(w - 1) * 4 + c] as u32;
+    data.par_chunks_mut(w * 4)
+        .with_min_len((16_384 / w).max(8))
+        .for_each_init(
+            || vec![0u8; w * 4],
+            |scratch, row| {
+                scratch.copy_from_slice(row);
+                let win = (2 * r + 1) as u32;
+                for c in 0..4 {
+                    let mut sum: u32 = scratch[c] as u32 * r as u32;
+                    for i in 0..=r {
+                        sum += scratch[i.min(w - 1) * 4 + c] as u32;
+                    }
+                    for i in 0..w {
+                        row[i * 4 + c] = (sum / win) as u8;
+                        let add = (i + r + 1).min(w - 1);
+                        let sub = i.saturating_sub(r);
+                        sum = sum + scratch[add * 4 + c] as u32 - scratch[sub * 4 + c] as u32;
+                    }
                 }
-                for i in 0..w {
-                    row[i * 4 + c] = (sum / win) as u8;
-                    let add = (i + r + 1).min(w - 1);
-                    let sub = i.saturating_sub(r);
-                    sum = sum + scratch[add * 4 + c] as u32 - scratch[sub * 4 + c] as u32;
-                }
-            }
-        },
-    );
+            },
+        );
 }
 
 /// Deterministic film-grain noise, amount 0..=100.
@@ -821,7 +840,18 @@ mod tests {
         let mask = rounded_mask(80, 50, rect, 7.0).unwrap();
 
         let mut fast = bg.clone();
-        blit_scaled(&mut fast, &src, rect, (sx, sy), off, Some(&mask));
+        blit_scaled(&mut fast, &src, rect, (sx, sy), off, Some(&mask), None);
+        let mut interior = bg.clone();
+        blit_scaled(
+            &mut interior,
+            &src,
+            rect,
+            (sx, sy),
+            off,
+            Some(&mask),
+            Some(R::new(10., 9., 54., 30.)),
+        );
+        assert_eq!(interior, fast);
 
         let mut slow = bg.clone();
         let paint = Paint {
