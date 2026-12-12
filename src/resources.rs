@@ -12,7 +12,13 @@ pub const SHADOW_COUNT: usize = 14;
 
 pub struct Resources {
     dir: PathBuf,
-    cache: Mutex<Vec<(PathBuf, Arc<Pixmap>)>>,
+    cache: Mutex<Vec<CachedImage>>,
+}
+
+struct CachedImage {
+    path: PathBuf,
+    pixels: Arc<Pixmap>,
+    opaque: bool,
 }
 
 // Editors hold their own Arc while using an image. The shared cache only needs
@@ -63,37 +69,53 @@ impl Resources {
     pub fn load_abs(&self, path: &Path) -> Option<Arc<Pixmap>> {
         {
             let mut cache = self.cache.lock().ok()?;
-            if let Some(i) = cache.iter().rposition(|(key, _)| key == path) {
+            if let Some(i) = cache.iter().rposition(|entry| entry.path == path) {
                 let entry = cache.remove(i);
-                let image = entry.1.clone();
+                let image = entry.pixels.clone();
                 cache.push(entry);
                 return Some(image);
             }
         }
-        let image = Arc::new(load_pixmap(path)?);
+        let (pixels, opaque) = load_pixmap(path)?;
+        let image = Arc::new(pixels);
         let mut bytes = image.data().len();
         if bytes <= CACHE_BYTES {
             let mut cache = self.cache.lock().ok()?;
-            cache.retain(|(key, _)| key != path);
+            cache.retain(|entry| entry.path != path);
             let keep = cache
                 .iter()
                 .rev()
                 .take(63)
-                .take_while(|(_, pm)| {
-                    bytes += pm.data().len();
+                .take_while(|entry| {
+                    bytes += entry.pixels.data().len();
                     bytes <= CACHE_BYTES
                 })
                 .count();
             let excess = cache.len() - keep;
             cache.drain(..excess);
-            cache.push((path.to_owned(), image.clone()));
+            cache.push(CachedImage {
+                path: path.to_owned(),
+                pixels: image.clone(),
+                opaque,
+            });
         }
         Some(image)
     }
 
+    /// Only skip compositing behind the exact image we checked at decode time.
+    /// An evicted image or a different version at the same path takes the full path.
+    pub fn known_opaque(&self, pixels: &Pixmap) -> bool {
+        self.cache.lock().is_ok_and(|cache| {
+            cache
+                .iter()
+                .rev()
+                .any(|entry| entry.opaque && std::ptr::eq(entry.pixels.as_ref(), pixels))
+        })
+    }
+
     /// Picker thumbnails are cached on disk. Don't retain all 55 original wallpapers.
     pub fn thumb(&self, rel: &str, w: u32) -> Option<Pixmap> {
-        let src = load_pixmap(&self.dir.join(rel))?;
+        let (src, _) = load_pixmap(&self.dir.join(rel))?;
         let h = ((w as f32 * src.height() as f32 / src.width() as f32).round() as u32).max(1);
         crate::render::gfx::scaled(&src, w, h)
     }
@@ -148,15 +170,17 @@ fn tip(pm: &Pixmap) -> (f32, f32) {
     )
 }
 
-pub fn load_pixmap(path: &Path) -> Option<Pixmap> {
+fn load_pixmap(path: &Path) -> Option<(Pixmap, bool)> {
     let img = image::open(path).ok()?;
     let alpha = img.color().has_alpha();
     let rgba = img.into_rgba8();
-    if alpha {
-        pixmap_from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+    // Many captures are RGBA PNGs even when every pixel is opaque.
+    if alpha && rgba.pixels().any(|px| px[3] != 255) {
+        let pm = pixmap_from_rgba(rgba.width(), rgba.height(), rgba.into_raw())?;
+        Some((pm, false))
     } else {
         let size = tiny_skia::IntSize::from_wh(rgba.width(), rgba.height())?;
-        Pixmap::from_vec(rgba.into_raw(), size)
+        Some((Pixmap::from_vec(rgba.into_raw(), size)?, true))
     }
 }
 

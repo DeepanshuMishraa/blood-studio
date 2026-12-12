@@ -262,7 +262,7 @@ pub struct Renderer {
     captions: captions::Cache,
     /// Recent backgrounds, newest last. A few, since a paired frame draws up to three.
     bg_cache: Mutex<Vec<(BackgroundKey, SharedBackground)>>,
-    /// The stationary background, shadow and clip behind a flat recording.
+    /// The stationary background, shadow and clip behind a flat, opaque capture.
     flat_cache: Mutex<Option<(FlatKey, Arc<FlatBase>)>>,
     /// Last device render; reused while the pose, size and shadow hold.
     device_cache: Mutex<Option<(ShotKey, Arc<crate::device::Shot>)>>,
@@ -720,17 +720,18 @@ impl Renderer {
             let cam = Cam::new(area, focus, scene.aim, scene.zoom, scene.zoom_amount);
             (area, screen, mockup, cam)
         });
-        // A flat, opaque recording can paint just the visible surround. Other
+        // A flat, opaque capture can paint just the visible surround. Other
         // layouts need the full backdrop before the camera or 3D layer.
         let rot = scene.rotation.unwrap_or(p.zoom.rotation);
         let flat_backdrop = backdrop
-            && p.source.kind == SourceKind::Recording
             && !place.camera_below
             && !place.perspective
             && rot == Rotation3d::ZERO
             && app.browser.chrome == BrowserChrome::None
             && app.scene_shadow.is_none_or(|s| s.overlay)
-            && matches!(&framed, Some((area, _, None, _)) if *area == R::new(0.0, 0.0, wf, hf));
+            && matches!(&framed, Some((area, screen, None, _))
+                if *area == R::new(0.0, 0.0, wf, hf)
+                    && (p.source.kind == SourceKind::Recording || self.assets.known_opaque(screen)));
         let mut canvas = if backdrop && !flat_backdrop {
             (*self.background(app, w, h)?).clone()
         } else {
@@ -907,9 +908,9 @@ impl Renderer {
             10.0 * s * k
         };
 
-        // A recording's frames are opaque, so the device hides the shadow beneath it: only the
+        // An opaque screen hides the shadow beneath it: only the
         // ring outside `hidden` is ever seen. Rounded corners cut at most 0.3r into the rect.
-        let hidden = (p.source.kind == SourceKind::Recording).then(|| {
+        let hidden = (flat_backdrop || p.source.kind == SourceKind::Recording).then(|| {
             let i = 0.3 * radius + 1.0;
             let (x0, y0) = ((dev.x + i).max(0.0).ceil(), (dev.y + i).max(0.0).ceil());
             let (x1, y1) = (
@@ -2905,6 +2906,41 @@ mod tests {
             start(2, 2),
             "top-left slider ends touch the top-left corner"
         );
+    }
+
+    #[test]
+    fn screenshot_zoom_preserves_transparency_and_matches_uncached_compositing() {
+        let r = renderer();
+        let mut p = demo_project();
+        p.appearance.background.fill = Fill::Color(Rgb(17, 28, 51));
+        let mut scene = Scene::still();
+        scene.zoom = 1.13;
+        scene.focus = Some((0.45, 0.6));
+        let draw = |screen: &Pixmap| {
+            r.compose(
+                &p,
+                (420, 236),
+                &Inputs {
+                    screen: Some(screen),
+                    camera: None,
+                    mask: None,
+                },
+                &scene,
+            )
+            .unwrap()
+        };
+        for alpha in [255, 100] {
+            let mut pm = flat(400, 250, [150, 20, 8, 255]);
+            pm.pixels_mut()[125 * 400 + 200] =
+                PremultipliedColorU8::from_rgba(0, 0, 0, alpha).unwrap();
+            let path = std::env::temp_dir().join(format!("cue-{}.png", uuid::Uuid::new_v4()));
+            pm.save_png(&path).unwrap();
+            let decoded = r.assets.load_abs(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(r.assets.known_opaque(&decoded), alpha == 255);
+            assert!(!r.assets.known_opaque(&pm));
+            assert_eq!(draw(&decoded), draw(&pm));
+        }
     }
 
     #[test]
