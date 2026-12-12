@@ -143,6 +143,7 @@ pub struct Session {
     still: Option<Arc<Pixmap>>,
     screen: Option<Fetcher>,
     camera: Option<Fetcher>,
+    camera_probe_failed: Option<std::time::Instant>,
     /// Readers for the held edge frame while a join cross-dissolves, so the live readers keep
     /// streaming instead of seeking back and forth.
     screen_held: Option<Fetcher>,
@@ -215,6 +216,7 @@ pub fn gather(
             still: None,
             screen: None,
             camera: None,
+            camera_probe_failed: None,
             screen_held: None,
             camera_held: None,
             dec_w: 0,
@@ -311,7 +313,14 @@ pub fn gather(
                 s.dec_w = dec_w;
             }
             let (sc, src_t) = timeline::scene_at(p, &s.tracks, t);
-            if p.source.has_camera && sc.camera_visible && s.camera.is_none() {
+            // A missing or unreadable camera must not start ffprobe once per
+            // playback frame. Allow a restored file to become visible again.
+            if p.source.has_camera
+                && sc.camera_visible
+                && s.camera.is_none()
+                && s.camera_probe_failed
+                    .is_none_or(|when| when.elapsed().as_secs() >= 1)
+            {
                 s.camera = media::probe(&store::camera_video(dir)).ok().map(|cp| {
                     let cw = cp.width.min(640);
                     let ch = (cw as f32 * cp.height as f32 / cp.width as f32).round() as u32;
@@ -325,6 +334,7 @@ pub fn gather(
                     .probed(&cp)
                 });
                 s.camera_held = s.camera.as_ref().map(Fetcher::sibling);
+                s.camera_probe_failed = s.camera.is_none().then(std::time::Instant::now);
             }
             let held = p.join_at(t).map(|j| j.held());
             let (Some(fetch), Some(fetch_held)) = (s.screen.as_mut(), s.screen_held.as_mut())

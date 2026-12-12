@@ -1272,29 +1272,28 @@ pub fn rgba_to_yuv420(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h + 2 * cw * ch];
     let (y_plane, rest) = out.split_at_mut(w * h);
     let (u_plane, v_plane) = rest.split_at_mut(cw * ch);
-    let luma = |r: i32, g: i32, b: i32| {
-        ((11966 * r + 40254 * g + 4064 * b + (16 << 16) + 32768) >> 16) as u8
-    };
-    for cy in 0..ch {
-        let (r0, r1) = (
-            &src[cy * 2 * w * 4..][..w * 4],
-            &src[(cy * 2 + 1) * w * 4..][..w * 4],
-        );
-        for cx in 0..cw {
-            let (mut rs, mut gs, mut bs) = (0, 0, 0);
-            for (row, dy) in [(r0, 0), (r1, 1)] {
-                for dx in 0..2 {
-                    let p = &row[(cx * 2 + dx) * 4..][..3];
-                    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-                    y_plane[(cy * 2 + dy) * w + cx * 2 + dx] = luma(r, g, b);
-                    (rs, gs, bs) = (rs + r, gs + g, bs + b);
-                }
-            }
+    // Independent, contiguous passes let the compiler vectorize the luma
+    // calculation without gathering or scattering into two different rows.
+    for (p, y) in src.as_chunks::<4>().0.iter().zip(y_plane) {
+        let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        *y = ((11966 * r + 40254 * g + 4064 * b + (16 << 16) + 32768) >> 16) as u8;
+    }
+    if cw == 0 {
+        return out;
+    }
+    let planes = u_plane
+        .chunks_exact_mut(cw)
+        .zip(v_plane.chunks_exact_mut(cw));
+    for (rows, (u, v)) in src.chunks_exact(w * 8).zip(planes) {
+        let (top, bottom) = rows.split_at(w * 4);
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for ((a, b), (u, v)) in pairs.zip(u.iter_mut().zip(v)) {
+            let sum = |k: usize| a[k] as i32 + a[k + 4] as i32 + b[k] as i32 + b[k + 4] as i32;
+            let (rs, gs, bs) = (sum(0), sum(1), sum(2));
             // Sums of four pixels: divide by 4 inside the fixed-point shift.
-            let u = (-6596 * rs - 22189 * gs + 28784 * bs + (128 << 18) + (1 << 17)) >> 18;
-            let v = (28784 * rs - 26145 * gs - 2639 * bs + (128 << 18) + (1 << 17)) >> 18;
-            u_plane[cy * cw + cx] = u.clamp(0, 255) as u8;
-            v_plane[cy * cw + cx] = v.clamp(0, 255) as u8;
+            // For 8-bit channels both results are in the video range 16..=240.
+            *u = ((-6596 * rs - 22189 * gs + 28784 * bs + (128 << 18) + (1 << 17)) >> 18) as u8;
+            *v = ((28784 * rs - 26145 * gs - 2639 * bs + (128 << 18) + (1 << 17)) >> 18) as u8;
         }
     }
     out
