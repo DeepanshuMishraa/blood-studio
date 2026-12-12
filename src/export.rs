@@ -1776,8 +1776,9 @@ mod tests {
             }),
             ..Music::new("m.mp3".into(), Level::FULL, 5.0)
         };
-        assert_eq!(m.file_pos(3.0, 60.0), 13.0);
-        assert_eq!(m.file_pos(12.0, 60.0), 12.0, "wraps inside the range");
+        let range = m.playback_range(60.0);
+        assert_eq!(range.file_pos(3.0), 13.0);
+        assert_eq!(range.file_pos(12.0), 12.0, "wraps inside the range");
     }
 
     #[test]

@@ -220,12 +220,15 @@ impl Editor {
                     .overflow_y_scroll()
                     .child(
                         // A new panel settles in: a short fade with a slight rise.
-                        div().child(self.inspector(cx)).with_animation(
-                            ("panel-in", self.panel as usize),
-                            Animation::new(Duration::from_millis(220))
-                                .with_easing(ease_out_quint()),
-                            |d, t| d.opacity(t).mt(px(8. * (1. - t))),
-                        ),
+                        div()
+                            .when(self.transcript_open(), |d| d.h_full())
+                            .child(self.inspector(cx))
+                            .with_animation(
+                                ("panel-in", self.panel as usize),
+                                Animation::new(Duration::from_millis(220))
+                                    .with_easing(ease_out_quint()),
+                                |d, t| d.opacity(t).mt(px(8. * (1. - t))),
+                            ),
                     ),
             );
         // Nothing clips the sheet: a clip cut its soft shadow into a hard dark box at the
@@ -455,9 +458,9 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let deck = if self.has_timeline() {
-            self.timeline(window, cx).into_any_element()
+            self.timeline(cx).into_any_element()
         } else {
             self.tool_bar(cx).into_any_element()
         };

@@ -42,7 +42,11 @@ impl Editor {
             Panel::Pair => self.pair_panel(cx).into_any_element(),
             Panel::Layout => self.layout_panel(cx).into_any_element(),
         };
-        v_flex().gap(px(18.)).child(body).into_any_element()
+        v_flex()
+            .gap(px(18.))
+            .when(self.transcript_open(), |d| d.h_full())
+            .child(body)
+            .into_any_element()
     }
 
     // ------------------------------------------------------------ zoom

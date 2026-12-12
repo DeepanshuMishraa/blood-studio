@@ -418,6 +418,7 @@ pub struct Editor {
     pub caption_editing: bool,
     pub caption_menu: bool,
     pub caption_search: Entity<gpui_kit::component::input::InputState>,
+    pub(super) transcript_rows: OnceCell<super::captions_panel::TranscriptRows>,
     pub caption_name: Entity<gpui_kit::component::input::InputState>,
     /// The transcript edit dialog is open; `Some(reason)` when the last save was refused.
     pub transcript_edit: Option<Option<String>>,
@@ -501,11 +502,16 @@ impl Editor {
                 }
             }),
         );
-        subs.push(cx.subscribe_in(&caption_search, window, |_, _, ev, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        }));
+        subs.push(
+            cx.subscribe_in(&caption_search, window, |this, _, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    if let Some(rows) = this.transcript_rows.get_mut() {
+                        rows.hits.take();
+                    }
+                    cx.notify();
+                }
+            }),
+        );
         let hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#FFFFFF"));
         let crop_w_input = cx.new(|cx| InputState::new(window, cx));
         let crop_h_input = cx.new(|cx| InputState::new(window, cx));
@@ -666,6 +672,7 @@ impl Editor {
             caption_editing: false,
             caption_menu: false,
             caption_search,
+            transcript_rows: OnceCell::new(),
             caption_name,
             transcript_edit: None,
             transcript_input,
@@ -784,6 +791,8 @@ impl Editor {
                 project: self.project.clone(),
                 text: old.text.clone(),
             }));
+        } else {
+            self.transcript_rows.take();
         }
         if self.drag.is_some() {
             // A gesture can send hundreds of moves. Checkpoint long drags, then

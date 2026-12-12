@@ -19,6 +19,60 @@ const TL_INSET: f32 = 12.0;
 const MIN_PPS: f32 = 20.0;
 const MAX_PPS: f32 = 800.0;
 
+// Reveal only requests its child's layout while opening, open or closing.
+// Building the tracks here lets a folded deck skip all clip and ruler work.
+#[derive(IntoElement)]
+struct TimelineTracks(WeakEntity<Editor>);
+
+impl RenderOnce for TimelineTracks {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0
+            .update(cx, |ed, cx| {
+                ed.timeline_tracks(window, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// Indices of evenly spaced samples intersecting the viewport. Keep the original
+/// indices so scrolling never shifts the ruler or changes a waveform's buckets.
+fn visible_samples(x: f32, step: f32, count: usize, width: f32) -> std::ops::Range<usize> {
+    let first = (-x / step).floor() as usize;
+    let end = ((width - x) / step).ceil() as usize;
+    first.min(count)..end.min(count)
+}
+
+/// Paint the visible bars in one element. A zoomed-in hour of audio can have
+/// nearly a million bars, regardless of how few fit in the window.
+fn waveform(
+    width: f32,
+    height: f32,
+    max_bar: f32,
+    color: Hsla,
+    level: impl Fn(usize, usize) -> f32 + 'static,
+) -> AnyElement {
+    const STEP: f32 = 3.0;
+    let count = (width / STEP).floor() as usize;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let clip = window.content_mask().bounds;
+            let x = f32::from(bounds.origin.x - clip.origin.x);
+            for i in visible_samples(x, STEP, count, f32::from(clip.size.width)) {
+                let h = (level(i, count) * max_bar).max(1.5);
+                let bar = Bounds::new(
+                    bounds.origin + point(px(i as f32 * STEP), px((height - h) / 2.0)),
+                    size(px(2.), px(h)),
+                );
+                window.paint_quad(fill(bar, color).corner_radii(px(1.)));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
+}
+
 pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
@@ -36,7 +90,20 @@ pub fn split_timecode(t: f64) -> (String, String) {
 
 #[cfg(test)]
 mod timecode_tests {
-    use super::{fmt_time, split_timecode};
+    use super::{fmt_time, split_timecode, visible_samples};
+
+    #[test]
+    fn visible_bars_keep_their_bucket_at_fractional_and_extreme_scroll() {
+        assert_eq!(visible_samples(-4.5, 3., 20, 9.), 1..5);
+        assert_eq!(visible_samples(-6., 3., 20, 9.), 2..5);
+        assert_eq!(visible_samples(10., 3., 20, 9.), 0..0);
+        assert_eq!(visible_samples(-60., 3., 20, 9.), 20..20);
+        assert_eq!(visible_samples(-12., 3., 0, 9.), 0..0);
+        assert_eq!(
+            visible_samples(-1_200_000., 3., 960_000, 1200.),
+            400_000..400_400
+        );
+    }
 
     #[test]
     fn split_keeps_every_character_and_puts_tenths_last() {
@@ -458,7 +525,9 @@ impl Editor {
     }
 
     fn begin_tl(&mut self, d: TlDrag, cx: &mut Context<Self>) {
-        self.snapshot_for_undo();
+        if !matches!(d, TlDrag::Playhead) {
+            self.snapshot_for_undo();
+        }
         self.tl_hover = None;
         self.drag = Some(Drag::Timeline(d));
         cx.notify();
@@ -779,14 +848,37 @@ impl Editor {
             .child(h_flex().flex_1().justify_end().child(scale))
     }
 
-    pub fn timeline(
+    pub fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tray = div()
+            .mx(px(8.))
+            .mt(px(8.))
+            .rounded(px(R_SHEET - 8.))
+            .sunken()
+            .overflow_hidden()
+            .child(TimelineTracks(cx.weak_entity()));
+        div().w_full().flex_none().px(px(12.)).pb(px(12.)).child(
+            v_flex()
+                .relative()
+                .w_full()
+                .rounded(px(R_SHEET))
+                .floating(PANEL)
+                .child(reveal("deck-tray", !self.deck_collapsed, tray))
+                .child(self.deck_footer(cx)),
+        )
+    }
+
+    fn timeline_tracks(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let total = self.out_duration();
         let pps = self.tl_px_per_sec;
-        let toolbar = self.deck_footer(cx);
+        let lookup = self.project.out_time_lookup();
+        let src_to_out = |t| lookup(t).unwrap_or(t);
+        // The viewport is an upper bound even on the first layout or during a resize.
+        let width = f32::from(window.viewport_size().width);
+        let visible = |x: f32, w: f32| x < width + 24.0 && x + w.max(10.) > -24.0;
 
         // Ruler ticks.
         let step = if pps > 240.0 {
@@ -799,7 +891,14 @@ impl Editor {
             5.0
         };
         let n_ticks = (total / step).ceil() as usize + 1;
-        let ticks = (0..n_ticks).map(|i| {
+        // Include half a label on either side.
+        let tick_range = visible_samples(
+            self.x_of(0.0) + 20.,
+            step as f32 * pps,
+            n_ticks,
+            width + 40.,
+        );
+        let ticks = tick_range.map(|i| {
             let t = i as f64 * step;
             let x = self.x_of(t);
             let label = if step < 1.0 {
@@ -835,8 +934,8 @@ impl Editor {
             .iter()
             .enumerate()
             .filter_map(|(i, b)| {
-                let (s, e) = (self.src_to_out(b.start), self.src_to_out(b.end));
-                if e <= s {
+                let (s, e) = (src_to_out(b.start), src_to_out(b.end));
+                if e <= s || !visible(self.x_of(s), (e - s) as f32 * pps) {
                     return None;
                 }
                 Some(self.clip_el(
@@ -878,40 +977,46 @@ impl Editor {
             .filter(|(_, b)| b.to.is_some())
             .flat_map(|(i, b)| {
                 [KeyframeSide::Start, KeyframeSide::End].map(|side| {
-                    let x = self.x_of(self.src_to_out(crate::timeline::keyframe_time(b, side)));
+                    let x = self.x_of(src_to_out(crate::timeline::keyframe_time(b, side)));
+                    if !visible(x, 0.) {
+                        return None;
+                    }
                     let on = matches!(self.sel, Some(Sel::Zoom(x)) if x == i)
                         && self.keyframe_side(i) == side;
                     let size = if on { 11.0 } else { 9.0 };
-                    div()
-                        .id(("zoom-key", i * 2 + side as usize))
-                        .absolute()
-                        .left(px(x - 7.))
-                        .bottom(px(5.))
-                        .size(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon(
-                            "keyframe-fill",
-                            size,
-                            if on { 0xffffff } else { 0xfff3d6 },
-                        ))
-                        .opacity(if on { 1.0 } else { 0.75 })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                // A keyframe is not a grab handle for moving the block.
-                                cx.stop_propagation();
-                                haptic::tap();
-                                this.sel = Some(Sel::Zoom(i));
-                                this.panel = Panel::Zoom;
-                                this.drawer_open = true;
-                                this.pick_keyframe(i, side, cx);
-                            }),
-                        )
+                    Some(
+                        div()
+                            .id(("zoom-key", i * 2 + side as usize))
+                            .absolute()
+                            .left(px(x - 7.))
+                            .bottom(px(5.))
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon(
+                                "keyframe-fill",
+                                size,
+                                if on { 0xffffff } else { 0xfff3d6 },
+                            ))
+                            .opacity(if on { 1.0 } else { 0.75 })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    // A keyframe is not a grab handle for moving the block.
+                                    cx.stop_propagation();
+                                    haptic::tap();
+                                    this.sel = Some(Sel::Zoom(i));
+                                    this.panel = Panel::Zoom;
+                                    this.drawer_open = true;
+                                    this.pick_keyframe(i, side, cx);
+                                }),
+                            ),
+                    )
                 })
             })
+            .flatten()
             .collect::<Vec<_>>();
         // Text clips.
         let texts = self
@@ -919,28 +1024,15 @@ impl Editor {
             .annotations
             .iter()
             .filter_map(|a| {
-                a.time.map(|t| {
-                    (
-                        a.id,
-                        t,
-                        matches!(&a.kind, AnnotationKind::Text { text, .. } if !text.is_empty()),
-                    )
-                })
+                let (s, e) = a.time?;
+                visible(self.x_of(s), (e - s) as f32 * pps).then_some((a, s, e))
             })
-            .map(|(id, (s, e), _)| {
-                let label = self
-                    .project
-                    .annotations
-                    .iter()
-                    .find(|a| a.id == id)
-                    .and_then(|a| {
-                        if let AnnotationKind::Text { text, .. } = &a.kind {
-                            Some(format!("{:.1}s  {}", e - s, text))
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_default();
+            .map(|(a, s, e)| {
+                let id = a.id;
+                let label = match &a.kind {
+                    AnnotationKind::Text { text, .. } => format!("{:.1}s  {}", e - s, text),
+                    _ => String::new(),
+                };
                 self.clip_el(
                     ("text", id as usize),
                     self.x_of(s),
@@ -971,6 +1063,7 @@ impl Editor {
             .clips
             .iter()
             .enumerate()
+            .filter(|(_, cl)| visible(self.x_of(cl.start), (cl.end - cl.start) as f32 * pps))
             .map(|(i, cl)| {
                 self.clip_el(
                     ("clip", i),
@@ -1008,26 +1101,20 @@ impl Editor {
             let sel = matches!(self.sel, Some(Sel::Segment(x)) if x == i);
             let x = self.x_of(acc);
             let w = (len as f32 * pps).max(8.0);
+            acc += len;
+            if !visible(x, w) {
+                continue;
+            }
             let still = !self.is_video();
             // Recordings with sound show their waveform; silent ones stay a plain bar.
             let wave = self.audio_peaks.clone().filter(|_| !still).map(|peaks| {
-                const STEP: f32 = 3.0;
-                let n = (w / STEP).floor().max(0.0) as usize;
+                let start = s.start;
                 let span = s.end - s.start;
-                let bars = (0..n).map(move |k| {
-                    let a = s.start + span * (k as f64 / n as f64);
-                    let b = s.start + span * ((k + 1) as f64 / n as f64);
-                    let h = (peaks.level(a, b) * (BAR_H - 14.0)).max(1.5);
-                    div()
-                        .absolute()
-                        .left(px(k as f32 * STEP))
-                        .top(px((BAR_H - h) / 2.0))
-                        .w(px(2.))
-                        .h(px(h))
-                        .rounded_full()
-                        .bg(ca(0xffffff40))
-                });
-                div().absolute().size_full().children(bars)
+                waveform(w, BAR_H, BAR_H - 14., ca(0xffffff40), move |k, n| {
+                    let a = start + span * (k as f64 / n as f64);
+                    let b = start + span * ((k + 1) as f64 / n as f64);
+                    peaks.level(a, b)
+                })
             });
             seg_els.push(
                 div()
@@ -1147,7 +1234,6 @@ impl Editor {
                         }),
                     ),
             );
-            acc += len;
         }
 
         // Music clips, on their own track under the video.
@@ -1156,39 +1242,23 @@ impl Editor {
         let music_peaks = music.and_then(|m| {
             let (file, peaks) = self.music_peaks.as_ref()?;
             let secs = self.music_secs()?;
-            (*file == m.file && secs > 0.0).then(|| (peaks.clone(), secs))
+            (*file == m.file && secs > 0.0).then(|| (peaks.clone(), m.playback_range(secs)))
         });
         let music_els = music
             .map(|m| m.audible(total))
             .unwrap_or_default()
             .into_iter()
             .enumerate()
+            .filter(|(_, mc)| visible(self.x_of(mc.start), mc.len() as f32 * pps))
             .map(|(i, mc)| {
                 let w = (mc.len() as f32 * pps).max(10.0);
                 // The file's envelope under the clip, wrapping where the music loops.
-                let song = music.cloned();
-                let wave = music_peaks.clone().zip(song).map(|((peaks, secs), song)| {
-                    const STEP: f32 = 3.0;
-                    let n = (w / STEP).floor().max(0.0) as usize;
-                    let per_bar = mc.file_len() / n.max(1) as f64;
-                    let bar_h = ROW_H - 4.0 - 10.0;
-                    let bars = (0..n).map(move |k| {
-                        let a = song.file_pos(mc.offset + per_bar * k as f64, secs);
-                        let h = (peaks.level(a, a + per_bar) * bar_h).max(1.5);
-                        div()
-                            .absolute()
-                            .left(px(k as f32 * STEP))
-                            .top(px((ROW_H - 4.0 - h) / 2.0))
-                            .w(px(2.))
-                            .h(px(h))
-                            .rounded_full()
-                            .bg(ca(0xffffff38))
-                    });
-                    div()
-                        .absolute()
-                        .size_full()
-                        .children(bars)
-                        .into_any_element()
+                let wave = music_peaks.clone().map(|(peaks, range)| {
+                    waveform(w, ROW_H - 4., ROW_H - 14., ca(0xffffff38), move |k, n| {
+                        let per_bar = mc.file_len() / n as f64;
+                        let a = range.file_pos(mc.offset + per_bar * k as f64);
+                        peaks.level(a, a + per_bar)
+                    })
                 });
                 let label = if (mc.speed - 1.0).abs() < 0.005 {
                     format!("{:.1}s", mc.len())
@@ -1225,13 +1295,13 @@ impl Editor {
             .filter(|_| self.tl_tool == TlTool::Select && self.drag.is_none())
             .and_then(|t| {
                 let src = self.out_to_src(t);
-                let end = self.src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
+                let end = src_to_out((src + NEW_ZOOM_LEN).min(self.project.source.duration));
                 let overlaps = self
                     .project
                     .zoom
                     .blocks
                     .iter()
-                    .any(|b| self.src_to_out(b.start) < end && self.src_to_out(b.end) > t);
+                    .any(|b| src_to_out(b.start) < end && src_to_out(b.end) > t);
                 (end - t > 0.3 && !overlaps).then(|| {
                     let w = (end - t) as f32 * pps;
                     // What a click here adds: a block that zooms, pans and tilts.
@@ -1259,12 +1329,19 @@ impl Editor {
         let has_texts = self.project.annotations.iter().any(|a| a.time.is_some());
         let has_clips = !self.project.camera.clips.is_empty();
         // Caption lines as chips; the one under the playhead lights up. Click one to jump to it.
-        let caption_lines = crate::captions::lines(&self.project);
+        let caption_lines = self
+            .project
+            .captions
+            .transcript
+            .as_ref()
+            .map(|_| self.snapshot().text.captions.as_slice())
+            .unwrap_or_default();
         let has_captions = !caption_lines.is_empty();
         let playhead = self.playhead;
         let caption_chips: Vec<_> = caption_lines
-            .into_iter()
+            .iter()
             .enumerate()
+            .filter(|(_, l)| visible(self.x_of(l.start), (l.end - l.start) as f32 * pps))
             .map(|(i, l)| {
                 let x = self.x_of(l.start);
                 let w = (self.x_of(l.end) - x - 3.0).max(6.0);
@@ -1455,22 +1532,25 @@ impl Editor {
                 div()
                     .relative()
                     .size_full()
-                    .when(ghost.is_none() && blocks.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(TL_INSET))
-                                .right_0()
-                                .top(px(2.))
-                                .bottom(px(2.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(T_SMALL))
-                                .text_color(c(FAINT))
-                                .child("Click or drag to add motion effects"),
-                        )
-                    })
+                    .when(
+                        ghost.is_none() && self.project.zoom.blocks.is_empty(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(TL_INSET))
+                                    .right_0()
+                                    .top(px(2.))
+                                    .bottom(px(2.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(T_SMALL))
+                                    .text_color(c(FAINT))
+                                    .child("Click or drag to add motion effects"),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id("effects-bg")
@@ -1646,30 +1726,7 @@ impl Editor {
                     })),
             );
 
-        // The deck: an island at the foot of the stage. The tracks sit in a tray cut into it,
-        // so clips read as tabs laid in a tray, and the controls ride underneath like a
-        // console's front edge.
-        div().w_full().flex_none().px(px(12.)).pb(px(12.)).child(
-            v_flex()
-                .relative()
-                .w_full()
-                .rounded(px(R_SHEET))
-                .floating(PANEL)
-                // Folding the deck tucks the tracks away and keeps the transport row, giving the
-                // canvas the room; the tray grows back in when it unfolds.
-                .child(reveal(
-                    "deck-tray",
-                    !self.deck_collapsed,
-                    div()
-                        .mx(px(8.))
-                        .mt(px(8.))
-                        .rounded(px(R_SHEET - 8.))
-                        .sunken()
-                        .overflow_hidden()
-                        .child(tracks),
-                ))
-                .child(toolbar),
-        )
+        tracks
     }
 
     #[allow(clippy::too_many_arguments)]

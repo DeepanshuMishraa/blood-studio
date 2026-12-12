@@ -695,6 +695,15 @@ impl SongRange {
         self.end - self.start
     }
 
+    /// File second heard after `t` seconds, wrapping at the chosen range's end.
+    pub fn file_pos(self, t: f64) -> f64 {
+        if self.len() <= 0.0 {
+            self.start
+        } else {
+            self.start + t.rem_euclid(self.len())
+        }
+    }
+
     /// The range clamped into a file `secs` long and at least `MIN_LEN` wide. `None` when it
     /// covers the whole file, which is the same as having no range.
     pub fn fit(start: f64, end: f64, secs: f64) -> Option<SongRange> {
@@ -764,17 +773,18 @@ impl Music {
         }
     }
 
-    /// File second heard `t` seconds into the song, for a file `secs` long: inside the chosen
-    /// range, wrapping where it loops.
-    pub fn file_pos(&self, t: f64, secs: f64) -> f64 {
-        let (a, len) = match self.range {
-            Some(r) => (r.start, r.len().min(secs - r.start)),
-            None => (0.0, secs),
-        };
-        if len <= 0.0 {
-            return a;
+    /// The range every clip loops over, independent of the clip list.
+    pub fn playback_range(&self, secs: f64) -> SongRange {
+        match self.range {
+            Some(r) => SongRange {
+                start: r.start,
+                end: r.end.min(secs),
+            },
+            None => SongRange {
+                start: 0.0,
+                end: secs,
+            },
         }
-        a + t.rem_euclid(len)
     }
 
     /// The clips as heard in a video `total` seconds long: cut off at the end, those past it

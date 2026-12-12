@@ -13,12 +13,49 @@ use crate::project::Rgb;
 use crate::settings::AppSettings;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
+use std::cell::OnceCell;
+use std::ops::Range;
 use std::time::Duration;
 
 /// Background of a style preview: a dark screen, as captions usually sit on video.
 const PREVIEW_WELL: u32 = 0x303034;
 
+/// Keep search, wrapping groups and output times out of the playback loop.
+/// An unpunctuated transcript can be one paragraph many thousands of words long.
+pub(super) struct TranscriptRows {
+    rows: Vec<Range<usize>>,
+    times: Vec<(Option<f64>, Option<f64>)>,
+    pub(super) hits: OnceCell<Vec<usize>>,
+    list: ListState,
+}
+
+impl TranscriptRows {
+    fn new(t: &crate::captions::Transcript, p: &crate::project::Project) -> Self {
+        let rows: Vec<_> = t
+            .paragraphs()
+            .into_iter()
+            .flat_map(|r| {
+                let end = r.end;
+                r.step_by(128).map(move |i| i..(i + 128).min(end))
+            })
+            .collect();
+        let out = p.out_time_lookup();
+        Self {
+            list: ListState::new(rows.len(), ListAlignment::Top, px(120.)),
+            rows,
+            times: t.words.iter().map(|w| (out(w.start), out(w.end))).collect(),
+            hits: OnceCell::new(),
+        }
+    }
+}
+
 impl Editor {
+    pub(super) fn transcript_open(&self) -> bool {
+        self.panel == Panel::Captions
+            && self.caption_tab == CaptionTab::Transcript
+            && self.project.captions.transcript.is_some()
+    }
+
     pub fn captions_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tab = self.caption_tab;
         let tabs = self.segmented_gated(
@@ -44,7 +81,11 @@ impl Editor {
             CaptionTab::Style if self.caption_editing => self.style_editor(cx),
             CaptionTab::Style => self.style_list(cx),
         };
-        v_flex().gap_4().child(tabs).child(body)
+        v_flex()
+            .gap_4()
+            .when(self.transcript_open(), |d| d.h_full())
+            .child(tabs)
+            .child(body)
     }
 
     // ------------------------------------------------------------ transcript
@@ -54,48 +95,22 @@ impl Editor {
             return self.transcript_status(cx);
         };
         let query = self.caption_search.read(cx).value().to_string();
-        let matches = t.search(&query);
+        let view = self
+            .transcript_rows
+            .get_or_init(|| TranscriptRows::new(t, &self.project));
+        let matches = view.hits.get_or_init(|| t.search(&query));
         // The word under the playhead.
-        let active = t.words.iter().position(|w| {
-            match (self.project.out_time(w.start), self.project.out_time(w.end)) {
-                (Some(a), Some(b)) => self.playhead >= a && self.playhead < b.max(a + 0.05),
-                _ => false,
-            }
+        let active = view.times.iter().position(|&time| match time {
+            (Some(a), Some(b)) => self.playhead >= a && self.playhead < b.max(a + 0.05),
+            _ => false,
         });
-        let paragraphs = t.paragraphs().into_iter().map(|range| {
-            h_flex()
-                .flex_wrap()
-                .gap_x(px(3.))
-                .gap_y(px(2.))
-                .children(range.map(|i| {
-                    let w = &t.words[i];
-                    let start = w.start;
-                    let cut = self.project.out_time(start).is_none();
-                    let on = active == Some(i);
-                    let hit = matches.contains(&i);
-                    div()
-                        .id(("cap-word", i))
-                        .relative()
-                        .px(px(2.))
-                        .rounded(px(4.))
-                        .text_size(px(T_BODY))
-                        .line_height(px(20.))
-                        .text_color(c(if cut { FAINT } else { TEXT }))
-                        .when(cut, |d| d.line_through())
-                        .when(hit, |d| d.bg(ca(0xffd43b40)))
-                        .when(on, |d| d.bg(ca((SIGNAL << 8) | 0x26)).text_color(c(SIGNAL)))
-                        .cursor_pointer()
-                        .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff1f))))
-                        .child(w.text.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(o) = this.project.out_time(start) {
-                                haptic::tap();
-                                this.seek(o, cx);
-                            }
-                        }))
-                }))
-        });
-        let paragraphs: Vec<_> = paragraphs.collect();
+        let paragraphs = list(
+            view.list.clone(),
+            cx.processor(move |this, row, _, cx| this.transcript_row(row, active, cx)),
+        )
+        .w_full()
+        .flex_1()
+        .min_h(px(100.));
         let more = div()
             .id("caption-more")
             .relative()
@@ -128,7 +143,6 @@ impl Editor {
                 .child(icon(glyph, 13.0, MUTED))
                 .child(div().text_size(px(T_BODY)).text_color(c(TEXT)).child(label))
         };
-        let text = t.text();
         let menu = v_flex()
             .p(px(4.))
             .rounded(px(R_CONTROL))
@@ -136,7 +150,8 @@ impl Editor {
             .child(menu_row("cap-copy", "copy", "Copy transcript").on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.caption_menu = false;
-                    match crate::clipboard::copy_string(&text) {
+                    let Some(transcript) = &this.project.captions.transcript else { return };
+                    match crate::clipboard::copy_string(&transcript.text()) {
                         Ok(()) => this.toast_ok("Transcript copied".into(), cx),
                         Err(e) => this.toast(
                             format!("Couldn't copy the transcript: {e}. It's still here in Captions."),
@@ -171,6 +186,8 @@ impl Editor {
         let busy = matches!(self.transcribing, Transcribing::Running(_));
         v_flex()
             .gap_3()
+            .flex_1()
+            .min_h_0()
             .child(self.toggle_row(
                 "captions-visible",
                 "Show captions",
@@ -194,10 +211,63 @@ impl Editor {
                     n => format!("{n} matches"),
                 }))
             })
-            .child(v_flex().gap_3().children(paragraphs))
+            .child(paragraphs)
             .child(note(
                 "Click a word to jump there. Words in cut parts of the video are struck through.",
             ))
+            .into_any_element()
+    }
+
+    fn transcript_row(
+        &self,
+        row: usize,
+        active: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(view) = self.transcript_rows.get() else {
+            return div().into_any_element();
+        };
+        let Some(t) = &self.project.captions.transcript else {
+            return div().into_any_element();
+        };
+        let Some(range) = view.rows.get(row) else {
+            return div().into_any_element();
+        };
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_x(px(3.))
+            .gap_y(px(2.))
+            .pb_3()
+            .children(range.clone().map(|i| {
+                let start = view.times[i].0;
+                let cut = start.is_none();
+                let on = active == Some(i);
+                let hit = view
+                    .hits
+                    .get()
+                    .is_some_and(|hits| hits.binary_search(&i).is_ok());
+                div()
+                    .id(("cap-word", i))
+                    .relative()
+                    .px(px(2.))
+                    .rounded(px(4.))
+                    .text_size(px(T_BODY))
+                    .line_height(px(20.))
+                    .text_color(c(if cut { FAINT } else { TEXT }))
+                    .when(cut, |d| d.line_through())
+                    .when(hit, |d| d.bg(ca(0xffd43b40)))
+                    .when(on, |d| d.bg(ca((SIGNAL << 8) | 0x26)).text_color(c(SIGNAL)))
+                    .cursor_pointer()
+                    .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff1f))))
+                    .child(t.words[i].text.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(o) = start {
+                            haptic::tap();
+                            this.seek(o, cx);
+                        }
+                    }))
+            }))
             .into_any_element()
     }
 
