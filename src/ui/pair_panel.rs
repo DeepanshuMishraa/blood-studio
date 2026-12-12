@@ -78,11 +78,23 @@ impl Editor {
 
     fn open_pair_list(&mut self, cx: &mut Context<Self>) {
         let me = self.dir.clone();
-        self.pair_choices = store::list().into_iter().filter(|c| c.dir != me).collect();
-        // Show each capture as last edited, not as it was when first thumbnailed.
-        super::library::refresh_thumbs(self.pair_choices.iter().map(|c| c.dir.clone()), cx);
-        self.pair_picking = true;
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let choices = cx
+                .background_spawn(async move {
+                    store::list().into_iter().filter(|c| c.dir != me).collect()
+                })
+                .await;
+            let _ = this.update(cx, |ed, cx| {
+                if ed.panel != Panel::Pair {
+                    return;
+                }
+                ed.pair_choices = choices;
+                super::library::refresh_thumbs(ed.pair_choices.iter().map(|c| c.dir.clone()), cx);
+                ed.pair_picking = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Pair with the capture in `dir`. A first pairing also picks a frame shape that suits the

@@ -4,10 +4,13 @@ use crate::cursor::CursorTrack;
 use crate::media::{self, MediaError};
 use crate::project::*;
 use chrono::{DateTime, Local};
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
     pub dir: PathBuf,
     pub name: String,
@@ -70,34 +73,72 @@ pub fn load(dir: &Path) -> Result<Project, String> {
     })
 }
 
+/// Keep only the card metadata. A full project can contain hours of words and
+/// keystrokes. The inode changes even for a same-size atomic save within one tick.
+#[derive(PartialEq)]
+struct Revision {
+    inode: u64,
+    modified: SystemTime,
+    len: u64,
+}
+
+#[derive(Default)]
+struct Index(HashMap<PathBuf, (Revision, Capture)>);
+
+impl Index {
+    fn scan(&mut self, root: &Path) -> Vec<Capture> {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return vec![];
+        };
+        let mut next = HashMap::with_capacity(self.0.len());
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let Ok(meta) = std::fs::metadata(project_path(&dir)) else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let revision = Revision {
+                inode: meta.ino(),
+                modified,
+                len: meta.len(),
+            };
+            let card = if let Some((_, card)) = self.0.remove(&dir).filter(|(r, _)| *r == revision)
+            {
+                card
+            } else {
+                let Ok(p) = load(&dir) else { continue };
+                let Ok(created) = entry
+                    .metadata()
+                    .and_then(|m| m.created().or_else(|_| m.modified()))
+                else {
+                    continue;
+                };
+                Capture {
+                    dir: dir.clone(),
+                    duration: (p.source.kind == SourceKind::Recording).then(|| p.out_duration()),
+                    name: p.name,
+                    kind: p.source.kind,
+                    created,
+                }
+            };
+            next.insert(dir, (revision, card));
+        }
+        self.0 = next;
+        let mut cards: Vec<_> = self.0.values().map(|(_, c)| c.clone()).collect();
+        cards.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.dir.cmp(&b.dir)));
+        cards
+    }
+}
+
+/// Shared by the library, pair picker and MCP. Call on a worker thread.
 pub fn list() -> Vec<Capture> {
-    let Ok(rd) = std::fs::read_dir(root()) else {
-        return vec![];
-    };
-    let mut out: Vec<Capture> = rd
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let dir = e.path();
-            let p = load(&dir).ok()?;
-            let created = e
-                .metadata()
-                .ok()?
-                .created()
-                .or_else(|_| e.metadata().and_then(|m| m.modified()))
-                .ok()?;
-            let duration = (p.source.kind == SourceKind::Recording).then(|| p.out_duration());
-            Some(Capture {
-                dir,
-                name: p.name,
-                kind: p.source.kind,
-                created,
-                duration,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| b.created.cmp(&a.created));
-    out
+    static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(Mutex::default);
+    INDEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .scan(&root())
 }
 
 pub fn delete(dir: &Path) -> std::io::Result<()> {
@@ -298,6 +339,49 @@ pub fn relative_age(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_observes_atomic_replacements_and_forgets_deleted_and_invalid_captures() {
+        let base = std::env::temp_dir().join(format!("cue-index-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("recording");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = import_screenshot(&dir, 640, 480, Framing::Bare).unwrap();
+        p.source.kind = SourceKind::Recording;
+        p.name = "first".into();
+        p.segments.push(Segment {
+            start: 1.,
+            end: 9.,
+            speed: 1.,
+            hide_cursor: false,
+        });
+        save(&dir, &p).unwrap();
+        let mut index = Index::default();
+        let first = index.scan(&base);
+        assert_eq!(first[0].duration, Some(8.));
+        assert_eq!(index.scan(&base), first);
+        let path = project_path(&dir);
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        p.name = "other".into();
+        p.segments[0].speed = 2.;
+        save(&dir, &p).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let edited = index.scan(&base);
+        assert_eq!(edited[0].name, "other");
+        assert_eq!(edited[0].duration, Some(4.));
+        std::fs::write(path, b"{").unwrap();
+        assert!(index.scan(&base).is_empty());
+        save(&dir, &p).unwrap();
+        assert_eq!(index.scan(&base), edited);
+        delete(&dir).unwrap();
+        assert!(index.scan(&base).is_empty());
+        assert!(index.0.is_empty());
+        std::fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn project_round_trips_through_disk() {

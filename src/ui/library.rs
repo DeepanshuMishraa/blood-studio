@@ -7,7 +7,9 @@ use crate::project::SourceKind;
 use crate::store::{self, Capture};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,11 +45,13 @@ enum Uploading {
 pub struct Library {
     upload: Uploading,
     captures: Vec<Capture>,
+    grid: ListState,
+    scan: Option<Task<()>>,
     search: Entity<InputState>,
     query: String,
     /// The ⌘K search palette, when open.
     palette: Option<Palette>,
-    palette_scroll: ScrollHandle,
+    palette_scroll: UniformListScrollHandle,
     /// Agent row expanded on the Agents page, as an index into `clients::configs()`.
     agent: Option<usize>,
     /// The copy button showing "Copied", and a counter so an older reset can't clear a newer copy.
@@ -78,10 +82,10 @@ pub fn thumb_path(dir: &std::path::Path) -> PathBuf {
 }
 
 /// Thumbnails being drawn, so the library and editors don't draw the same one twice.
-static DRAWING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static DRAWING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 /// Captures whose thumbnail failed to draw, with the edit time it failed at. They are retried
 /// only after the next edit, not on every poll.
-static FAILED: std::sync::Mutex<Vec<(PathBuf, SystemTime)>> = std::sync::Mutex::new(Vec::new());
+static FAILED: LazyLock<Mutex<HashMap<PathBuf, SystemTime>>> = LazyLock::new(Mutex::default);
 
 fn modified(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -90,8 +94,14 @@ fn modified(path: &std::path::Path) -> Option<SystemTime> {
 /// Whether a capture's thumbnail is missing or older than its last edit.
 fn thumb_stale(dir: &std::path::Path) -> bool {
     let edited = modified(&store::project_path(dir));
-    let failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
-    if failed.iter().any(|(d, at)| d == dir && Some(*at) == edited) {
+    if edited.is_some()
+        && FAILED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(dir)
+            .copied()
+            == edited
+    {
         return false;
     }
     match (modified(&thumb_path(dir)), edited) {
@@ -104,63 +114,70 @@ fn thumb_stale(dir: &std::path::Path) -> bool {
 /// Redraws the missing or out-of-date thumbnails among `dirs` off the main thread, then evicts
 /// the old images from the image cache so every window shows what the editor last saved.
 pub fn refresh_thumbs(dirs: impl IntoIterator<Item = PathBuf>, cx: &mut App) {
-    let todo: Vec<PathBuf> = {
-        let mut drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
-        let todo: Vec<PathBuf> = dirs
-            .into_iter()
-            .filter(|d| !drawing.contains(d) && thumb_stale(d))
-            .collect();
-        drawing.extend(todo.iter().cloned());
-        todo
-    };
+    let todo: Vec<_> = dirs.into_iter().collect();
     if todo.is_empty() {
         return;
     }
     let renderer = cx.global::<AppState>().renderer.clone();
     cx.spawn(async move |cx| {
-        let drawn = cx
+        let todo = cx
             .background_spawn(async move {
-                let mut drawn = Vec::new();
-                for dir in todo {
-                    let edited = modified(&store::project_path(&dir));
-                    let ok = store::load(&dir).is_ok_and(|mut p| {
-                        p.appearance.aspect = crate::project::AspectRatio { w: 640, h: 400 };
-                        export::render_still(&renderer, &dir, &p, (640, 400))
-                            .is_ok_and(|pm| pm.save_png(thumb_path(&dir)).is_ok())
-                    });
-                    // Date the thumbnail by the edit it shows, so edits saved while it was
-                    // drawing still make it stale.
-                    if let (true, Some(at)) = (ok, edited) {
-                        let _ = std::fs::File::options()
-                            .write(true)
-                            .open(thumb_path(&dir))
-                            .and_then(|f| f.set_modified(at));
-                    }
-                    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
-                    failed.retain(|(d, _)| *d != dir);
-                    match (ok, edited) {
-                        (true, _) => drawn.push(dir.clone()),
-                        (false, Some(at)) => failed.push((dir.clone(), at)),
-                        (false, None) => {}
-                    }
-                    drop(failed);
-                    DRAWING
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|d| *d != dir);
-                }
-                drawn
+                let mut drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
+                todo.into_iter()
+                    .filter(|d| !drawing.contains(d) && thumb_stale(d) && drawing.insert(d.clone()))
+                    .collect::<Vec<_>>()
             })
             .await;
-        if drawn.is_empty() {
-            return;
-        }
-        cx.update(|cx| {
-            for dir in drawn {
-                ImageSource::from(thumb_path(&dir)).remove_asset(cx);
+        // Publish the first screen without waiting on the entire library.
+        for batch in todo.chunks(6) {
+            let renderer = renderer.clone();
+            let batch = batch.to_vec();
+            let drawn = cx
+                .background_spawn(async move {
+                    let mut drawn = Vec::new();
+                    for dir in batch {
+                        let edited = modified(&store::project_path(&dir));
+                        let ok = store::load(&dir).is_ok_and(|mut p| {
+                            p.appearance.aspect = crate::project::AspectRatio { w: 640, h: 400 };
+                            export::render_still(&renderer, &dir, &p, (640, 400))
+                                .is_ok_and(|pm| pm.save_png(thumb_path(&dir)).is_ok())
+                        });
+                        // Date the thumbnail by the edit it shows, so edits saved while it was
+                        // drawing still make it stale.
+                        if let (true, Some(at)) = (ok, edited) {
+                            let _ = std::fs::File::options()
+                                .write(true)
+                                .open(thumb_path(&dir))
+                                .and_then(|f| f.set_modified(at));
+                        }
+                        let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+                        failed.remove(&dir);
+                        match (ok, edited) {
+                            (true, _) => drawn.push(dir.clone()),
+                            (false, Some(at)) => {
+                                failed.insert(dir.clone(), at);
+                            }
+                            (false, None) => {}
+                        }
+                        drop(failed);
+                        DRAWING
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&dir);
+                    }
+                    drawn
+                })
+                .await;
+            if drawn.is_empty() {
+                continue;
             }
-            cx.refresh_windows();
-        });
+            cx.update(|cx| {
+                for dir in drawn {
+                    ImageSource::from(thumb_path(&dir)).remove_asset(cx);
+                }
+                cx.refresh_windows();
+            });
+        }
     })
     .detach();
 }
@@ -176,17 +193,19 @@ impl Library {
                 if let Some(p) = this.palette.as_mut() {
                     p.selected = 0;
                 }
-                this.palette_scroll.scroll_to_item(0);
+                this.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
         });
         let mut lib = Library {
             upload: Uploading::Idle,
             captures: vec![],
+            grid: ListState::new(0, ListAlignment::Top, px(100.)),
+            scan: None,
             search,
             query: String::new(),
             palette: None,
-            palette_scroll: ScrollHandle::new(),
+            palette_scroll: UniformListScrollHandle::new(),
             agent: Some(0),
             filter: Filter::Recent,
             page: Page::Captures,
@@ -211,18 +230,6 @@ impl Library {
         });
         lib._subs.push(refocus);
         lib.reload(cx);
-        // Poll for new captures / finished thumbnails.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(1200))
-                    .await;
-                if this.update(cx, |l, cx| l.reload(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         lib
     }
 
@@ -263,39 +270,48 @@ impl Library {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let fresh = store::list();
-        let changed = fresh.len() != self.captures.len()
-            || fresh.iter().zip(&self.captures).any(|(a, b)| {
-                a.dir != b.dir
-                    || a.name != b.name
-                    || thumb_path(&a.dir).exists() != thumb_path(&b.dir).exists()
-            });
-        if changed {
-            self.captures = fresh;
-            cx.notify();
-        }
-        // Also redraws thumbnails of captures edited since they were drawn.
-        self.make_thumbs(cx);
-    }
-
-    fn make_thumbs(&mut self, cx: &mut Context<Self>) {
-        refresh_thumbs(self.captures.iter().map(|c| c.dir.clone()), cx);
-    }
-
-    fn visible(&self) -> Vec<(usize, &Capture)> {
-        let mut v: Vec<(usize, &Capture)> = self.captures.iter().enumerate().collect();
-        if self.filter == Filter::Oldest {
-            v.reverse();
-        }
-        v
+        // Restarting after a deletion cancels the previous scan's UI update.
+        self.scan = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let (fresh, dirs) = cx
+                    .background_spawn(async {
+                        let fresh = store::list();
+                        let dirs: Vec<_> = fresh.iter().map(|c| c.dir.clone()).collect();
+                        (fresh, dirs)
+                    })
+                    .await;
+                let updated = this.update(cx, |lib, cx| {
+                    if fresh != lib.captures {
+                        // A new capture can shift every index while a menu is open.
+                        let remap = |i| {
+                            lib.captures.get(i).and_then(|old: &Capture| {
+                                fresh.iter().position(|c| c.dir == old.dir)
+                            })
+                        };
+                        lib.confirm_delete = lib.confirm_delete.and_then(remap);
+                        lib.menu_for = lib.menu_for.and_then(remap);
+                        lib.captures = fresh;
+                        cx.notify();
+                    }
+                    refresh_thumbs(dirs, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+            }
+        }));
     }
 
     /// Palette results: captures whose name contains the query, newest first.
-    fn matches(&self) -> Vec<(usize, &Capture)> {
+    fn matches(&self) -> Vec<usize> {
         self.captures
             .iter()
             .enumerate()
             .filter(|(_, c)| self.query.is_empty() || c.name.to_lowercase().contains(&self.query))
+            .map(|(i, _)| i)
             .collect()
     }
 
@@ -307,7 +323,7 @@ impl Library {
             s.focus(window, cx);
         });
         self.query.clear();
-        self.palette_scroll.scroll_to_item(0);
+        self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -320,7 +336,8 @@ impl Library {
     /// Arrow keys move the highlight, Enter opens it, Escape closes the palette.
     fn palette_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.palette else { return };
-        let n = self.matches().len();
+        let matches = self.matches();
+        let n = matches.len();
         match e.keystroke.key.as_str() {
             "escape" => self.close_palette(window, cx),
             "down" | "up" if n > 0 => {
@@ -330,11 +347,14 @@ impl Library {
                     (p.selected + n - 1) % n
                 };
                 self.palette = Some(Palette { selected: i });
-                self.palette_scroll.scroll_to_item(i);
+                self.palette_scroll
+                    .scroll_to_item(i, ScrollStrategy::Nearest);
                 cx.notify();
             }
             "enter" => {
-                let dir = self.matches().get(p.selected).map(|(_, c)| c.dir.clone());
+                let dir = matches
+                    .get(p.selected)
+                    .map(|&i| self.captures[i].dir.clone());
                 if let Some(dir) = dir {
                     self.close_palette(window, cx);
                     crate::open_editor(dir, cx);
@@ -467,20 +487,31 @@ impl Library {
                 })
                 .into_any_element()
         } else {
-            v_flex()
-                .id("pal-list")
-                .max_h(px(420.))
-                .overflow_y_scroll()
-                .track_scroll(&self.palette_scroll)
-                .p(px(8.))
-                .gap(px(4.))
-                .children(
-                    matches
-                        .iter()
-                        .enumerate()
-                        .map(|(pos, (i, cap))| self.palette_row(pos, *i, cap, pos == selected, cx)),
-                )
-                .into_any_element()
+            let count = matches.len();
+            uniform_list(
+                "pal-list",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|pos| {
+                            let idx = matches[pos];
+                            let cap = this.captures.get(idx)?;
+                            Some(div().pb(px(4.)).child(this.palette_row(
+                                pos,
+                                idx,
+                                cap,
+                                pos == selected,
+                                cx,
+                            )))
+                        })
+                        .collect()
+                }),
+            )
+            .w_full()
+            .h(px((count as f32 * 64. + 12.).min(420.)))
+            .track_scroll(&self.palette_scroll)
+            .p(px(8.))
+            .into_any_element()
         };
         Some(
             div()
@@ -1406,36 +1437,16 @@ const LIB_THUMB_H: f32 = 160.0;
 /// Narrowest a grid column gets before the grid drops a column.
 const LIB_COL_MIN: f32 = 230.0;
 
-impl Render for Library {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = f32::from(window.viewport_size().width);
-        let cols = (((width - 40.0) / LIB_COL_MIN).floor() as usize).clamp(2, 6);
-        let visible = self.visible();
-        let rows: Vec<Vec<(usize, &Capture)>> = visible.chunks(cols).map(|c| c.to_vec()).collect();
-        let delete_name = self
-            .confirm_delete
-            .and_then(|i| self.captures.get(i))
-            .map(|c| c.name.clone());
-        let grid = v_flex()
-            .gap(px(22.))
-            .children(rows.into_iter().enumerate().map(|(ri, row)| {
-                let n = row.len();
-                let r = h_flex()
-                    .gap(px(18.))
-                    .items_start()
-                    .children(row.into_iter().map(|(i, c)| self.card(i, c, cx)))
-                    .children((n..cols).map(|_| div().flex_1()));
-                motion::stagger_in(("row-in", ri), ri, r)
-            }));
-        let empty = self.captures.is_empty();
-        // A quiet editorial heading over the grid: the page's name, and how much is in it.
-        let shown = self.visible().len();
+impl Library {
+    fn heading(&self) -> impl IntoElement + use<> {
+        let shown = self.captures.len();
         let recordings = self
             .captures
             .iter()
             .filter(|c| c.duration.is_some())
             .count();
-        let heading = v_flex()
+        v_flex()
+            .pt(px(18.))
             .pb(px(22.))
             .gap(px(4.))
             .child(
@@ -1454,25 +1465,77 @@ impl Render for Library {
                         "{shown} shown  ·  {} stills  ·  {recordings} recordings",
                         self.captures.len() - recordings
                     )),
-            );
+            )
+    }
+
+    fn grid_row(&self, row: usize, cols: usize, cx: &mut Context<Self>) -> AnyElement {
+        let len = self.captures.len();
+        let start = row * cols;
+        let end = (start + cols).min(len);
+        let cards = (start..end).map(|pos| {
+            let i = match self.filter {
+                Filter::Recent => pos,
+                Filter::Oldest => len - 1 - pos,
+            };
+            self.card(i, &self.captures[i], cx)
+        });
+        let items = h_flex()
+            .w_full()
+            .gap(px(18.))
+            .items_start()
+            .children(cards)
+            .children((end.saturating_sub(start)..cols).map(|_| div().flex_1()));
+        // Rows created while scrolling should already be visible when they enter the viewport.
+        let items = if row < 4 {
+            motion::stagger_in(("row-in", row), row, items).into_any_element()
+        } else {
+            items.into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .px(px(28.))
+            .pb(px(if end == len { 32. } else { 22. }))
+            .when(row == 0, |d| d.child(self.heading()))
+            .child(items)
+            .into_any_element()
+    }
+}
+
+impl Render for Library {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let cols = (((width - 40.0) / LIB_COL_MIN).floor() as usize).clamp(2, 6);
+        let rows = self.captures.len().div_ceil(cols);
+        let prev = self.grid.item_count();
+        if prev != rows {
+            // Re-measure the previous last row as its bottom inset may have changed.
+            let keep = prev.min(rows).saturating_sub(1);
+            self.grid.splice(keep..prev, rows - keep);
+        }
+        let delete_name = self
+            .confirm_delete
+            .and_then(|i| self.captures.get(i))
+            .map(|c| c.name.clone());
         let page = if self.page == Page::Agents {
             self.agents(cx).into_any_element()
-        } else {
+        } else if rows == 0 {
             div()
-                .id("grid")
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .px(px(28.))
                 .pt(px(18.))
-                .pb(px(32.))
-                .overflow_y_scroll()
-                .child(if empty {
-                    empty_state().into_any_element()
-                } else {
-                    v_flex().child(heading).child(grid).into_any_element()
-                })
+                .child(empty_state())
                 .into_any_element()
+        } else {
+            list(
+                self.grid.clone(),
+                cx.processor(move |this, row, _, cx| this.grid_row(row, cols, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
         };
         v_flex()
             .id("library-root")
