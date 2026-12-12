@@ -89,6 +89,8 @@ pub struct CursorTrack {
     pub raw: Vec<Pt>,
     pub clicks: Vec<Pt>,
     pub releases: Vec<Pt>,
+    /// Counts of downs and ups strictly before each second, for direct seeks.
+    button_offsets: Vec<(usize, usize)>,
     /// Source-time spans in which the pointer was moving, merged across short pauses.
     moves: Vec<(f64, f64)>,
     smooth: Vec<Sample>,
@@ -143,11 +145,28 @@ impl CursorTrack {
         raw.sort_by(|a, b| a.t.total_cmp(&b.t));
         clicks.sort_by(|a, b| a.t.total_cmp(&b.t));
         releases.sort_by(|a, b| a.t.total_cmp(&b.t));
+        // Bound the index by the number of events, even for a corrupt timestamp
+        // or hours of silence. The final bucket covers the remaining time.
+        let mut button_offsets = vec![(0, 0)];
+        let (mut down, mut up) = (0, 0);
+        for second in 1..=clicks.len().max(releases.len()) {
+            while clicks.get(down).is_some_and(|p| p.t < second as f64) {
+                down += 1;
+            }
+            while releases.get(up).is_some_and(|p| p.t < second as f64) {
+                up += 1;
+            }
+            button_offsets.push((down, up));
+            if down == clicks.len() && up == releases.len() {
+                break;
+            }
+        }
         let moves = movement_spans(&raw);
         CursorTrack {
             raw,
             clicks,
             releases,
+            button_offsets,
             moves,
             smooth: vec![],
             follow: vec![],
@@ -286,23 +305,39 @@ impl CursorTrack {
             .fold(0.0, f32::max)
     }
 
+    fn button_counts(&self, t: f64) -> (usize, usize) {
+        let second = (t as usize).min(self.button_offsets.len() - 1);
+        let (d, u) = self.button_offsets[second];
+        let (end_d, end_u) = self
+            .button_offsets
+            .get(second + 1)
+            .copied()
+            .unwrap_or((self.clicks.len(), self.releases.len()));
+        (
+            d + self.clicks[d..end_d].partition_point(|c| c.t <= t),
+            u + self.releases[u..end_u].partition_point(|r| r.t <= t),
+        )
+    }
+
     pub fn pressed(&self, t: f64) -> bool {
-        let down = self.clicks.partition_point(|c| c.t <= t);
+        let (down, up) = self.button_counts(t);
         if down == 0 {
             return false;
         }
         let last = self.clicks[down - 1].t;
-        let up = self.releases.partition_point(|r| r.t <= t);
         up == 0 || self.releases[up - 1].t <= last
     }
 
     /// Click ripples alive at `t`: (x, y, age 0..1).
     pub fn ripples(&self, t: f64) -> Vec<(f32, f32, f32)> {
         const LIFE: f64 = 0.55;
-        let first = self.clicks.partition_point(|c| t - c.t >= LIFE);
-        self.clicks[first..]
+        let (end, _) = self.button_counts(t);
+        let mut first = end;
+        while first > 0 && t - self.clicks[first - 1].t < LIFE {
+            first -= 1;
+        }
+        self.clicks[first..end]
             .iter()
-            .take_while(|c| c.t <= t)
             .map(|c| (c.x, c.y, ((t - c.t) / LIFE) as f32))
             .collect()
     }
@@ -512,6 +547,35 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(track.raw.len(), 4);
         assert_eq!(blocks, track.auto_blocks(10.0, 1.8));
+    }
+
+    #[test]
+    fn indexed_button_seeks_match_a_full_scan_across_seconds_and_long_gaps() {
+        let mut events = vec![];
+        for i in 0..60 {
+            let t = i as f64 / 4.;
+            events.push((t, 13., 28., "down"));
+            events.push((t + 0.1, 13., 28., "up"));
+        }
+        events.push((86400., 50., 90., "down"));
+        let c = track(&events);
+        assert!(c.button_offsets.len() <= c.clicks.len() + 1);
+        for t in (0..320)
+            .rev()
+            .map(|i| i as f64 / 20.)
+            .chain([-1., 86400., 86401., 62.])
+        {
+            let down = c.clicks.iter().rfind(|p| p.t <= t);
+            let held = down.is_some_and(|d| !c.releases.iter().any(|u| u.t > d.t && u.t <= t));
+            let alive: Vec<_> = c
+                .clicks
+                .iter()
+                .filter(|p| t >= p.t && t - p.t < 0.55)
+                .map(|p| (p.x, p.y, ((t - p.t) / 0.55) as f32))
+                .collect();
+            assert_eq!(c.pressed(t), held, "pressed at {t}");
+            assert_eq!(c.ripples(t), alive, "ripples at {t}");
+        }
     }
 
     #[test]
