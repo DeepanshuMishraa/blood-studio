@@ -79,56 +79,83 @@ pub fn load(dir: &Path) -> Result<Project, String> {
 struct Revision {
     inode: u64,
     modified: SystemTime,
+    changed: (i64, i64),
     len: u64,
 }
 
+impl Revision {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            inode: meta.ino(),
+            modified: meta.modified().ok()?,
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            len: meta.len(),
+        })
+    }
+}
+
 #[derive(Default)]
-struct Index(HashMap<PathBuf, (Revision, Capture)>);
+struct Index {
+    root: Option<(PathBuf, Revision)>,
+    // Keep the path even if a new recording hasn't written project.json yet.
+    projects: HashMap<PathBuf, Option<(Revision, Capture)>>,
+}
 
 impl Index {
     fn scan(&mut self, root: &Path) -> Vec<Capture> {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            return vec![];
-        };
-        let mut next = HashMap::with_capacity(self.0.len());
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            let Ok(meta) = std::fs::metadata(project_path(&dir)) else {
-                continue;
+        // The library directory changes on addition, rename or removal. Edits
+        // happen one level deeper, so still check each saved project directly.
+        let stamp = Revision::read(root);
+        if !self
+            .root
+            .as_ref()
+            .is_some_and(|(path, old)| path == root && Some(old) == stamp.as_ref())
+        {
+            let Ok(entries) = std::fs::read_dir(root) else {
+                self.root = None;
+                return vec![];
             };
-            let Ok(modified) = meta.modified() else {
-                continue;
-            };
-            let revision = Revision {
-                inode: meta.ino(),
-                modified,
-                len: meta.len(),
-            };
-            let card = if let Some((_, card)) = self.0.remove(&dir).filter(|(r, _)| *r == revision)
-            {
-                card
-            } else {
-                let Ok(p) = load(&dir) else { continue };
-                let Ok(created) = entry
-                    .metadata()
-                    .and_then(|m| m.created().or_else(|_| m.modified()))
-                else {
+            self.root = stamp.map(|s| (root.to_owned(), s));
+            let mut next = HashMap::with_capacity(self.projects.len());
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    self.root = None; // Retry a partial listing next time.
                     continue;
                 };
-                Capture {
-                    dir: dir.clone(),
-                    duration: (p.source.kind == SourceKind::Recording).then(|| p.out_duration()),
-                    name: p.name,
-                    kind: p.source.kind,
-                    created,
-                }
-            };
-            next.insert(dir, (revision, card));
+                let path = project_path(&entry.path());
+                let cached = self.projects.remove(&path).flatten();
+                next.insert(path, cached);
+            }
+            self.projects = next;
         }
-        self.0 = next;
-        let mut cards: Vec<_> = self.0.values().map(|(_, c)| c.clone()).collect();
+        let mut cards = Vec::with_capacity(self.projects.len());
+        for (path, cached) in &mut self.projects {
+            let Some(revision) = Revision::read(path) else {
+                *cached = None;
+                continue;
+            };
+            if cached.as_ref().is_none_or(|(old, _)| *old != revision) {
+                *cached = path.parent().and_then(Self::card).map(|c| (revision, c));
+            }
+            if let Some((_, card)) = cached {
+                cards.push(card.clone());
+            }
+        }
         cards.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.dir.cmp(&b.dir)));
         cards
+    }
+
+    fn card(dir: &Path) -> Option<Capture> {
+        let p = load(dir).ok()?;
+        let meta = std::fs::symlink_metadata(dir).ok()?;
+        Some(Capture {
+            dir: dir.to_owned(),
+            duration: (p.source.kind == SourceKind::Recording).then(|| p.out_duration()),
+            name: p.name,
+            kind: p.source.kind,
+            created: meta.created().or_else(|_| meta.modified()).ok()?,
+        })
     }
 }
 
@@ -399,7 +426,15 @@ mod tests {
         assert_eq!(index.scan(&base), edited);
         delete(&dir).unwrap();
         assert!(index.scan(&base).is_empty());
-        assert!(index.0.is_empty());
+        assert!(index.projects.is_empty());
+        std::fs::create_dir(&dir).unwrap();
+        assert!(index.scan(&base).is_empty());
+        save(&dir, &p).unwrap();
+        assert_eq!(index.scan(&base)[0].name, "other");
+        let renamed = base.join("renamed");
+        std::fs::rename(&dir, &renamed).unwrap();
+        assert_eq!(index.scan(&base)[0].dir, renamed);
+        delete(&renamed).unwrap();
         std::fs::remove_dir(base).unwrap();
     }
 
