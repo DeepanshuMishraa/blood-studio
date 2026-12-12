@@ -26,7 +26,7 @@ raw-window-handle = "0.6"
 rayon = "1.12.0"
 rmcp = { version = "3.9", features = ["transport-streamable-http-server"] }
 schemars = "1.2"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 tiny-skia = "0.12.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }

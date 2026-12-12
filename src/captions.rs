@@ -7,6 +7,7 @@ use crate::store;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- transcript
 
@@ -586,7 +587,8 @@ pub struct SavedStyle {
 #[serde(default)]
 pub struct Captions {
     pub visible: bool,
-    pub transcript: Option<Transcript>,
+    /// Editing replaces the transcript, so prior undo states can share it.
+    pub transcript: Option<Arc<Transcript>>,
     pub style: CaptionStyle,
 }
 
@@ -633,13 +635,14 @@ pub fn lines(p: &Project) -> Vec<Line> {
     let Some(t) = &p.captions.transcript else {
         return vec![];
     };
+    let out_time = p.out_time_lookup();
     let words: Vec<TimedWord> = t
         .words
         .iter()
         .enumerate()
         .filter_map(|(index, w)| {
-            let start = p.out_time(w.start)?;
-            let end = p.out_time(w.end).unwrap_or(start + 0.2).max(start + 0.05);
+            let start = out_time(w.start)?;
+            let end = out_time(w.end).unwrap_or(start + 0.2).max(start + 0.05);
             Some(TimedWord {
                 text: w.text.clone(),
                 start,
@@ -857,10 +860,10 @@ mod tests {
                 points_h: 10.0,
             },
         );
-        p.captions.transcript = Some(Transcript {
+        p.captions.transcript = Some(Arc::new(Transcript {
             locale: "en_US".into(),
             words,
-        });
+        }));
         p
     }
 

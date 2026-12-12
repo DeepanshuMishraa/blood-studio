@@ -1007,7 +1007,7 @@ impl Editor {
             let _ = this.update(cx, |ed, cx| match result {
                 Ok(t) => {
                     ed.transcribing = Transcribing::Idle;
-                    ed.edit(cx, |p| p.captions.transcript = Some(t));
+                    ed.edit(cx, |p| p.captions.transcript = Some(t.into()));
                 }
                 Err(e) => {
                     ed.transcribing = Transcribing::Failed(e.to_string());

@@ -248,7 +248,7 @@ pub fn import_recording(
     }
     let (capture, presses) = crate::keys::load(&cursor_file(dir), p.source.duration);
     p.keys.capture = capture;
-    p.keys.presses = presses;
+    p.keys.presses = presses.into();
     save(dir, &p).map_err(MediaError::Io)?;
     Ok(p)
 }

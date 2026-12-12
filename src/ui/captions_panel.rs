@@ -225,8 +225,8 @@ impl Editor {
         match t.edited(&typed) {
             Ok(new) => {
                 self.close_transcript_edit(window, cx);
-                if self.project.captions.transcript.as_ref() != Some(&new) {
-                    self.edit(cx, |p| p.captions.transcript = Some(new));
+                if self.project.captions.transcript.as_deref() != Some(&new) {
+                    self.edit(cx, |p| p.captions.transcript = Some(new.into()));
                     self.toast_ok("Transcript updated".into(), cx);
                 }
             }

@@ -4,6 +4,7 @@
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- recorded presses
 
@@ -388,7 +389,8 @@ pub struct Keys {
     /// Drawn on the video.
     pub visible: bool,
     pub capture: Capture,
-    pub presses: Vec<KeyPress>,
+    /// Recorded once. All undo entries and preview frames share the same events.
+    pub presses: Arc<[KeyPress]>,
     pub style: KeyStyle,
 }
 
@@ -397,7 +399,7 @@ impl Default for Keys {
         Keys {
             visible: false,
             capture: Capture::Off,
-            presses: vec![],
+            presses: Arc::default(),
             style: KeyStyle::default(),
         }
     }
@@ -430,15 +432,19 @@ const MIN_HELD: f64 = 0.12;
 /// Everything that shows, in order, along the output timeline. Presses in cut-out spans are
 /// dropped; speed changes move the rest.
 pub fn shown(p: &Project) -> Vec<Shown> {
+    if p.keys.presses.is_empty() {
+        return vec![];
+    }
+    let out_time = p.out_time_lookup();
     let style = &p.keys.style;
     let mut out: Vec<Shown> = vec![];
     // The word being typed: its text and when it started.
     let mut typing: Option<(String, f64)> = None;
-    for k in &p.keys.presses {
-        let Some(start) = p.out_time(k.start) else {
+    for k in p.keys.presses.iter() {
+        let Some(start) = out_time(k.start) else {
             continue;
         };
-        let held = p.out_time(k.end).unwrap_or(start).max(start + MIN_HELD);
+        let held = out_time(k.end).unwrap_or(start).max(start + MIN_HELD);
         let is_typing = k.types() && !k.mods.commanding();
         let is_edit = k.key == "delete" && !k.mods.commanding();
         let shortcut = k.mods.commanding() || k.standalone_shortcut();
@@ -461,10 +467,13 @@ pub fn shown(p: &Project) -> Vec<Shown> {
             } else {
                 text.push_str(&k.key);
             }
-            let tail: String = {
-                let n = text.chars().count();
-                text.chars().skip(n.saturating_sub(TYPING_CHARS)).collect()
-            };
+            // Keep the full word for backspace, but visit only the visible suffix.
+            let begin = text
+                .char_indices()
+                .rev()
+                .nth(TYPING_CHARS - 1)
+                .map_or(0, |(i, _)| i);
+            let tail = text[begin..].to_owned();
             typing = Some((text, enter));
             close(&mut out, start);
             out.push(Shown {
@@ -550,7 +559,7 @@ mod tests {
                 points_h: 540.0,
             },
         );
-        p.keys.presses = presses;
+        p.keys.presses = presses.into();
         p.keys.style.filter = filter;
         p
     }

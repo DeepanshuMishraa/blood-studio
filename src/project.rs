@@ -1933,6 +1933,28 @@ impl Project {
         None
     }
 
+    /// Batch version of `out_time` for a track with many words, keys or clicks.
+    /// Ordered cuts can use a binary search. A repeated or reordered passage
+    /// must still map to the first segment in playback order.
+    pub fn out_time_lookup(&self) -> impl Fn(f64) -> Option<f64> + '_ {
+        let mut starts = Vec::new();
+        if self.segments.len() > 1 && self.segments.windows(2).all(|w| w[0].end <= w[1].start) {
+            let mut elapsed = 0.0;
+            for segment in &self.segments {
+                starts.push(elapsed);
+                elapsed += segment.out_len();
+            }
+        }
+        move |t| {
+            if starts.is_empty() {
+                return self.out_time(t);
+            }
+            let i = self.segments.partition_point(|s| s.end < t);
+            let s = self.segments.get(i)?;
+            (t >= s.start).then(|| starts[i] + (t - s.start) / s.speed as f64)
+        }
+    }
+
     /// Split the segment containing `src_t` in two. No-op near edges.
     pub fn split_at(&mut self, src_t: f64) -> bool {
         const MIN: f64 = 0.05;
@@ -2109,6 +2131,22 @@ mod tests {
         let (src, idx) = p.source_time(5.0).unwrap();
         assert_eq!(idx, 1);
         assert!((src - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn batch_mapping_preserves_cut_edges_gaps_speeds_and_repeated_material() {
+        let mut p = cut_out_middle();
+        p.segments[0].speed = 1.75;
+        for _ in 0..2 {
+            {
+                let lookup = p.out_time_lookup();
+                for step in -1..=101 {
+                    let time = step as f64 * 0.1;
+                    assert_eq!(lookup(time), p.out_time(time));
+                }
+            }
+            p.segments.push(p.segments[0]);
+        }
     }
 
     #[test]
