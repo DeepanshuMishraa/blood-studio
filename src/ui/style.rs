@@ -1,12 +1,12 @@
 //! Shared look: type, shapes and the surface model every control uses.
 //!
-//! Cue is a black box theatre. The window is the house: a quiet frame. Work happens on the
-//! stage, an inset sheet a step darker than the frame (see `Elevation::staged`). Nothing on
-//! either is lit from above, glossy or bevelled:
-//! - **Controls** (`raised`, `raised_on`): flat capsules of fill. No rim, no shadow. Colour
-//!   fills are flat too.
-//! - **Wells** (`sunken`): the trough under a segmented control or a field, one flat step
-//!   below its surface.
+//! Cue is a black box theatre. The window is the house: a vibrant frame (the desktop shows
+//! through it, see `frame`). Work happens on the stage, an inset sheet a step darker than the
+//! frame (see `Elevation::staged`). Things you press are lit from above:
+//! - **Controls** (`raised`, `raised_on`): rounded rectangles with a soft top-lit gradient, a
+//!   bright lip along the top edge, a crisp rim and a short shadow, so they sit up off the page.
+//! - **Wells** (`sunken`): the trough under a segmented control, a slider or a field, pressed a
+//!   step into its surface with a faint inner shade along the top.
 //! - **Plates** (`floating`, `overlaid`): only things that really float over other things
 //!   (menus, popovers, dialogs, windows over other apps) get a hairline and one soft shadow.
 //! - **Sheets** (`grouped`): in-page groups (settings lists, inspector cards), a flat step up.
@@ -35,16 +35,15 @@ pub const T_TITLE: f32 = 17.0;
 /// Page titles, set in the serif.
 pub const T_DISPLAY: f32 = 34.0;
 
-// Shapes. Controls are capsules; pictures keep soft rectangles; sheets are generous.
-/// Controls: buttons, fields, segments. Large on purpose: every control is a capsule (radii are
-/// clamped to half the shorter side when painted).
-pub const R_CONTROL: f32 = 999.0;
+// Shapes. Soft rectangles throughout, no capsules: radii grow with the size of the thing.
+/// Controls: buttons, fields, segments, rows.
+pub const R_CONTROL: f32 = 9.0;
 /// Pictures and tiles: thumbnails, wallpapers, swatches.
 pub const R_TILE: f32 = 10.0;
 /// Plates: cards, popovers, menus.
-pub const R_PLATE: f32 = 18.0;
+pub const R_PLATE: f32 = 14.0;
 /// Sheets, dialogs and the stage.
-pub const R_SHEET: f32 = 24.0;
+pub const R_SHEET: f32 = 18.0;
 
 /// Bundled faces, registered at startup so Cue never depends on installed fonts.
 const FONT_FILES: &[&str] = &[
@@ -117,9 +116,59 @@ pub fn contact() -> BoxShadow {
     drop(1.0, 3.0, if super::theme::is_light() { 0.14 } else { 0.4 })
 }
 
-/// What a control casts: nothing. Controls are flat; only plates float.
+/// What a control casts: a close contact shadow and a short soft one under it.
 pub fn lift() -> Vec<BoxShadow> {
-    Vec::new()
+    paper(vec![drop(1.0, 1.0, 0.35), drop(2.0, 5.0, 0.22)])
+}
+
+/// The lit lip along a control's top edge, and a faint shade along its bottom: what makes a
+/// fill read as a rounded, glossy key. Inset, so it paints over the fill.
+pub fn sheen(strength: f32) -> Vec<BoxShadow> {
+    let light = super::theme::is_light();
+    let lip = if light { 0.9 } else { 0.16 } * strength;
+    vec![
+        BoxShadow {
+            color: super::raw(0xffffff).opacity(lip),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+        BoxShadow {
+            color: super::raw(0x000000).opacity(if light { 0.05 } else { 0.18 } * strength),
+            offset: point(px(0.), px(-1.)),
+            blur_radius: px(1.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+    ]
+}
+
+/// A lit face of `base`: a touch brighter at the top, a touch deeper at the bottom.
+pub fn gloss(base: u32) -> Background {
+    let face = super::theme::map(base);
+    linear_gradient(
+        180.,
+        linear_color_stop(super::raw(mix(face, 0xffffff, 0.12)), 0.),
+        linear_color_stop(super::raw(mix(face, 0x000000, 0.06)), 1.),
+    )
+}
+
+/// The rim of a lit face of `base`: its own colour, deepened, so coloured keys hold their edge.
+pub fn rim(base: u32) -> Hsla {
+    let face = super::theme::map(base);
+    let (r, g, b) = ((face >> 16) & 0xff, (face >> 8) & 0xff, face & 0xff);
+    if r.max(g).max(b) - r.min(g).min(b) > 24 {
+        super::raw(mix(face, 0x000000, 0.22))
+    } else {
+        edge(0x12, 0x1c)
+    }
+}
+
+/// The window's own fill: the frame, translucent so the desktop's vibrancy shows through (the
+/// window is opened with `WindowBackgroundAppearance::Blurred`).
+pub fn frame() -> Hsla {
+    super::c(super::BASE).opacity(if super::theme::is_light() { 0.78 } else { 0.82 })
 }
 
 /// A picture resting on the page: a hairline so its edge holds on any backdrop, nothing else.
@@ -176,14 +225,36 @@ pub trait Elevation: Styled + Sized {
         self.raised_on(super::STACK)
     }
 
-    /// A control of flat colour `base`, e.g. the ink or danger fill.
+    /// A lit key of colour `base`, e.g. the accent or danger fill: gradient, lip, rim, shadow.
     fn raised_on(self, base: u32) -> Self {
-        self.bg(c(base))
+        let mut shadows = lift();
+        shadows.extend(sheen(1.0));
+        self.bg(gloss(base))
+            .border_1()
+            .border_color(rim(base))
+            .shadow(shadows)
     }
 
-    /// One flat step below its surface: segmented troughs, fields.
+    /// Pressed a step into its surface: segmented troughs, slider tracks, fields.
     fn sunken(self) -> Self {
-        self.bg(c(super::theme::WELL))
+        let light = super::theme::is_light();
+        self.bg(c(super::theme::WELL)).shadow(vec![
+            BoxShadow {
+                color: super::raw(0x000000).opacity(if light { 0.07 } else { 0.35 }),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+            // A catch-light along the bottom lip, where the well meets the surface.
+            BoxShadow {
+                color: super::raw(0xffffff).opacity(if light { 0.7 } else { 0.05 }),
+                offset: point(px(0.), px(-1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+        ])
     }
 
     /// A plate that floats: menus, popovers, dialogs.

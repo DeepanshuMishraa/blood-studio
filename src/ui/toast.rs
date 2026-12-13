@@ -124,7 +124,7 @@ impl Render for Toast {
                     .pr(px(16.))
                     .gap(px(9.))
                     .items_center()
-                    .rounded_full()
+                    .rounded(px(R_CONTROL))
                     .bg(c(TEXT))
                     .shadow(style::overlay())
                     .child(dot)

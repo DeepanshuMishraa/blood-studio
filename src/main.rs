@@ -98,6 +98,7 @@ fn show_editor(dir: PathBuf, project: project::Project, cx: &mut App) -> Result<
             size(px(1280.), px(860.)),
             cx,
         ))),
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
     open_window(opts, cx, move |window, cx| {
@@ -121,6 +122,7 @@ fn open_library(cx: &mut App) {
             size(px(1180.), px(780.)),
             cx,
         ))),
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
     open_window(opts, cx, |window, cx| {

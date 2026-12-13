@@ -361,7 +361,7 @@ fn pill() -> Div {
         .px(px(12.))
         .gap(px(7.))
         .items_center()
-        .rounded_full()
+        .rounded(px(R_CONTROL))
         .bg(hex(PILL))
         .border_1()
         .border_color(hex(PILL_EDGE))

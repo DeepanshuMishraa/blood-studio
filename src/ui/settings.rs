@@ -80,6 +80,7 @@ pub fn open_settings(cx: &mut App) {
             size(px(760.), px(600.)),
             cx,
         ))),
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
     let _ = cx.open_window(opts, |window, cx| {
@@ -255,7 +256,7 @@ impl SettingsView {
             .gap(px(7.))
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(R_CONTROL))
             .cursor_pointer()
             .when(!on, |d| d.child(veil(R_CONTROL, Hover::Ink)))
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
@@ -1077,7 +1078,7 @@ impl Render for SettingsView {
             .id("settings-root")
             .font_family(SANS)
             .size_full()
-            .bg(c(BASE))
+            .bg(style::frame())
             .text_color(c(TEXT))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key_down(e, cx)))
@@ -1125,7 +1126,7 @@ impl Render for SettingsView {
                             .relative()
                             .p(px(3.))
                             .gap(px(2.))
-                            .rounded_full()
+                            .rounded(px(R_CONTROL + 3.))
                             .sunken()
                             .child(
                                 segment_pill(
@@ -1227,13 +1228,7 @@ const TILE_H: f32 = 98.0;
 /// its stage, the inspector to the right and the timeline under the stage. Painted with raw
 /// colours so each tile shows its own palette whichever mode is live.
 fn mini_window(p: super::theme::Palette) -> impl IntoElement {
-    let bar = |w: f32, color: u32| {
-        div()
-            .w(relative(w))
-            .h(px(3.))
-            .rounded_full()
-            .bg(raw(color))
-    };
+    let bar = |w: f32, color: u32| div().w(relative(w)).h(px(3.)).rounded_full().bg(raw(color));
     v_flex()
         .size_full()
         .bg(raw(p.desk))
@@ -1280,13 +1275,17 @@ fn mini_window(p: super::theme::Palette) -> impl IntoElement {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(div().w(relative(0.62)).h(relative(0.62)).rounded(px(2.)).bg(
-                                    linear_gradient(
-                                        135.,
-                                        linear_color_stop(raw(0xf2a63b), 0.),
-                                        linear_color_stop(raw(0xee6f97), 1.),
-                                    ),
-                                )),
+                                .child(
+                                    div()
+                                        .w(relative(0.62))
+                                        .h(relative(0.62))
+                                        .rounded(px(2.))
+                                        .bg(linear_gradient(
+                                            135.,
+                                            linear_color_stop(raw(0xf2a63b), 0.),
+                                            linear_color_stop(raw(0xee6f97), 1.),
+                                        )),
+                                ),
                         )
                         // The timeline on its own inset.
                         .child(

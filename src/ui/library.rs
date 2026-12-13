@@ -39,7 +39,7 @@ impl Shown {
 }
 
 /// A row of the contact sheet: a day's heading, or a run of cards (indices into `captures`).
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Row {
     Day { label: String, count: usize },
     Cards(Vec<usize>),
@@ -75,7 +75,11 @@ fn sheet_rows(caps: &[Capture], order: &[usize], cols: usize, now: SystemTime) -
             label,
             count: j - i,
         });
-        rows.extend(order[i..j].chunks(cols.max(1)).map(|c| Row::Cards(c.to_vec())));
+        rows.extend(
+            order[i..j]
+                .chunks(cols.max(1))
+                .map(|c| Row::Cards(c.to_vec())),
+        );
         i = j;
     }
     rows
@@ -550,7 +554,7 @@ impl Library {
                     .id(("pal-more", idx))
                     .relative()
                     .size(px(28.))
-                    .rounded_full()
+                    .rounded(px(R_CONTROL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -677,7 +681,7 @@ impl Library {
             .pr(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded_full()
+            .rounded(px(R_CONTROL))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| {
                 haptic::play(haptic::Haptic::Tick)
@@ -691,7 +695,11 @@ impl Library {
                     .child(motion::morph_text(
                         &self.sort_text,
                         "sort-label",
-                        if oldest { "Oldest first" } else { "Newest first" },
+                        if oldest {
+                            "Oldest first"
+                        } else {
+                            "Newest first"
+                        },
                     )),
             )
             .child(motion::swap_in(
@@ -711,7 +719,11 @@ impl Library {
     /// All / Stills / Recordings, each with its count, an ink segment sliding under the choice.
     fn kind_filter(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = self.shown;
-        let stills = self.captures.iter().filter(|c| c.duration.is_none()).count();
+        let stills = self
+            .captures
+            .iter()
+            .filter(|c| c.duration.is_none())
+            .count();
         let all = self.captures.len();
         let items = [
             (Shown::All, "All", all),
@@ -724,7 +736,7 @@ impl Library {
             .relative()
             .p(px(3.))
             .gap(px(2.))
-            .rounded_full()
+            .rounded(px(R_CONTROL + 3.))
             .sunken()
             .child(segment_pill(index, items.len(), 3., 2., R_CONTROL).ink())
             .children(items.into_iter().map(|(s, label, n)| {
@@ -736,7 +748,7 @@ impl Library {
                     .gap(px(6.))
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(px(R_CONTROL))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, _| {
                         if !on {
@@ -857,7 +869,7 @@ impl Library {
                                     .flex()
                                     .gap(px(5.))
                                     .items_center()
-                                    .rounded_full()
+                                    .rounded(px(R_CONTROL))
                                     .bg(raw(0x000000).opacity(0.58))
                                     .child(div().size(px(5.)).rounded_full().bg(raw(DANGER)))
                                     .child(
@@ -875,7 +887,7 @@ impl Library {
                                     .top(px(8.))
                                     .right(px(8.))
                                     .size(px(28.))
-                                    .rounded_full()
+                                    .rounded(px(R_CONTROL))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -960,7 +972,7 @@ impl Library {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(R_CONTROL))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(veil(R_CONTROL, Hover::Ink))
@@ -975,7 +987,7 @@ impl Library {
             .pr(px(6.))
             .gap(px(8.))
             .items_center()
-            .rounded_full()
+            .rounded(px(R_CONTROL))
             .sunken()
             .cursor_text()
             .child(veil(R_CONTROL, Hover::Ink))
@@ -997,8 +1009,8 @@ impl Library {
             .pr(px(16.))
             .gap(px(8.))
             .items_center()
-            .rounded_full()
-            .bg(c(SIGNAL))
+            .rounded(px(R_CONTROL))
+            .raised_on(SIGNAL)
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
@@ -1098,13 +1110,11 @@ impl Library {
                     .items_end()
                     .child(name("page-agents", "Agents", Page::Agents))
                     // A live dot when the MCP server is listening.
-                    .child(
-                        div()
-                            .mb(px(12.))
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(c(if live { GREEN } else { FAINT })),
-                    ),
+                    .child(div().mb(px(12.)).size(px(6.)).rounded_full().bg(c(if live {
+                        GREEN
+                    } else {
+                        FAINT
+                    }))),
             )
             .child(div().flex_1())
             .when(page == Page::Captures && !self.captures.is_empty(), |d| {
@@ -1240,7 +1250,7 @@ impl Library {
                     .px(px(18.))
                     .gap_3()
                     .items_center()
-                    .rounded_full()
+                    .rounded(px(R_CONTROL))
                     .grouped()
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(c(if live {
                         GREEN
@@ -1276,8 +1286,8 @@ impl Library {
                     .pr(px(20.))
                     .gap_2()
                     .items_center()
-                    .rounded_full()
-                    .bg(c(SIGNAL))
+                    .rounded(px(R_CONTROL))
+                    .raised_on(SIGNAL)
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
@@ -1302,126 +1312,162 @@ impl Library {
                     }),
             );
 
-        let rows = configs.iter().enumerate().map(|(i, a)| {
-            let on = open == Some(i);
-            let head = h_flex()
-                .id(("agent", i))
-                .relative()
-                .h(px(56.))
-                .px(px(10.))
-                .gap_3()
-                .items_center()
-                .rounded(px(R_TILE + 2.))
-                .cursor_pointer()
-                .child(veil(R_TILE + 2., Hover::Ink))
-                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.agent = if this.agent == Some(i) { None } else { Some(i) };
-                    cx.notify();
-                }))
-                .child(agent_logo(a.icon))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(T_LABEL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(TEXT))
-                        .child(a.name),
-                )
-                .child(
-                    div()
-                        .text_size(px(T_SMALL))
-                        .text_color(c(FAINT))
-                        .child(a.via),
-                )
-                .child(icon(
-                    if on { "chevron-down" } else { "chevron-right" },
-                    14.0,
-                    FAINT,
-                ));
-            let body = on.then(|| {
-                let snippet = (a.render)(&url);
-                let snippet_done = self.copied == Some(Copied::Snippet(i));
-                v_flex()
-                    .px(px(10.))
-                    .pb(px(14.))
-                    .gap(px(10.))
+        // Master and detail, as System Settings lays out a list of things to set up: the agents
+        // down the left, the chosen one's setup on the right.
+        let pick = open.unwrap_or(0).min(n.saturating_sub(1));
+        let list = v_flex()
+            .w(px(232.))
+            .flex_none()
+            .p(px(6.))
+            .gap(px(2.))
+            .children(configs.iter().enumerate().map(|(i, a)| {
+                let on = pick == i;
+                h_flex()
+                    .id(("agent", i))
+                    .relative()
+                    .h(px(46.))
+                    .px(px(8.))
+                    .gap(px(11.))
+                    .items_center()
+                    .rounded(px(R_CONTROL + 1.))
+                    .cursor_pointer()
+                    .child(veil(R_CONTROL + 1., Hover::Ink).selected(on, STACK_HOVER))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.agent = Some(i);
+                        cx.notify();
+                    }))
+                    .child(agent_logo(a.icon, a.tint, 30.))
                     .child(
-                        div()
-                            .text_size(px(T_BODY))
-                            .text_color(c(MUTED))
-                            .child(a.place),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_start()
-                            .gap_3()
-                            .pl_4()
-                            .pr(px(6.))
-                            .py(px(6.))
-                            .rounded(px(R_TILE + 2.))
-                            .staged()
-                            .child(v_flex().flex_1().min_w_0().py(px(6.)).gap(px(3.)).children(
-                                snippet.lines().map(|line| {
-                                    div()
-                                        .font_family(MONO)
-                                        .text_size(px(T_BODY))
-                                        .text_color(c(TEXT))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(if line.is_empty() {
-                                            " ".to_string()
-                                        } else {
-                                            line.to_string()
-                                        })
-                                }),
-                            ))
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                h_flex()
-                                    .id(("copy-snippet", i))
-                                    .relative()
-                                    .flex_none()
-                                    .h(px(28.))
-                                    .px(px(12.))
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .rounded_full()
-                                    .raised()
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .child(veil(R_CONTROL, Hover::Ink))
-                                    .child(copy_icon(("snippet", i), snippet_done, 13.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(T_BODY))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c(TEXT))
-                                            .child(motion::morph_text(
-                                                &self.copy_snippet_text,
-                                                ("copy-snippet-label", i),
-                                                if snippet_done { "Copied" } else { "Copy" },
-                                            )),
-                                    )
-                                    .on_click({
-                                        let snippet = snippet.clone();
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.copy(Copied::Snippet(i), &snippet, cx)
-                                        })
-                                    }),
+                                div()
+                                    .text_size(px(T_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(if on { TEXT } else { MUTED }))
+                                    .child(a.name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(T_SMALL))
+                                    .text_color(c(FAINT))
+                                    .child(a.via),
                             ),
                     )
-            });
+            }));
+
+        let detail = configs.get(pick).map(|a| {
+            let snippet = (a.render)(&url);
+            let snippet_done = self.copied == Some(Copied::Snippet(pick));
+            let copy_snippet = h_flex()
+                .id(("copy-snippet", pick))
+                .relative()
+                .flex_none()
+                .h(px(30.))
+                .px(px(12.))
+                .gap(px(6.))
+                .items_center()
+                .rounded(px(R_CONTROL))
+                .raised()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+                .child(veil(R_CONTROL, Hover::Ink))
+                .child(copy_icon(("snippet", pick), snippet_done, 13.0))
+                .child(
+                    div()
+                        .text_size(px(T_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT))
+                        .child(motion::morph_text(
+                            &self.copy_snippet_text,
+                            ("copy-snippet-label", pick),
+                            if snippet_done { "Copied" } else { "Copy" },
+                        )),
+                )
+                .on_click({
+                    let snippet = snippet.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        this.copy(Copied::Snippet(pick), &snippet, cx)
+                    })
+                });
             v_flex()
-                .when(i + 1 < n, |d| d.border_b_1().border_color(ca(HAIRLINE)))
-                .py(px(4.))
-                .child(head)
-                .children(body)
+                .flex_1()
+                .min_w_0()
+                .p(px(24.))
+                .gap(px(18.))
+                .child(
+                    h_flex()
+                        .gap(px(14.))
+                        .items_center()
+                        .child(agent_logo(a.icon, a.tint, 48.))
+                        .child(
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(T_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT))
+                                        .child(a.name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(T_SMALL))
+                                        .text_color(c(FAINT))
+                                        .child(format!("Connects via {}", a.via)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(T_BODY))
+                        .line_height(px(19.))
+                        .text_color(c(MUTED))
+                        .child(a.place),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .rounded(px(R_PLATE - 2.))
+                        .sunken()
+                        .child(
+                            h_flex()
+                                .h(px(40.))
+                                .pl(px(14.))
+                                .pr(px(5.))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(T_SMALL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(FAINT))
+                                        .child(a.via),
+                                )
+                                .child(copy_snippet),
+                        )
+                        .child(v_flex().px(px(14.)).pb(px(14.)).gap(px(3.)).children(
+                            snippet.lines().map(|line| {
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(T_BODY))
+                                    .line_height(px(19.))
+                                    .text_color(c(TEXT))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(if line.is_empty() {
+                                        " ".to_string()
+                                    } else {
+                                        line.to_string()
+                                    })
+                            }),
+                        )),
+                )
         });
 
-        // A column you read, set under the page's name.
         v_flex()
             .flex_1()
             .min_w_0()
@@ -1437,23 +1483,24 @@ impl Library {
                     .text_color(c(MUTED))
                     .child("Agents edit your captures through Cue's local server: trim, zoom, restyle and export, the same moves you make by hand. No token needed."),
             )
-            .child(div().w_full().max_w(px(760.)).child(bar))
+            .child(div().w_full().max_w(px(880.)).child(bar))
             .child(
                 div()
                     .id("agents")
                     .w_full()
-                    .max_w(px(760.))
+                    .max_w(px(880.))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .pb_6()
                     .child(
-                        v_flex()
-                            .px(px(6.))
-                            .py(px(2.))
+                        h_flex()
+                            .items_start()
                             .rounded(px(R_PLATE))
                             .grouped()
-                            .children(rows),
+                            .child(list)
+                            .child(div().w(px(1.)).self_stretch().bg(ca(HAIRLINE)))
+                            .children(detail),
                     ),
             )
     }
@@ -1469,17 +1516,31 @@ fn copy_icon(key: impl Into<ElementId>, done: bool, size: f32) -> impl IntoEleme
     )
 }
 
-/// An agent's logo, monochrome on a raised tile like the rest of the controls.
-fn agent_logo(path: &'static str) -> impl IntoElement {
+/// An agent's logo as an app icon: white on a glossy tile of its brand colour.
+fn agent_logo(path: &'static str, [top, bottom]: [u32; 2], size: f32) -> impl IntoElement {
+    let mut shadows = style::lift();
+    shadows.extend(style::sheen(1.2));
     div()
-        .size(px(32.))
+        .size(px(size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(R_TILE))
-        .raised()
-        .child(svg().path(path).size(px(17.)).text_color(c(TEXT)))
+        .rounded(px(size * 0.26))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(raw(top), 0.),
+            linear_color_stop(raw(bottom), 1.),
+        ))
+        .border_1()
+        .border_color(raw(0x000000).opacity(0.18))
+        .shadow(shadows)
+        .child(
+            svg()
+                .path(path)
+                .size(px(size * 0.54))
+                .text_color(raw(0xffffff)),
+        )
 }
 
 impl Library {
@@ -1490,7 +1551,7 @@ impl Library {
                 .relative()
                 .h(px(38.))
                 .px_4()
-                .rounded_full()
+                .rounded(px(R_CONTROL))
                 .flex()
                 .items_center()
                 .text_size(px(T_BODY))
@@ -1519,7 +1580,7 @@ impl Library {
                         .child(
                             div()
                                 .size(px(44.))
-                                .rounded_full()
+                                .rounded(px(R_CONTROL))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1680,12 +1741,7 @@ impl Render for Library {
         self.visible_thumbs.clear();
         let width = f32::from(window.viewport_size().width) - 2. * (LIB_GUTTER + LIB_PAD);
         self.cols = ((width / LIB_COL_MIN).floor() as usize).clamp(2, 6);
-        let rows = sheet_rows(
-            &self.captures,
-            &self.order(),
-            self.cols,
-            SystemTime::now(),
-        );
+        let rows = sheet_rows(&self.captures, &self.order(), self.cols, SystemTime::now());
         if rows != self.rows {
             // The sheet changed shape (a new capture, a filter, a resize): lay it out afresh.
             let prev = self.grid.item_count();
@@ -1748,8 +1804,7 @@ impl Render for Library {
                     .child(body)
                     .with_animation(
                         SharedString::from(format!("page-{}", self.page == Page::Agents)),
-                        Animation::new(Duration::from_millis(260))
-                            .with_easing(ease_out_quint()),
+                        Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
                         |d, t| d.opacity(t).mt(px(10. * (1. - t))),
                     ),
             );
@@ -1758,7 +1813,7 @@ impl Render for Library {
             .font_family(SANS)
             .relative()
             .size_full()
-            .bg(c(BASE))
+            .bg(style::frame())
             .text_color(c(TEXT))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {

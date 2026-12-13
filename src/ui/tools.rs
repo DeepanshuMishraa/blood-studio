@@ -1129,7 +1129,7 @@ impl Editor {
                             div()
                                 .id(("tx-col", i))
                                 .size(px(24.))
-                                .rounded_full()
+                                .rounded(px(R_CONTROL))
                                 .flex()
                                 .items_center()
                                 .justify_center()

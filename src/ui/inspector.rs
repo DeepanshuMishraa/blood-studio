@@ -2162,7 +2162,7 @@ impl Editor {
                                 .px(px(10.))
                                 .flex()
                                 .items_center()
-                                .rounded_full()
+                                .rounded(px(R_CONTROL))
                                 .raised()
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())

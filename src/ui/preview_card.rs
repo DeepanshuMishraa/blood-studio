@@ -521,7 +521,7 @@ impl Render for PreviewCard {
                                 |this, window, cx| this.delete(window, cx),
                                 cx,
                             )
-                            .when(confirm, |d| d.bg(c(DANGER)))
+                            .when(confirm, |d| d.raised_on(DANGER))
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(if confirm {
                                     "Click again to delete"

@@ -185,8 +185,9 @@ pub(super) fn capsule(b: Bounds<Pixels>, r: Corners<Pixels>) -> Corners<Pixels> 
     }
 }
 
-/// Paint a flat fill of `base` at opacity `k`, held down by `down` (0..1): pressing dims it a
-/// touch, the way a lit surface dips when touched. No rim, no shadow.
+/// Paint a lit key of `base` at opacity `k`, held down by `down` (0..1): a top-lit gradient, a
+/// rim, a lip of light along the top and a short shadow. Pressing sinks it: the shadow and the
+/// lip fade and the face dims a touch.
 fn paint_raised(
     window: &mut Window,
     b: Bounds<Pixels>,
@@ -206,7 +207,34 @@ fn paint_raised(
         0xffffff
     };
     let face = style::mix(face, toward, 0.05 * down);
-    window.paint_quad(fill(b, super::raw(face).opacity(k)).corner_radii(r));
+    let up = k * (1. - 0.7 * down);
+    let mut drops = style::lift();
+    for s in &mut drops {
+        s.color.a *= up;
+    }
+    window.paint_drop_shadows(b, r, &drops);
+    let lit = |hex: u32| super::raw(hex).opacity(k);
+    window.paint_quad(
+        fill(
+            b,
+            linear_gradient(
+                180.,
+                linear_color_stop(lit(style::mix(face, 0xffffff, 0.12 * (1. - down))), 0.),
+                linear_color_stop(lit(style::mix(face, 0x000000, 0.06)), 1.),
+            ),
+        )
+        .corner_radii(r),
+    );
+    let rim = style::rim(base);
+    window.paint_quad(quad(
+        b,
+        r,
+        transparent_black(),
+        px(1.),
+        rim.opacity(rim.a * k),
+        BorderStyle::Solid,
+    ));
+    window.paint_inset_shadows(b, r, &style::sheen(up));
 }
 
 impl Element for Veil {
@@ -603,7 +631,7 @@ enum PillFace {
     Raised,
     /// A translucent ink tint, for a switch that sits straight on a toolbar.
     Tint,
-    /// Solid ink: primary navigation. The label on it must use `ON_ACCENT`.
+    /// The lit signal key: primary navigation. The label on it must use `ON_ACCENT`.
     Ink,
     /// Solid colour (the tally red, say), crossfading from the ink when it changes.
     Fill(u32),
@@ -616,7 +644,7 @@ impl SegmentPill {
         self
     }
 
-    /// Draw the selection as solid ink (labels on it use `ON_ACCENT`).
+    /// Draw the selection as the lit signal key (labels on it use `ON_ACCENT`).
     pub fn ink(mut self) -> Self {
         self.face = PillFace::Ink;
         self
@@ -776,17 +804,17 @@ impl Element for SegmentPill {
         let r = capsule(pill, Corners::all(px(self.radius)));
         match self.face {
             PillFace::Raised => {
-                if super::theme::is_light() {
-                    window.paint_drop_shadows(pill, r, &[style::contact()]);
-                    window.paint_quad(fill(pill, super::raw(0xffffff)).corner_radii(r));
+                let base = if super::theme::is_light() {
+                    0xffffff
                 } else {
-                    paint_raised(window, pill, r, super::STACK_HOVER, 1., 0.);
-                }
+                    super::STACK_HOVER
+                };
+                paint_raised(window, pill, r, base, 1., 0.);
             }
             // Translucent white in dark mode, translucent black in light (see `theme::map_rgba`).
             PillFace::Tint => window.paint_quad(fill(pill, ca(0xffffff1a)).corner_radii(r)),
-            PillFace::Ink => window.paint_quad(fill(pill, super::c(super::TEXT)).corner_radii(r)),
-            PillFace::Fill(base) => window.paint_quad(fill(pill, super::c(base)).corner_radii(r)),
+            PillFace::Ink => paint_raised(window, pill, r, super::SIGNAL, 1., 0.),
+            PillFace::Fill(base) => paint_raised(window, pill, r, base, 1., 0.),
         }
     }
 }

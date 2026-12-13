@@ -78,7 +78,7 @@ impl Editor {
                     .px(px(8.))
                     .gap(px(8.))
                     .items_center()
-                    .rounded_full()
+                    .rounded(px(R_CONTROL))
                     .cursor_pointer()
                     .group("section-head")
                     .child(veil(R_CONTROL, Hover::Ink))

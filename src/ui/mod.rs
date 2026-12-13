@@ -1,16 +1,16 @@
 //! Cue's look: "Stage". The window is a quiet frame; the work sits on the stage, an inset sheet
 //! a step darker than the frame in dark mode and pure white in light mode (see `style`). The
-//! interface is ink on graphite: no accent hue, no gloss, no bevels. The one ink fill marks the
+//! window frame is vibrant; controls are lit keys that sit up off it. One glossy blue marks the
 //! primary action and the selection; recording keeps its tally red. Timeline clips wear stage
-//! gels (amber, lavender, teal, rose) so content reads apart from chrome. Controls are capsules,
-//! pictures are soft rectangles, titles are set in a serif. Motion does the rest (see `motion`).
+//! gels (amber, lavender, teal, rose) so content reads apart from chrome. Everything is a soft
+//! rectangle (no capsules), titles are set in a serif. Motion does the rest (see `motion`).
 
 pub mod params;
 
 pub use motion::{Hover, glide, list_pill, reveal, segment_pill, veil};
 pub use style::{
-    Elevation, MONO, R_CONTROL, R_PLATE, R_SHEET, R_TILE, SANS, SERIF, T_BODY, T_DISPLAY,
-    T_LABEL, T_MICRO, T_SMALL, T_TITLE,
+    Elevation, MONO, R_CONTROL, R_PLATE, R_SHEET, R_TILE, SANS, SERIF, T_BODY, T_DISPLAY, T_LABEL,
+    T_MICRO, T_SMALL, T_TITLE,
 };
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,16 +29,17 @@ pub const TEXT: u32 = 0xf5f5f5;
 pub const MUTED: u32 = 0x9e9e9e;
 pub const FAINT: u32 = 0x646464;
 
-/// The signal is ink itself: the primary action, the selection, the value being dragged.
-pub const SIGNAL: u32 = TEXT;
+/// The signal: one lit blue for the primary action, the selection and the value being dragged.
+/// Painted as a glossy key (see `style::gloss`), never as a flat block.
+pub const SIGNAL: u32 = 0x3d6cf2;
 /// The signal's softer end, for ramps.
-pub const SIGNAL_LO: u32 = 0xd4d4d4;
+pub const SIGNAL_LO: u32 = 0x7b9bf7;
 /// Selection fills and primary buttons.
 pub const ACCENT: u32 = SIGNAL;
 /// Fill behind a selected card or option.
 pub const ACCENT_DIM: u32 = 0x2c2c2c;
-/// Text/icon on an ACCENT fill: the stage colour, so ink and stage swap places.
-pub const ON_ACCENT: u32 = STAGE;
+/// Text/icon on an ACCENT fill.
+pub const ON_ACCENT: u32 = 0xffffff;
 /// The tally: recording, the playhead, destructive actions.
 pub const DANGER: u32 = 0xff453a;
 pub const GREEN: u32 = 0x32d74b;
@@ -83,55 +84,107 @@ pub fn raw(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// Ticks on a dial.
-const DIAL_TICKS: usize = 33;
+/// Detent dots along a slider's track.
+const SLIDER_DOTS: usize = 7;
+/// The slider's track height, its inset around the knob, and the knob's size.
+const TRACK_H: f32 = 28.;
+const TRACK_PAD: f32 = 3.;
+const KNOB_W: f32 = 12.;
 
-/// Cue's slider is a dial, like an exposure scale on a camera: the label and its value on one
-/// line, and under them a ruler of ticks. Ticks up to the value are lit, a slim marker stands at
-/// the value, and while you drag the marker grows and the ruler brightens. No track, no knob.
+/// Cue's slider: the label and its value on one line, and under them a recessed track. The
+/// value is a glowing ramp of the signal running up to a lit knob; detent dots mark the scale,
+/// and those the ramp has passed light up. Dragging deepens the ramp and rings the knob.
 /// The caller wires input; the whole element is the hit area.
 pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedString) -> Div {
     let frac = frac.clamp(0.0, 1.0);
-    let lit_to = (frac * (DIAL_TICKS - 1) as f32).round() as usize;
-    let ruler = div()
-        .relative()
-        .h(px(14.))
-        .w_full()
+    let inner_r = R_CONTROL + 1. - TRACK_PAD;
+    let knob_h = TRACK_H - 2. * TRACK_PAD;
+    let dots = div()
+        .absolute()
+        .inset_0()
+        .px(px(KNOB_W / 2.))
         .flex()
-        .items_end()
+        .items_center()
         .justify_between()
-        .children((0..DIAL_TICKS).map(move |i| {
-            let major = i % 8 == 0;
-            let lit = i <= lit_to;
-            div()
-                .w(px(1.))
-                .h(px(if major { 7. } else { 4. }))
-                .rounded_full()
-                .bg(if lit {
-                    c(TEXT).opacity(if active { 0.95 } else { 0.7 })
-                } else {
-                    c(FAINT).opacity(0.55)
-                })
-        }))
+        .children((0..SLIDER_DOTS).map(move |i| {
+            let at = i as f32 / (SLIDER_DOTS - 1) as f32;
+            let lit = at <= frac;
+            div().size(px(3.)).rounded(px(1.5)).bg(if lit {
+                raw(0xffffff).opacity(0.7)
+            } else {
+                c(FAINT).opacity(0.7)
+            })
+        }));
+    // The ramp: faint at the start, brightest where it meets the knob.
+    let ramp = div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(relative(frac))
+        .rounded(px(inner_r))
+        .bg(linear_gradient(
+            90.,
+            linear_color_stop(c(SIGNAL).opacity(if active { 0.3 } else { 0.18 }), 0.),
+            linear_color_stop(c(SIGNAL).opacity(if active { 0.95 } else { 0.75 }), 1.),
+        ))
+        .shadow(style::sheen(0.8));
+    let mut knob_shadow = style::lift();
+    if active {
+        knob_shadow.push(BoxShadow {
+            color: c(SIGNAL).opacity(0.55),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(8.),
+            spread_radius: px(1.),
+            inset: false,
+        });
+    }
+    knob_shadow.extend(style::sheen(1.0));
+    let knob = div()
+        .absolute()
+        .top_0()
+        .left(relative(frac))
+        .ml(px(-KNOB_W * frac))
+        .w(px(KNOB_W))
+        .h(px(knob_h))
+        .rounded(px(5.))
+        .bg(style::gloss(0xffffff))
+        .border_1()
+        .border_color(style::edge(0x00, 0x22))
+        .shadow(knob_shadow)
+        .flex()
+        .items_center()
+        .justify_center()
         .child(
             div()
-                .absolute()
-                .bottom_0()
-                .left(relative(frac))
-                .ml(px(-1.5))
-                .w(px(3.))
-                .h(px(if active { 14. } else { 11. }))
-                .rounded_full()
-                .bg(c(TEXT)),
+                .w(px(2.))
+                .h(px(8.))
+                .rounded(px(1.))
+                .bg(raw(0x000000).opacity(0.14)),
+        );
+    let track = div()
+        .relative()
+        .w_full()
+        .h(px(TRACK_H))
+        .p(px(TRACK_PAD))
+        .rounded(px(R_CONTROL + 1.))
+        .sunken()
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .child(ramp)
+                .child(dots)
+                .child(knob),
         );
     div()
         .relative()
         .w_full()
-        .pt(px(4.))
-        .pb(px(6.))
+        .pt(px(2.))
+        .pb(px(4.))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(7.))
         .cursor_ew_resize()
         .group("dial")
         .child(
@@ -150,64 +203,50 @@ pub fn slider_body(frac: f32, active: bool, label: SharedString, value: SharedSt
                     div()
                         .font_family(MONO)
                         .text_size(px(T_SMALL))
-                        .text_color(c(TEXT))
+                        .text_color(c(if active { SIGNAL } else { TEXT }))
                         .child(value),
                 ),
         )
-        .child(ruler)
+        .child(track)
 }
 
-/// Cue's switch is a tally lamp with its word: "On" beside a lit dot, "Off" beside an empty
-/// ring. It reads at a glance across a list and never pretends to be a physical toggle. Visual
-/// only: the caller handles clicks.
+/// Cue's switch: a recessed track that lights up as a glossy signal key when on, with a white
+/// knob that glides across. Visual only: the caller handles clicks.
 pub fn switch(id: &'static str, on: bool) -> Div {
-    let lamp = div()
-        .relative()
-        .size(px(9.))
-        .flex_none()
-        .rounded_full()
-        .border(px(1.5))
-        .border_color(c(if on { TEXT } else { FAINT }))
-        .when(on, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_full()
-                    .bg(c(TEXT))
-                    .when(!theme::is_light(), |d| {
-                        d.shadow(vec![BoxShadow {
-                            color: c(TEXT).opacity(0.45),
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(7.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
-                    })
-                    .with_animation(
-                        SharedString::from(format!("{id}-lamp")),
-                        Animation::new(std::time::Duration::from_millis(220))
-                            .with_easing(ease_out_quint()),
-                        |d, t| d.opacity(t),
-                    ),
-            )
-        });
+    const W: f32 = 32.;
+    const H: f32 = 19.;
+    const KNOB: f32 = 15.;
+    // Inside the 1pt rim: the knob sits 1pt in from the rim on either end.
+    let pad = (H - 2. - KNOB) / 2.;
+    let travel = W - 2. - KNOB - 2. * pad;
+    let mut knob_shadow = style::lift();
+    knob_shadow.extend(style::sheen(1.0));
+    let knob = div()
+        .size(px(KNOB))
+        .rounded(px(5.5))
+        .bg(style::gloss(0xffffff))
+        .border_1()
+        .border_color(style::edge(0x00, 0x1c))
+        .shadow(knob_shadow);
     div()
-        .flex()
+        .relative()
         .flex_none()
-        .w(px(44.))
-        .h(px(22.))
-        .items_center()
-        .justify_end()
-        .gap(px(7.))
-        .child(
-            div()
-                .text_size(px(T_SMALL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if on { TEXT } else { FAINT }))
-                .child(if on { "On" } else { "Off" }),
-        )
-        .child(lamp)
+        .w(px(W))
+        .h(px(H))
+        .rounded(px(7.))
+        .map(|d| {
+            if on {
+                d.raised_on(SIGNAL)
+            } else {
+                d.sunken().border_1().border_color(style::edge(0x0c, 0x10))
+            }
+        })
+        .child(div().absolute().top(px(pad)).left(px(pad)).child(glide(
+            SharedString::from(format!("{id}-knob")),
+            if on { travel } else { 0. },
+            0.,
+            knob,
+        )))
 }
 
 /// A switch with a label: the whole row toggles. `on_toggle` gets the new value.

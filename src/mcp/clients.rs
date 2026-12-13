@@ -3,8 +3,10 @@
 
 pub struct AgentConfig {
     pub name: &'static str,
-    /// Logo, relative to the assets dir.
+    /// Logo, relative to the assets dir. Drawn white on a tile of `tint`.
     pub icon: &'static str,
+    /// The logo tile's colour, top to bottom, after the agent's own brand.
+    pub tint: [u32; 2],
     /// How it's added, in a word or two.
     pub via: &'static str,
     /// Where the snippet goes.
@@ -17,6 +19,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Claude Code",
             icon: "agents/claude-code.svg",
+            tint: [0xe48c6a, 0xc8603c],
             via: "Terminal",
             place: "Run once in your terminal. Cue is added for every project.",
             render: claude_code,
@@ -24,6 +27,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Codex",
             icon: "agents/codex.svg",
+            tint: [0x7b8dff, 0x4a3fd6],
             via: "Terminal",
             place: "Run once in your terminal. Codex saves it to ~/.codex/config.toml.",
             render: codex,
@@ -31,6 +35,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Cursor",
             icon: "agents/cursor.svg",
+            tint: [0x3d3c36, 0x15150f],
             via: "mcp.json",
             place: "Add to ~/.cursor/mcp.json.",
             render: cursor,
@@ -38,6 +43,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "OpenCode",
             icon: "agents/opencode.svg",
+            tint: [0x4a4c55, 0x17181c],
             via: "opencode.json",
             place: "Add to ~/.config/opencode/opencode.json.",
             render: opencode,
@@ -45,6 +51,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Grok",
             icon: "agents/grok.svg",
+            tint: [0x333333, 0x050505],
             via: "Terminal",
             place: "Run once in your terminal. Grok saves it to ~/.grok/config.toml.",
             render: grok,
@@ -52,6 +59,7 @@ pub fn configs() -> &'static [AgentConfig] {
         AgentConfig {
             name: "Antigravity",
             icon: "agents/antigravity.svg",
+            tint: [0x46c8c0, 0x3a6ff0],
             via: "mcp_config.json",
             place: "In the agent panel, open MCP Servers, then Manage MCP Servers, then View raw config.",
             render: antigravity,

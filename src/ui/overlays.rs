@@ -679,7 +679,8 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .font_family(SERIF).text_size(px(26.))
+                            .font_family(SERIF)
+                            .text_size(px(26.))
                             .line_height(px(30.))
                             .child("Custom speed"),
                     )
@@ -738,7 +739,8 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .font_family(SERIF).text_size(px(26.))
+                            .font_family(SERIF)
+                            .text_size(px(26.))
                             .line_height(px(30.))
                             .child("Edit transcript"),
                     )
@@ -1417,7 +1419,8 @@ impl Editor {
                                     .items_center()
                                     .child(
                                         div()
-                                            .font_family(SERIF).text_size(px(26.))
+                                            .font_family(SERIF)
+                                            .text_size(px(26.))
                                             .line_height(px(30.))
                                             .child(title),
                                     )
@@ -1479,7 +1482,8 @@ impl Editor {
                         .floating(PANEL)
                         .child(
                             div()
-                                .font_family(SERIF).text_size(px(26.))
+                                .font_family(SERIF)
+                                .text_size(px(26.))
                                 .line_height(px(30.))
                                 .child("Export failed"),
                         )
@@ -1678,7 +1682,8 @@ impl Editor {
                     .items_center()
                     .child(
                         div()
-                            .font_family(SERIF).text_size(px(26.))
+                            .font_family(SERIF)
+                            .text_size(px(26.))
                             .line_height(px(30.))
                             .child("Export"),
                     )
@@ -1921,14 +1926,14 @@ impl Editor {
                         .pr(px(18.))
                         .gap(px(10.))
                         .items_center()
-                        .rounded_full()
+                        .rounded(px(R_PLATE))
                         .floating(PANEL)
                         .when(*tone == ToastTone::Success, |d| {
                             d.child(
                                 div()
                                     .size(px(22.))
                                     .flex_none()
-                                    .rounded_full()
+                                    .rounded(px(R_CONTROL))
                                     .flex()
                                     .items_center()
                                     .justify_center()

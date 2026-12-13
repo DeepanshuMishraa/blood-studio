@@ -51,7 +51,7 @@ fn ghost_key(id: &'static str, name: &'static str, color: u32, hover: Hover) -> 
         .id(id)
         .relative()
         .size(px(32.))
-        .rounded_full()
+        .rounded(px(R_CONTROL))
         .flex()
         .items_center()
         .justify_center()
@@ -100,7 +100,7 @@ impl Editor {
                 .gap(px(7.))
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(R_CONTROL))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| {
                     haptic::play(haptic::Haptic::Tick)
@@ -144,7 +144,7 @@ impl Editor {
             .id("dock-crop")
             .relative()
             .size(px(KEY))
-            .rounded_full()
+            .rounded(px(R_CONTROL))
             .flex()
             .items_center()
             .justify_center()
@@ -158,16 +158,18 @@ impl Editor {
                 15.0,
                 if self.crop_mode { ON_ACCENT } else { MUTED },
             ))
-            .tooltip(tip(
-                self.tip_for("Crop", crate::settings::EditorCommand::Crop, cx),
-            ))
+            .tooltip(tip(self.tip_for(
+                "Crop",
+                crate::settings::EditorCommand::Crop,
+                cx,
+            )))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx)));
         h_flex()
             .id("dock")
             .p(px(PAD))
             .gap(px(2.))
             .items_center()
-            .rounded_full()
+            .rounded(px(R_CONTROL + 3.))
             .sunken()
             .children(keys)
             .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(ca(HAIRLINE)))
@@ -275,7 +277,7 @@ impl Editor {
                 .left(relative(0.3))
                 .w(relative(0.4))
                 .h(px(60.))
-                .rounded_full()
+                .rounded(px(R_CONTROL))
                 .shadow(vec![BoxShadow {
                     color: raw(0xffffff).opacity(0.07),
                     offset: point(px(0.), px(40.)),
@@ -342,7 +344,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(R_CONTROL))
                 .cursor_pointer()
                 .text_size(px(T_SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -361,20 +363,22 @@ impl Editor {
                 .relative()
                 .p(px(2.))
                 .gap(px(2.))
-                .rounded_full()
+                .rounded(px(R_CONTROL + 3.))
                 .sunken()
                 .child(segment_pill(usize::from(motion), 2, 2., 2., R_CONTROL))
-                .child(mode_word("mode-still", "Still", !motion).on_click(
-                    cx.listener(|this, _, _, cx| this.set_mode(Mode::Static, cx)),
-                ))
-                .child(mode_word("mode-motion", "Motion", motion).on_click(
-                    cx.listener(|this, _, _, cx| this.set_mode(Mode::Motion, cx)),
-                ))
+                .child(
+                    mode_word("mode-still", "Still", !motion)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Static, cx))),
+                )
+                .child(
+                    mode_word("mode-motion", "Motion", motion)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Motion, cx))),
+                )
         });
         let export = h_flex()
             .h(px(32.))
-            .rounded_full()
-            .bg(c(SIGNAL))
+            .rounded(px(R_CONTROL))
+            .raised_on(SIGNAL)
             .child(
                 h_flex()
                     .id("export")
@@ -386,11 +390,7 @@ impl Editor {
                     .items_center()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(
-                        veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(
-                            16., 0., 0., 16.,
-                        ),
-                    )
+                    .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(16., 0., 0., 16.))
                     .child(
                         div()
                             .text_size(px(T_BODY))
@@ -417,11 +417,7 @@ impl Editor {
                     .justify_center()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(
-                        veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(
-                            0., 16., 16., 0.,
-                        ),
-                    )
+                    .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(0., 16., 16., 0.))
                     .child(icon("chevron-down", 12.0, ON_ACCENT))
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                         this.menu = if this.menu == Some(Popup::Export) {
@@ -439,7 +435,7 @@ impl Editor {
             .h(px(32.))
             .px(px(14.))
             .items_center()
-            .rounded_full()
+            .rounded(px(R_CONTROL))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(veil(R_CONTROL, Hover::Raise))
@@ -516,7 +512,7 @@ impl Render for Editor {
             .key_context("Editor")
             .track_focus(&self.focus)
             .size_full()
-            .bg(c(BASE))
+            .bg(style::frame())
             .text_color(c(TEXT))
             .text_size(px(T_BODY))
             .on_key_down(
