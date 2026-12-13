@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Height of an entry in the settings index.
-const NAV_ROW: f32 = 30.0;
+const NAV_ROW: f32 = 28.0;
+/// Width of one page in the title bar's switch.
+const NAV_W: f32 = 116.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -244,29 +246,29 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = self.tab == tab;
-        // A sidebar row: Cue's own glyph and the name. The selected row sits on a soft tint that
-        // crossfades as selection moves; its glyph alone takes the signal.
+        // A page in the title bar's switch: its glyph and name, on the ink pill when open.
         h_flex()
             .id(label)
             .relative()
+            .w(px(NAV_W))
             .h(px(NAV_ROW))
-            .px(px(8.))
-            .gap(px(10.))
+            .gap(px(7.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .justify_center()
+            .rounded_full()
             .cursor_pointer()
-            .child(veil(R_CONTROL, if on { Hover::None } else { Hover::Ink }).selected(on, STACK))
+            .when(!on, |d| d.child(veil(R_CONTROL, Hover::Ink)))
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 if !on {
                     haptic::play(haptic::Haptic::Tick)
                 }
             })
-            .child(icon(ic, 15.0, if on { SIGNAL } else { FAINT }))
+            .child(icon(ic, 13.0, if on { ON_ACCENT } else { FAINT }))
             .child(
                 div()
                     .text_size(px(T_BODY))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(if on { TEXT } else { MUTED }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(if on { ON_ACCENT } else { MUTED }))
                     .child(label),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1071,7 +1073,7 @@ impl Render for SettingsView {
             Tab::Sounds => "Sounds",
             Tab::Capture => "Capture",
         };
-        h_flex()
+        v_flex()
             .id("settings-root")
             .font_family(SANS)
             .size_full()
@@ -1106,38 +1108,68 @@ impl Render for SettingsView {
                     cx.notify();
                 }),
             )
-            // Laid out like System Settings: a sidebar of pages under the traffic lights, and
-            // the open page to its right with its title in the toolbar row.
+            // The pages are a switch in the title bar, an ink pill sliding to the open one. The
+            // page below is one column on the stage, its name set large in the serif.
             .child(
-                v_flex()
-                    .w(px(200.))
-                    .h_full()
+                h_flex()
+                    .w_full()
+                    .h(px(52.))
                     .flex_none()
-                    .pt(px(56.))
-                    .px(px(12.))
-                    .gap(px(2.))
-                    .child(self.nav(Tab::Appearance, "appearance-fill", "Appearance", cx))
-                    .child(self.nav(Tab::Shortcuts, "keyboard-fill", "Shortcuts", cx))
-                    .child(self.nav(Tab::Sounds, "speaker-fill", "Sounds", cx))
-                    .child(self.nav(Tab::Capture, "video-camera-fill", "Capture", cx)),
+                    .pl(px(80.))
+                    .pr(px(80.))
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        h_flex()
+                            .id("settings-pages")
+                            .relative()
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .rounded_full()
+                            .sunken()
+                            .child(
+                                segment_pill(
+                                    match self.tab {
+                                        Tab::Appearance => 0,
+                                        Tab::Shortcuts => 1,
+                                        Tab::Sounds => 2,
+                                        Tab::Capture => 3,
+                                    },
+                                    4,
+                                    3.,
+                                    2.,
+                                    R_CONTROL,
+                                )
+                                .ink(),
+                            )
+                            .child(self.nav(Tab::Appearance, "appearance-fill", "Appearance", cx))
+                            .child(self.nav(Tab::Shortcuts, "keyboard-fill", "Shortcuts", cx))
+                            .child(self.nav(Tab::Sounds, "speaker-fill", "Sounds", cx))
+                            .child(self.nav(Tab::Capture, "video-camera-fill", "Capture", cx)),
+                    ),
             )
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .mx(px(10.))
+                    .mb(px(10.))
+                    .rounded(px(R_SHEET - 4.))
+                    .staged()
+                    .when(super::theme::is_light(), |d| d.shadow(style::rest()))
+                    .overflow_hidden()
                     .child(
                         h_flex()
                             .w_full()
-                            .max_w(px(620.))
+                            .max_w(px(600.))
                             .mx_auto()
-                            .h(px(88.))
                             .flex_none()
                             .px(px(24.))
-                            .pt(px(28.))
-                            .items_center()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .pt(px(30.))
+                            .pb(px(8.))
+                            .font_family(SERIF)
+                            .text_size(px(T_DISPLAY + 4.))
+                            .line_height(px(T_DISPLAY * 1.2))
                             .text_color(c(TEXT))
                             .child(motion::morph_text(
                                 &self.title_text,
@@ -1155,7 +1187,7 @@ impl Render for SettingsView {
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .max_w(px(620.))
+                                    .max_w(px(600.))
                                     .mx_auto()
                                     .px(px(24.))
                                     .pt(px(8.))
@@ -1191,99 +1223,102 @@ impl Render for SettingsView {
 const TILE_W: f32 = 150.0;
 const TILE_H: f32 = 98.0;
 
-/// A tiny Cue editor in palette `p`: traffic lights, the spine, the inspector, the canvas and a
-/// timeline with a signal clip. Painted with raw colours so each tile shows its own palette
-/// whichever mode is live.
+/// A tiny Cue editor in palette `p`: traffic lights and the dock on the frame, the canvas on
+/// its stage, the inspector to the right and the timeline under the stage. Painted with raw
+/// colours so each tile shows its own palette whichever mode is live.
 fn mini_window(p: super::theme::Palette) -> impl IntoElement {
     let bar = |w: f32, color: u32| {
         div()
             .w(relative(w))
             .h(px(3.))
-            .rounded(px(1.5))
+            .rounded_full()
             .bg(raw(color))
     };
     v_flex()
         .size_full()
         .bg(raw(p.desk))
-        .p(px(6.))
-        .gap(px(5.))
+        .p(px(5.))
+        .gap(px(4.))
         .child(
             h_flex()
+                .h(px(7.))
+                .items_center()
                 .gap(px(3.))
-                .child(div().size(px(5.)).rounded_full().bg(raw(0xff5f57)))
-                .child(div().size(px(5.)).rounded_full().bg(raw(0xfebc2e)))
-                .child(div().size(px(5.)).rounded_full().bg(raw(0x28c840))),
+                .child(div().size(px(4.)).rounded_full().bg(raw(0xff5f57)))
+                .child(div().size(px(4.)).rounded_full().bg(raw(0xfebc2e)))
+                .child(div().size(px(4.)).rounded_full().bg(raw(0x28c840)))
+                .child(div().flex_1())
+                // The dock: an ink capsule among quiet keys.
+                .child(
+                    h_flex()
+                        .gap(px(2.))
+                        .p(px(1.))
+                        .rounded_full()
+                        .bg(raw(p.well))
+                        .child(div().w(px(12.)).h(px(5.)).rounded_full().bg(raw(p.signal)))
+                        .child(div().size(px(5.)).rounded_full().bg(raw(p.key)))
+                        .child(div().size(px(5.)).rounded_full().bg(raw(p.key))),
+                )
+                .child(div().flex_1())
+                .child(div().w(px(14.)).h(px(6.)).rounded_full().bg(raw(p.signal))),
         )
         .child(
             h_flex()
                 .flex_1()
                 .gap(px(4.))
-                // Spine.
                 .child(
                     v_flex()
-                        .w(px(10.))
+                        .flex_1()
                         .h_full()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(3.))
-                        .bg(raw(p.plate))
+                        .gap(px(3.))
+                        // The stage, with the canvas on it.
                         .child(
                             div()
-                                .h(px(6.))
-                                .rounded(px(1.5))
-                                .bg(raw(p.key))
-                                .border_1()
-                                .border_color(raw(p.signal)),
+                                .flex_1()
+                                .rounded(px(4.))
+                                .bg(raw(p.stage))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().w(relative(0.62)).h(relative(0.62)).rounded(px(2.)).bg(
+                                    linear_gradient(
+                                        135.,
+                                        linear_color_stop(raw(0xf2a63b), 0.),
+                                        linear_color_stop(raw(0xee6f97), 1.),
+                                    ),
+                                )),
                         )
-                        .child(div().h(px(6.)).rounded(px(1.5)).bg(raw(p.well)))
-                        .child(div().h(px(6.)).rounded(px(1.5)).bg(raw(p.well))),
+                        // The timeline on its own inset.
+                        .child(
+                            v_flex()
+                                .h(px(14.))
+                                .p(px(2.))
+                                .gap(px(2.))
+                                .rounded(px(3.))
+                                .bg(raw(p.stage))
+                                .child(
+                                    div()
+                                        .w(relative(0.3))
+                                        .ml(relative(0.35))
+                                        .h(px(4.))
+                                        .rounded(px(1.))
+                                        .bg(raw(0xf2a63b)),
+                                )
+                                .child(div().w_full().h(px(4.)).rounded(px(1.)).bg(raw(p.key))),
+                        ),
                 )
                 // Inspector.
                 .child(
                     v_flex()
                         .w(px(34.))
                         .h_full()
-                        .p(px(4.))
-                        .gap(px(3.))
-                        .rounded(px(3.))
-                        .bg(raw(p.plate))
-                        .child(bar(0.7, p.text))
+                        .pt(px(2.))
+                        .gap(px(4.))
+                        .child(bar(0.8, p.text))
+                        .child(bar(0.55, p.faint))
                         .child(bar(0.9, p.faint))
-                        .child(
-                            div().h(px(5.)).rounded(px(2.)).bg(raw(p.well)).child(
-                                div()
-                                    .w(relative(0.6))
-                                    .h_full()
-                                    .rounded(px(2.))
-                                    .bg(raw(p.muted)),
-                            ),
-                        )
-                        .child(bar(0.5, p.faint)),
-                )
-                // Canvas.
-                .child(div().flex_1().h_full().rounded(px(3.)).bg(linear_gradient(
-                    135.,
-                    linear_color_stop(raw(p.signal).opacity(0.85), 0.),
-                    linear_color_stop(raw(0x6a7ef0), 1.),
-                ))),
-        )
-        // Timeline.
-        .child(
-            v_flex()
-                .h(px(16.))
-                .p(px(3.))
-                .gap(px(2.))
-                .rounded(px(3.))
-                .bg(raw(p.plate))
-                .child(
-                    div()
-                        .w(relative(0.35))
-                        .ml(relative(0.4))
-                        .h(px(4.))
-                        .rounded(px(1.))
-                        .bg(raw(p.signal)),
-                )
-                .child(div().w_full().h(px(4.)).rounded(px(1.)).bg(raw(0x6a7ef0))),
+                        .child(bar(0.4, p.muted)),
+                ),
         )
 }
 

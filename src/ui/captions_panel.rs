@@ -145,7 +145,7 @@ impl Editor {
         };
         let menu = v_flex()
             .p(px(4.))
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .sunken()
             .child(menu_row("cap-copy", "copy", "Copy transcript").on_click(cx.listener(
                 move |this, _, _, cx| {

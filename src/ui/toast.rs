@@ -88,11 +88,12 @@ fn show(kind: ToastKind, msg: SharedString, cx: &mut App) {
 
 impl Render for Toast {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // The only colour a toast carries is one small dot; the words stay ink.
+        // An inverted pill: ink with stage-coloured words, so it reads over any window. The only
+        // colour it carries is one small dot.
         let tone = match self.kind {
             ToastKind::Success => c(GREEN),
             ToastKind::Error => c(DANGER),
-            ToastKind::Busy => c(TEXT),
+            ToastKind::Busy => c(ON_ACCENT),
         };
         let mark = div().size(px(7.)).flex_none().rounded_full().bg(tone);
         // Working: the dot breathes until the job lands.
@@ -124,14 +125,15 @@ impl Render for Toast {
                     .gap(px(9.))
                     .items_center()
                     .rounded_full()
-                    .overlaid(PANEL)
+                    .bg(c(TEXT))
+                    .shadow(style::overlay())
                     .child(dot)
                     .child(
                         div()
                             .max_w(px(260.))
                             .text_size(px(T_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ON_ACCENT))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()

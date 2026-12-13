@@ -18,6 +18,8 @@ const TL_INSET: f32 = 12.0;
 /// Timeline scale limits, in pixels per output second.
 const MIN_PPS: f32 = 20.0;
 const MAX_PPS: f32 = 800.0;
+/// Corner radius of a clip: soft rectangles, so short clips never collapse into dots.
+const CLIP_R: f32 = 8.0;
 
 // Reveal only requests its child's layout while opening, open or closing.
 // Building the tracks here lets a folded deck skip all clip and ruler work.
@@ -560,15 +562,16 @@ impl Editor {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .size(px(34.))
-            .rounded(px(R_CONTROL))
+            .relative()
+            .size(px(32.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(R_CONTROL, Hover::Raise).selected(on, STACK))
-            .child(icon(name, 17.0, if on { SIGNAL } else { MUTED }))
+            .child(veil(R_CONTROL, Hover::Ink).selected(on, STACK_HOVER))
+            .child(icon(name, 15.0, if on { TEXT } else { MUTED }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
             })
@@ -580,22 +583,24 @@ impl Editor {
         let total = self.out_duration();
         let playing = self.playing.is_some();
         let tl_tool = self.tl_tool;
+        // Play is the one ink disc on the deck.
         let play = div()
             .id("tl-play")
-            .size(px(40.))
-            .rounded(px(12.))
+            .relative()
+            .size(px(38.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .raised_on(SIGNAL)
+            .bg(c(SIGNAL))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(12., Hover::Wash(raw(0xffffff))))
+            .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
             .child(motion::swap_in(
                 SharedString::from(if playing { "tl-pause-g" } else { "tl-play-g" }),
                 icon(
                     if playing { "pause-fill" } else { "play-fill" },
-                    16.0,
+                    15.0,
                     ON_ACCENT,
                 ),
             ))
@@ -618,16 +623,16 @@ impl Editor {
                         this.seek(end, cx)
                     })),
             );
-        // Timecode: the playhead in large rolling digits, the length small beside it.
+        // Timecode: the playhead in rolling digits on the left of the transport, the length on
+        // its right, so the deck's middle reads "where · play · how long".
         let timecode = h_flex()
-            .pl(px(10.))
-            .gap(px(6.))
+            .w(px(92.))
+            .justify_end()
             .items_baseline()
             .font_family(MONO)
             .child(
                 div()
-                    .text_size(px(T_TITLE + 2.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(T_TITLE - 1.))
                     .text_color(c(TEXT))
                     // Minutes and seconds roll over like a clock face; tenths just change. They
                     // tick ~30 times a second while playing, faster than a roll can finish, so
@@ -636,22 +641,22 @@ impl Editor {
                         let (whole, tenths) = split_timecode(self.playhead);
                         h_flex()
                             .child(motion::roll_text(&self.labels.timecode, "timecode", whole))
-                            .child(tenths)
+                            .child(div().text_color(c(MUTED)).child(tenths))
                     }),
-            )
-            .child(
-                div()
-                    .text_size(px(T_SMALL))
-                    .text_color(c(FAINT))
-                    .child(format!("/ {}", fmt_time(total))),
             );
-        // Select and Cut share a well with a sliding keycap; adding things sits beside it.
+        let length = div()
+            .w(px(92.))
+            .font_family(MONO)
+            .text_size(px(T_SMALL))
+            .text_color(c(FAINT))
+            .child(fmt_time(total));
+        // Select and Cut share a trough with a sliding segment; adding things sits beside it.
         let mode_btn = |id: &'static str, name: &'static str, on: bool, tip: &'static str| {
             div()
                 .id(id)
-                .h(px(28.))
-                .w(px(38.))
-                .rounded(px(R_CONTROL - 2.))
+                .h(px(26.))
+                .w(px(36.))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -659,7 +664,7 @@ impl Editor {
                 .on_mouse_down(MouseButton::Left, |_, _, _| {
                     haptic::play(haptic::Haptic::Tick)
                 })
-                .child(icon(name, 15.0, if on { SIGNAL } else { FAINT }))
+                .child(icon(name, 14.0, if on { TEXT } else { FAINT }))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                 })
@@ -711,17 +716,17 @@ impl Editor {
                 d.child(groove()).child(
                     h_flex()
                         .id("tl-camera-layer")
+                        .relative()
                         .h(px(30.))
-                        .pl(px(8.))
-                        .pr(px(11.))
-                        .gap(px(6.))
+                        .pl(px(10.))
+                        .pr(px(13.))
+                        .gap(px(7.))
                         .items_center()
-                        .rounded(px(R_CONTROL))
-                        .raised()
+                        .rounded_full()
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                        .child(veil(R_CONTROL, Hover::Ink))
-                        .child(icon("camera-layer", 17.0, CLIP_CAMERA))
+                        .child(veil(R_CONTROL, Hover::Raise))
+                        .child(div().size(px(7.)).rounded_full().bg(raw(CLIP_CAMERA)))
                         .child(
                             div()
                                 .text_size(px(T_SMALL))
@@ -748,12 +753,13 @@ impl Editor {
             };
             div()
                 .id("still-length")
-                .h(px(28.))
-                .px(px(10.))
+                .relative()
+                .h(px(30.))
+                .px(px(12.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .rounded(px(R_CONTROL))
+                .gap(px(6.))
+                .rounded_full()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(veil(R_CONTROL, Hover::Raise))
@@ -795,7 +801,8 @@ impl Editor {
                 div()
                     .id("tl-zoom-slider")
                     .relative()
-                    .w(px(140.))
+                    .ml(px(8.))
+                    .w(px(150.))
                     .child(self.track(bkey("tl-zoom", 0)))
                     .child(slider_body(
                         self.tl_zoom_frac(),
@@ -811,10 +818,12 @@ impl Editor {
                         }),
                     ),
             );
+        // Three zones: what the pointer does on the left, the transport dead centre, history
+        // and scale on the right.
         h_flex()
-            .h(px(52.))
+            .h(px(56.))
             .w_full()
-            .px(px(8.))
+            .px(px(4.))
             .items_center()
             .child(
                 h_flex()
@@ -841,30 +850,34 @@ impl Editor {
                             cx.notify();
                         })),
                     )
-                    .child(transport)
-                    .child(timecode),
+                    .child(tools),
             )
-            .child(tools)
+            .child(
+                h_flex()
+                    .gap(px(14.))
+                    .items_center()
+                    .child(timecode)
+                    .child(transport)
+                    .child(length),
+            )
             .child(h_flex().flex_1().justify_end().child(scale))
     }
 
+    /// The deck sits straight on the frame: the transport row, then the tracks on an inset of
+    /// their own, the same stage colour as the canvas above.
     pub fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tray = div()
-            .mx(px(8.))
-            .mt(px(8.))
-            .rounded(px(R_SHEET - 8.))
-            .sunken()
+            .mb(px(2.))
+            .rounded(px(R_PLATE))
+            .staged()
             .overflow_hidden()
             .child(TimelineTracks(cx.weak_entity()));
-        div().w_full().flex_none().px(px(12.)).pb(px(12.)).child(
-            v_flex()
-                .relative()
-                .w_full()
-                .rounded(px(R_SHEET))
-                .floating(PANEL)
-                .child(reveal("deck-tray", !self.deck_collapsed, tray))
-                .child(self.deck_footer(cx)),
-        )
+        v_flex()
+            .relative()
+            .w_full()
+            .flex_none()
+            .child(self.deck_footer(cx))
+            .child(reveal("deck-tray", !self.deck_collapsed, tray))
     }
 
     fn timeline_tracks(
@@ -1124,7 +1137,7 @@ impl Editor {
                     .top_0()
                     .w(px(w))
                     .h_full()
-                    .rounded(px(R_CONTROL))
+                    .rounded(px(CLIP_R))
                     .overflow_hidden()
                     .border_1()
                     .border_color(if sel { raw(0xffffff) } else { ca(0xffffff1f) })
@@ -1149,7 +1162,7 @@ impl Editor {
                     })
                     .shadow(style::lift())
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
+                    .child(veil(CLIP_R, Hover::Wash(raw(0xffffff))))
                     .when(!still, |d| {
                         d.child(
                             h_flex()
@@ -1665,24 +1678,27 @@ impl Editor {
                             .bottom(px(14.))
                             .w(px(2.))
                             .bg(c(SIGNAL))
-                            // The head: a signal dot inside a soft halo of itself, easy to grab.
+                            // The head: an ink tab riding the ruler, cut with a stage-coloured
+                            // notch so it reads as a marker, not a dot.
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(1.))
-                                    .left(px(-8.))
-                                    .size(px(18.))
-                                    .rounded_full()
-                                    .bg(c(SIGNAL).opacity(0.18)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(5.))
-                                    .left(px(-4.))
-                                    .size(px(10.))
-                                    .rounded_full()
-                                    .bg(c(SIGNAL)),
+                                    .top(px(0.))
+                                    .left(px(-5.))
+                                    .w(px(12.))
+                                    .h(px(18.))
+                                    .rounded(px(4.))
+                                    .bg(c(SIGNAL))
+                                    .flex()
+                                    .justify_center()
+                                    .pt(px(5.))
+                                    .child(
+                                        div()
+                                            .w(px(2.))
+                                            .h(px(7.))
+                                            .rounded_full()
+                                            .bg(c(STAGE)),
+                                    ),
                             ),
                     )
                     .children(cut_x.map(|x| {
@@ -1754,7 +1770,7 @@ impl Editor {
             .top(px(2.))
             .w(px(w.max(10.)))
             .bottom(px(2.))
-            .rounded(px(R_CONTROL))
+            .rounded(px(CLIP_R))
             .overflow_hidden()
             .border_1()
             .border_color(if selected {
@@ -1768,7 +1784,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(clip_texture(selected))
             .children(backdrop)
-            .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
+            .child(veil(CLIP_R, Hover::Wash(raw(0xffffff))))
             .child(
                 h_flex()
                     .absolute()
@@ -2037,18 +2053,13 @@ fn trim_grip() -> Div {
         )
 }
 
-/// Finish laid over a clip's colour: one fine highlight along the top edge, so clips read as
-/// pieces without any texture. A selected clip's highlight is brighter.
+/// Finish laid over a clip's colour: none at rest, so gels stay flat. A selected clip is
+/// washed a little brighter, on top of its white outline.
 fn clip_texture(selected: bool) -> Div {
-    div().absolute().size_full().child(
-        div()
-            .absolute()
-            .top_0()
-            .left(px(R_CONTROL / 2.))
-            .right(px(R_CONTROL / 2.))
-            .h(px(1.))
-            .bg(raw(0xffffff).opacity(if selected { 0.45 } else { 0.22 })),
-    )
+    div()
+        .absolute()
+        .size_full()
+        .when(selected, |d| d.bg(raw(0xffffff).opacity(0.10)))
 }
 
 pub fn layout_name(l: CameraLayout) -> &'static str {

@@ -244,7 +244,7 @@ impl Editor {
         let hue_bar = h_flex()
             .absolute()
             .size_full()
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .overflow_hidden()
             .children((0..6).map(|i| {
                 div().flex_1().h_full().bg(linear_gradient(
@@ -270,7 +270,7 @@ impl Editor {
                         .relative()
                         .w_full()
                         .h(px(140.))
-                        .rounded(px(R_CONTROL))
+                        .rounded(px(R_TILE))
                         .overflow_hidden()
                         .cursor_crosshair()
                         .bg(raw(hue_col.u32()))
@@ -679,8 +679,8 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(SERIF).text_size(px(26.))
+                            .line_height(px(30.))
                             .child("Custom speed"),
                     )
                     .child(Input::new(&self.speed_input))
@@ -738,8 +738,8 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(SERIF).text_size(px(26.))
+                            .line_height(px(30.))
                             .child("Edit transcript"),
                     )
                     .child(Textarea::new(&self.transcript_input).h(px(340.)))
@@ -1417,8 +1417,8 @@ impl Editor {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(T_TITLE))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_family(SERIF).text_size(px(26.))
+                                            .line_height(px(30.))
                                             .child(title),
                                     )
                                     .child(
@@ -1479,8 +1479,8 @@ impl Editor {
                         .floating(PANEL)
                         .child(
                             div()
-                                .text_size(px(T_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_family(SERIF).text_size(px(26.))
+                                .line_height(px(30.))
                                 .child("Export failed"),
                         )
                         .child(
@@ -1678,8 +1678,8 @@ impl Editor {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(SERIF).text_size(px(26.))
+                            .line_height(px(30.))
                             .child("Export"),
                     )
                     .child(
@@ -1811,7 +1811,7 @@ impl Editor {
                         .bg(style::gradient(PANEL))
                         .border_1()
                         .border_color(c(0x303034))
-                        .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child(format!("Delete \"{}\"?", self.project.name)))
+                        .child(div().font_family(SERIF).text_size(px(26.)).line_height(px(30.)).child(format!("Delete \"{}\"?", self.project.name)))
                         .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("The capture and all of its edits are removed from your library. This can't be undone."))
                         .child(
                             h_flex()
@@ -1836,7 +1836,7 @@ impl Editor {
                         .gap_3()
                         .rounded(px(R_SHEET))
                         .floating(PANEL)
-                        .child(div().text_size(px(T_TITLE)).font_weight(FontWeight::SEMIBOLD).child("Annotations will be applied"))
+                        .child(div().font_family(SERIF).text_size(px(26.)).line_height(px(30.)).child("Annotations will be applied"))
                         .child(div().text_size(px(T_BODY)).text_color(c(MUTED)).child("Drawings and other annotations will be permanently flattened into this capture and can no longer be edited after switching to Motion. Existing Motion text layers are not affected."))
                         .child(
                             h_flex()

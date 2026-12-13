@@ -321,7 +321,7 @@ impl Editor {
             .p(px(8.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .sunken()
             .child(
                 div()

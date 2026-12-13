@@ -485,7 +485,7 @@ impl Editor {
             .relative()
             .w_full()
             .h(px(h))
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .sunken()
             .cursor_crosshair()
             .child(self.track(key))
@@ -494,7 +494,7 @@ impl Editor {
                     img(thumb)
                         .absolute()
                         .size_full()
-                        .rounded(px(R_CONTROL))
+                        .rounded(px(R_TILE))
                         .object_fit(ObjectFit::Fill),
                 )
             })
@@ -625,7 +625,7 @@ impl Editor {
         let is_cam = kind == "cam";
         let rows = ["None", "Color", "Gradient", "Wallpapers", "Image"];
         v_flex()
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .p(px(2.))
             .gap(px(2.))
             .sunken()
@@ -779,7 +779,7 @@ impl Editor {
                         .child(
                             img(app::wallpaper_thumb_path(i))
                                 .size_full()
-                                .rounded(px(R_CONTROL))
+                                .rounded(px(R_TILE))
                                 .object_fit(ObjectFit::Cover),
                         )
                 };
@@ -800,7 +800,7 @@ impl Editor {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(R_CONTROL))
+                                .rounded(px(R_TILE))
                                 .bg(ca(0x00000059))
                                 .child(icon("chevron-down", 14.0, 0xffffff)),
                         )
@@ -1165,7 +1165,7 @@ impl Editor {
                     .id(id)
                     .flex_1()
                     .h(px(58.))
-                    .rounded(px(R_CONTROL))
+                    .rounded(px(R_TILE))
                     .overflow_hidden()
                     .cursor_pointer()
                     .flex()
@@ -1178,7 +1178,7 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                     .child(body)
                     .child(veil(
-                        R_CONTROL - 2.,
+                        R_TILE - 2.,
                         if on {
                             Hover::None
                         } else {
@@ -1248,7 +1248,7 @@ impl Editor {
                         div()
                             .h(px(78.))
                             .w_full()
-                            .rounded(px(R_CONTROL))
+                            .rounded(px(R_TILE))
                             .overflow_hidden()
                             .border_2()
                             .border_color(c(if on { ACCENT } else { STACK }))
@@ -1706,7 +1706,7 @@ impl Editor {
             .relative()
             .h(px(56.))
             .w_full()
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .sunken()
             .flex()
             .items_center()
@@ -1854,7 +1854,7 @@ impl Editor {
             .px(px(8.))
             .gap(px(8.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE))
             .sunken()
             .when(!m.level.on, |d| d.opacity(0.5))
             .child(
@@ -2122,7 +2122,7 @@ impl Editor {
                     .p(px(10.))
                     .gap(px(10.))
                     .items_center()
-                    .rounded(px(R_CONTROL + 2.))
+                    .rounded(px(R_TILE + 2.))
                     .sunken()
                     .overflow_hidden()
                     .child(icon("camera-layer", 18.0, CLIP_CAMERA))
@@ -2414,7 +2414,7 @@ impl Editor {
                                     div()
                                         .w(px(56.))
                                         .h(px(44.))
-                                        .rounded(px(R_CONTROL))
+                                        .rounded(px(R_TILE))
                                         .raised_on(if on { ACCENT_DIM } else { STACK })
                                         .when(on, |d| d.border_color(c(ACCENT)))
                                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())

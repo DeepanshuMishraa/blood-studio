@@ -1,10 +1,11 @@
 //! Light / dark / system appearance.
 //!
 //! The UI is authored in one dark palette of plain greys, and every UI colour goes through `c()` /
-//! `ca()`. Neutrals are true neutrals in both modes: ink in dark mode, white in light mode. In
-//! light mode surfaces are remapped to a white stack (desk, white plates, wells a breath below)
-//! and light text becomes ink. Chromatic colours pass through unchanged, as do pure white and
-//! black (icons on coloured fills, scrims). User content colours use `raw()` instead.
+//! `ca()`. Neutrals are true neutrals in both modes. Dark mode is graphite: a frame with a
+//! darker stage set into it. Light mode is a gallery: a pale grey frame with a white stage, white
+//! plates, and wells a step below the frame; light text becomes ink. Chromatic colours pass
+//! through unchanged, as do pure white and black (icons on coloured fills, scrims). User content
+//! colours use `raw()` instead.
 
 use crate::settings::{AppSettings, ThemePref};
 use gpui_kit::*;
@@ -28,15 +29,18 @@ fn channels(hex: u32) -> (u32, u32, u32) {
 const SURFACE_MAX: u32 = 0x50;
 
 /// Light-mode value for a dark-mode surface grey `v` (< SURFACE_MAX). Piecewise linear through
-/// wells (darkest) -> desk -> plates (white) -> keycaps (white, then greying on hover).
+/// the stage (white) -> wells -> frame -> plates (white) -> controls (greying on hover). Not
+/// monotonic: in dark mode the stage is the darkest surface, in light mode the brightest.
 fn light_surface(v: u32) -> u32 {
-    const STOPS: [(u32, u32); 6] = [
-        (0x00, 0xe2),
-        (0x10, 0xe8),
-        (0x14, 0xf0),
-        (0x1c, 0xfd),
-        (0x2a, 0xff),
-        (0x50, 0xe6),
+    const STOPS: [(u32, u32); 8] = [
+        (0x00, 0xff),
+        (0x0b, 0xff),
+        (0x0f, 0xe5),
+        (0x16, 0xf2),
+        (0x1f, 0xff),
+        (0x27, 0xe8),
+        (0x31, 0xdd),
+        (0x50, 0xd2),
     ];
     for w in STOPS.windows(2) {
         let ((x0, y0), (x1, y1)) = (w[0], w[1]);
@@ -58,19 +62,21 @@ fn grey(v: u32) -> u32 {
 /// (one-off greys) still map through the neutral ramp below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
-    /// Window background.
+    /// Window background: the frame.
     pub desk: u32,
-    /// Floating plates: inspector, deck, menus, cards.
+    /// The inset sheet the work sits on.
+    pub stage: u32,
+    /// Plates: menus, popovers, dialogs, in-page groups.
     pub plate: u32,
-    /// Raised keycaps, and their hover.
+    /// Control fills, and their hover.
     pub key: u32,
     pub key_hover: u32,
-    /// Sunken wells: tracks, inputs, segmented backgrounds.
+    /// Wells: fields and segmented troughs.
     pub well: u32,
     pub text: u32,
     pub muted: u32,
     pub faint: u32,
-    /// The signal colour (selection, recording, the primary action, the playhead).
+    /// The signal: ink (selection, the primary action, the value being dragged).
     pub signal: u32,
     pub signal_lo: u32,
     /// Fill behind a selected option.
@@ -81,9 +87,10 @@ pub struct Palette {
     pub orange: u32,
 }
 
-/// Gloss: the authored palette.
+/// Graphite: the authored palette.
 pub const DARK_PALETTE: Palette = Palette {
     desk: super::BASE,
+    stage: super::STAGE,
     plate: super::PANEL,
     key: super::STACK,
     key_hover: super::STACK_HOVER,
@@ -100,35 +107,35 @@ pub const DARK_PALETTE: Palette = Palette {
     orange: super::ORANGE,
 };
 
-/// White and cobalt: one family of neutral whites. Plates and controls are pure white; the desk
-/// and wells sit a breath below it. Light mode carries the blue a shade deeper, so a thin
-/// playhead or outline still holds on white.
+/// Gallery: a pale frame, a white stage and white plates, ink for text and the signal.
 pub const LIGHT_PALETTE: Palette = Palette {
-    desk: 0xf7f7f7,
+    desk: 0xf2f2f2,
+    stage: 0xffffff,
     plate: 0xffffff,
-    key: 0xffffff,
-    key_hover: 0xf2f2f2,
-    well: 0xefefef,
-    text: 0x111111,
-    muted: 0x6a6a6a,
+    key: 0xe8e8e8,
+    key_hover: 0xdddddd,
+    well: 0xe5e5e5,
+    text: 0x1a1a1a,
+    muted: 0x6b6b6b,
     faint: 0xa3a3a3,
-    signal: 0x2563eb,
-    signal_lo: 0x1d4fc4,
-    signal_dim: 0xe6efff,
+    signal: 0x1a1a1a,
+    signal_lo: 0x3a3a3a,
+    signal_dim: 0xe4e4e4,
     on_signal: 0xffffff,
-    danger: 0xe0393f,
-    green: 0x1f8f58,
-    orange: 0xc9821a,
+    danger: 0xff3b30,
+    green: 0x1f9d4c,
+    orange: 0xc77700,
 };
 
 /// The well colour wells are authored in (see `style::Elevation::sunken`).
-pub const WELL: u32 = 0x0a0a0a;
+pub const WELL: u32 = 0x0f0f0f;
 
 /// The light-mode colour of a dark-palette token, if `hex` is one.
 fn light_token(hex: u32) -> Option<u32> {
     let (d, l) = (DARK_PALETTE, LIGHT_PALETTE);
     [
         (d.desk, l.desk),
+        (d.stage, l.stage),
         (d.plate, l.plate),
         (d.key, l.key),
         (d.key_hover, l.key_hover),
@@ -179,7 +186,7 @@ pub fn map(hex: u32) -> u32 {
 pub fn map_rgba(hex: u32) -> u32 {
     let (rgb, a) = (hex >> 8, hex & 0xff);
     if is_light() && rgb == 0xffffff && a < 0xc0 {
-        return (0x111111 << 8) | a; // neutral ink, matching the light palette
+        return (0x1a1a1a << 8) | a; // neutral ink, matching the light palette
     }
     (map(rgb) << 8) | a
 }
@@ -317,10 +324,11 @@ mod tests {
         ] {
             assert_eq!(map(dark), light, "{dark:06x}");
         }
-        // Surfaces turn white: plates are whiter than the desk, wells darker; no cast.
+        // A gallery: the stage and plates are whiter than the frame, wells darker; no cast.
         assert!(lum(l.desk) > 3 * 0xd0);
         assert!(lum(l.desk) < lum(l.plate) && lum(l.well) < lum(l.desk));
-        for s in [l.desk, l.plate, l.key, l.well, l.text] {
+        assert!(lum(l.desk) < lum(l.stage));
+        for s in [l.desk, l.stage, l.plate, l.key, l.well, l.text] {
             assert!(is_neutral(s), "{s:06x} is not neutral");
         }
         // Other greys still go through the ramp; reds and pure white/black pass through.

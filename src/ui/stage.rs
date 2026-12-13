@@ -1,11 +1,12 @@
-//! The editor's stage. The canvas owns the window; every control is an island floating over it.
+//! The editor's stage. The window is a frame; the canvas sits on the stage, an inset sheet lit
+//! from above by a soft spotlight.
 //!
-//! - **Spine** (left edge): a column of panel keys. Picking one slides the inspector drawer out
-//!   of it; picking the open one again folds the drawer away and gives the canvas the room.
-//!   Below it sit the canvas tools (crop, still/motion) and, alone at the foot, delete.
-//! - **Drawer**: the inspector, as a sheet that grows out of the spine (⌘\ toggles it).
-//! - **Marquee** (top edge): the capture's name as a chip, and the export cluster on the right.
-//! - **Deck** (bottom edge): the timeline island, or the annotation tools for a still.
+//! - **Title bar**: the capture's name on the left, the panel dock in the middle, the way out
+//!   (Done, Export) on the right. The dock is a row of icons; the open panel expands into an ink
+//!   capsule that carries its name. Picking it again folds the inspector away.
+//! - **Stage**: the canvas, centred, with room around it.
+//! - **Deck**: the timeline under the stage, or the annotation tools for a still.
+//! - **Inspector**: a full-height column on the right, the panel's name set large in the serif.
 
 use super::editor::*;
 use super::*;
@@ -13,15 +14,16 @@ use crate::project::{Mode, SourceKind};
 use gpui_kit::component::{h_flex, v_flex};
 use std::time::Duration;
 
-/// Spine key size, and the island's padding and gap around the keys.
-const KEY: f32 = 38.;
-const PAD: f32 = 5.;
-const GAP: f32 = 3.;
-/// Inspector drawer width, and the gutter between islands.
-const DRAWER_W: f32 = 292.;
+/// Dock key size and the dock's padding.
+const KEY: f32 = 30.;
+const PAD: f32 = 3.;
+/// Inspector width, and the frame's gutter around the stage.
+const DRAWER_W: f32 = 304.;
 const GUTTER: f32 = 10.;
-/// Room for the traffic lights before the marquee starts.
+/// Room for the traffic lights before the title starts.
 const LIGHTS: f32 = 84.;
+/// Title bar height.
+const BAR_H: f32 = 52.;
 
 /// The iOS sheet curve, cubic-bezier(0.32, 0.72, 0, 1): fast out of the gate, long settle.
 fn ease_sheet(t: f32) -> f32 {
@@ -43,49 +45,13 @@ fn ease_sheet(t: f32) -> f32 {
     bez(y1, y2, s)
 }
 
-/// A key on the spine: an icon in a square, its name in a tooltip.
-fn spine_key(
-    id: impl Into<ElementId>,
-    name: &'static str,
-    on: bool,
-    tip: SharedString,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .size(px(KEY))
-        .flex_none()
-        .rounded(px(R_CONTROL))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, _| {
-            haptic::play(haptic::Haptic::Tick)
-        })
-        .when(!on, |d| d.child(veil(R_CONTROL, Hover::Ink)))
-        .child(icon(name, 17.0, if on { TEXT } else { FAINT }))
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-        })
-}
-
-/// A surface on the stage: laid into the page, not floating over it.
-fn island(radius: f32) -> Div {
-    div().relative().rounded(px(radius)).grouped()
-}
-
-/// The spine's keys sit straight on the desk: no plate, just the icons and the sliding pill.
-fn key_island() -> Div {
-    div().relative()
-}
-
-/// A quiet square icon button for the title bar: no fill until hovered.
+/// A round, quiet icon button for the title bar: no fill until hovered.
 fn ghost_key(id: &'static str, name: &'static str, color: u32, hover: Hover) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(30.))
-        .rounded(px(R_CONTROL))
+        .relative()
+        .size(px(32.))
+        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
@@ -95,8 +61,13 @@ fn ghost_key(id: &'static str, name: &'static str, color: u32, hover: Hover) -> 
         .child(icon(name, 15.0, color))
 }
 
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+}
+
 impl Editor {
-    /// Open `panel` in the drawer, or fold the drawer away if it already shows it.
+    /// Open `panel` in the inspector, or fold the inspector away if it already shows it.
     fn pick_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.panel == panel {
             self.drawer_open = !self.drawer_open;
@@ -107,102 +78,132 @@ impl Editor {
         cx.notify();
     }
 
-    fn spine(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let panels = self.panels();
-        let index = panels
-            .iter()
-            .position(|(p, _)| *p == self.panel)
-            .unwrap_or(0);
+    /// The panel dock: one icon per panel. The open one widens into an ink capsule with its
+    /// name, so the dock always says where you are without a row of words.
+    fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.drawer_open;
-        let panel_keys = key_island()
-            .p(px(PAD))
+        let keys = self.panels().into_iter().map(|(panel, name)| {
+            let sel = self.panel == panel;
+            let lit = sel && open;
+            let title = Self::panel_title(panel);
+            let hint = if lit {
+                format!("{title}   ⌘\\ to fold")
+            } else {
+                title.to_string()
+            };
+            h_flex()
+                .id(("dock", panel as usize))
+                .relative()
+                .h(px(KEY))
+                .min_w(px(KEY))
+                .px(px(if lit { 11. } else { 0. }))
+                .gap(px(7.))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, _| {
+                    haptic::play(haptic::Haptic::Tick)
+                })
+                .child(
+                    veil(R_CONTROL, if lit { Hover::None } else { Hover::Ink })
+                        .selected(lit, TEXT)
+                        .selected(sel && !open, STACK_HOVER),
+                )
+                .child(icon(
+                    name,
+                    15.0,
+                    if lit {
+                        ON_ACCENT
+                    } else if sel {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                ))
+                .when(lit, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(T_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ON_ACCENT))
+                            .whitespace_nowrap()
+                            .child(title)
+                            .with_animation(
+                                ("dock-word", panel as usize),
+                                Animation::new(Duration::from_millis(260))
+                                    .with_easing(ease_out_quint()),
+                                |d, t| d.opacity(t).ml(px(-6. * (1. - t))),
+                            ),
+                    )
+                })
+                .when(!lit, |d| d.tooltip(tip(hint)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_panel(panel, cx)))
+        });
+        let crop = div()
+            .id("dock-crop")
+            .relative()
+            .size(px(KEY))
+            .rounded_full()
             .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .child(list_pill(index, PAD, KEY, GAP, PAD, R_CONTROL))
-            .children(panels.into_iter().map(|(panel, name)| {
-                let sel = self.panel == panel;
-                let tip = SharedString::from(format!(
-                    "{}{}",
-                    Self::panel_title(panel),
-                    if sel && open { "   ⌘\\ to fold" } else { "" }
-                ));
-                spine_key(("spine", panel as usize), name, sel, tip)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_panel(panel, cx)))
-            }));
-
-        let crop = spine_key(
-            "spine-crop",
-            "crop-fill",
-            self.crop_mode,
-            self.tip_for("Crop", crate::settings::EditorCommand::Crop, cx)
-                .into(),
-        )
-        .when(self.crop_mode, |d| {
-            d.child(veil(R_CONTROL, Hover::None).selected(true, STACK))
-        })
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx)));
-        let canvas_keys = key_island().p(px(PAD)).child(crop);
-        // min_h_0: on a short window the spine never props the stage open past the deck.
-        v_flex()
-            .h_full()
-            .min_h_0()
-            .flex_none()
-            .pl(px(GUTTER + 2.))
-            .pb(px(GUTTER))
-            .gap(px(GUTTER))
-            .child(panel_keys)
-            .child(canvas_keys)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                haptic::play(haptic::Haptic::Tick)
+            })
+            .child(veil(R_CONTROL, Hover::Ink).selected(self.crop_mode, TEXT))
+            .child(icon(
+                "crop-fill",
+                15.0,
+                if self.crop_mode { ON_ACCENT } else { MUTED },
+            ))
+            .tooltip(tip(
+                self.tip_for("Crop", crate::settings::EditorCommand::Crop, cx),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx)));
+        h_flex()
+            .id("dock")
+            .p(px(PAD))
+            .gap(px(2.))
+            .items_center()
+            .rounded_full()
+            .sunken()
+            .children(keys)
+            .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(ca(HAIRLINE)))
+            .child(crop)
     }
 
-    /// The inspector as a sheet beside the spine. It stays mounted while folded so folding can
-    /// play out; its width runs to zero and the stage takes the room.
+    /// The inspector: a full-height column on the frame. It stays mounted while folded so
+    /// folding can play out; its width runs to zero and the stage takes the room.
     fn drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.drawer_open;
         let title = Self::panel_title(self.panel);
-        let card = island(R_PLATE)
+        let column = v_flex()
             .w(px(DRAWER_W))
             .h_full()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .child(
                 h_flex()
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .h(px(44.))
+                    .pl(px(20.))
+                    .pr(px(10.))
+                    .pt(px(6.))
+                    .h(px(52.))
+                    .flex_none()
                     .items_center()
                     .justify_between()
                     .child(
                         // The title rolls in with each panel, so switching reads as one move.
-                        div()
-                            .text_size(px(T_LABEL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT))
-                            .child(title)
-                            .with_animation(
-                                ("panel-title", self.panel as usize),
-                                Animation::new(Duration::from_millis(240))
-                                    .with_easing(ease_out_quint()),
-                                |d, t| d.opacity(t).mt(px(6. * (1. - t))),
-                            ),
+                        display(title, 28.).with_animation(
+                            ("panel-title", self.panel as usize),
+                            Animation::new(Duration::from_millis(320))
+                                .with_easing(ease_out_quint()),
+                            |d, t| d.opacity(t).mt(px(8. * (1. - t))),
+                        ),
                     )
                     .child(
-                        div()
-                            .id("drawer-fold")
-                            .size(px(28.))
-                            .rounded(px(R_CONTROL))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                            .child(veil(R_CONTROL, Hover::Ink))
-                            .child(icon("sidebar-fold-fill", 15.0, FAINT))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("Fold   ⌘\\")
-                                    .build(window, cx)
-                            })
+                        ghost_key("drawer-fold", "sidebar-fold-fill", FAINT, Hover::Ink)
+                            .tooltip(tip("Fold   ⌘\\"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.drawer_open = false;
                                 cx.notify();
@@ -214,9 +215,9 @@ impl Editor {
                     .id("inspector-scroll")
                     .flex_1()
                     .min_h_0()
-                    .px(px(16.))
-                    .pt(px(14.))
-                    .pb(px(16.))
+                    .px(px(20.))
+                    .pt(px(10.))
+                    .pb(px(20.))
                     .overflow_y_scroll()
                     .child(
                         // A new panel settles in: a short fade with a slight rise.
@@ -225,31 +226,29 @@ impl Editor {
                             .child(self.inspector(cx))
                             .with_animation(
                                 ("panel-in", self.panel as usize),
-                                Animation::new(Duration::from_millis(220))
+                                Animation::new(Duration::from_millis(240))
                                     .with_easing(ease_out_quint()),
-                                |d, t| d.opacity(t).mt(px(8. * (1. - t))),
+                                |d, t| d.opacity(t).mt(px(10. * (1. - t))),
                             ),
                     ),
             );
-        // Nothing clips the sheet: a clip cut its soft shadow into a hard dark box at the
-        // corners. The slot's width runs to zero so the stage takes the room, while the sheet
-        // itself slides a little toward the spine and fades; folded, it is invisible, which
-        // also takes it out of hit-testing.
-        let dur = Duration::from_millis(if open { 300 } else { 220 });
+        // The slot's width runs to zero so the stage takes the room, while the column slides a
+        // little toward the edge and fades; folded, it is invisible and out of hit-testing.
+        let dur = Duration::from_millis(if open { 320 } else { 220 });
         let k_of = move |t: f32| if open { t } else { 1. - t };
         let sheet = div()
             .absolute()
             .top_0()
-            .bottom(px(GUTTER))
-            .left(px(GUTTER))
+            .bottom_0()
+            .left_0()
             .w(px(DRAWER_W))
-            .child(card)
+            .child(column)
             .with_animation(
                 ("drawer-sheet", usize::from(open)),
                 Animation::new(dur).with_easing(ease_sheet),
                 move |d, t| {
                     let k = k_of(t);
-                    d.ml(px(-28. * (1. - k)))
+                    d.ml(px(24. * (1. - k)))
                         .opacity(k.powf(0.6))
                         .when(k <= 0.001, |d| d.invisible())
                 },
@@ -263,37 +262,66 @@ impl Editor {
             .with_animation(
                 ("drawer-slot", usize::from(open)),
                 Animation::new(dur).with_easing(ease_sheet),
-                move |d, t| d.w(px((DRAWER_W + GUTTER) * k_of(t))),
+                move |d, t| d.w(px(DRAWER_W * k_of(t))),
             )
     }
 
-    /// The top edge: the capture's name on the left, the way out on the right.
+    /// The stage: an inset sheet holding the canvas, with a soft pool of light above it.
+    fn stage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let light = (!theme::is_light()).then(|| {
+            div()
+                .absolute()
+                .top(px(-40.))
+                .left(relative(0.3))
+                .w(relative(0.4))
+                .h(px(60.))
+                .rounded_full()
+                .shadow(vec![BoxShadow {
+                    color: raw(0xffffff).opacity(0.07),
+                    offset: point(px(0.), px(40.)),
+                    blur_radius: px(220.),
+                    spread_radius: px(60.),
+                    inset: false,
+                }])
+        });
+        div()
+            .id("stage")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .rounded(px(R_SHEET - 4.))
+            .staged()
+            .when(theme::is_light(), |d| d.shadow(style::rest()))
+            .overflow_hidden()
+            .children(light)
+            .child(h_flex().size_full().child(self.preview(cx)))
+    }
+
+    /// The title bar: the capture's name, the dock, and the way out.
     fn marquee(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // One line: the name, then what it is as a quiet status: a small dot in the kind's
-        // colour and the word in secondary text. No box, no border; the dot alone tells a
-        // still from a recording at a glance.
-        let (kind, tint) = match self.project.source.kind {
-            SourceKind::Screenshot => ("Still", MUTED),
-            _ => ("Recording", SIGNAL),
-        };
-        let name = self.project.name.clone();
-        let badge = h_flex()
-            .gap(px(6.))
+        // The name, then what it is as a quiet mono caption: a still or a recording, with a
+        // tally dot for recordings.
+        let still = self.project.source.kind == SourceKind::Screenshot;
+        let kind = h_flex()
+            .gap(px(5.))
             .items_center()
-            .child(div().size(px(6.)).rounded_full().bg(c(tint)))
+            .when(!still, |d| {
+                d.child(div().size(px(5.)).rounded_full().bg(c(DANGER)))
+            })
             .child(
                 div()
-                    .text_size(px(T_SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(MUTED))
-                    .child(kind),
+                    .font_family(MONO)
+                    .text_size(px(T_MICRO))
+                    .text_color(c(FAINT))
+                    .child(if still { "STILL" } else { "RECORDING" }),
             );
-        let chip = h_flex()
-            .gap(px(10.))
-            .items_center()
+        let name = self.project.name.clone();
+        let chip = v_flex()
+            .gap(px(1.))
             .child(
                 div()
-                    .max_w(px(360.))
+                    .max_w(px(260.))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -302,29 +330,67 @@ impl Editor {
                     .text_color(c(TEXT))
                     .child(name),
             )
-            .child(badge);
+            .child(kind);
+        // Stills choose how they're shown: a still frame, or a short motion piece. Two words in
+        // a trough beside the name, a lifted segment sliding under the chosen one.
+        let motion = self.project.mode == Mode::Motion;
+        let mode_word = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .w(px(64.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(T_SMALL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(if on { TEXT } else { FAINT }))
+                .when(!on, |d| d.hover(|s| s.text_color(c(TEXT))))
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    if !on {
+                        haptic::play(haptic::Haptic::Tick)
+                    }
+                })
+                .child(label)
+        };
+        let mode_switch = still.then(|| {
+            h_flex()
+                .id("mode-switch")
+                .relative()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded_full()
+                .sunken()
+                .child(segment_pill(usize::from(motion), 2, 2., 2., R_CONTROL))
+                .child(mode_word("mode-still", "Still", !motion).on_click(
+                    cx.listener(|this, _, _, cx| this.set_mode(Mode::Static, cx)),
+                ))
+                .child(mode_word("mode-motion", "Motion", motion).on_click(
+                    cx.listener(|this, _, _, cx| this.set_mode(Mode::Motion, cx)),
+                ))
+        });
         let export = h_flex()
-            .h(px(30.))
-            .rounded(px(R_CONTROL))
+            .h(px(32.))
+            .rounded_full()
             .bg(c(SIGNAL))
             .child(
                 h_flex()
                     .id("export")
+                    .relative()
                     .h_full()
-                    .pl(px(14.))
+                    .pl(px(16.))
                     .pr(px(10.))
                     .gap(px(7.))
                     .items_center()
-                    .rounded_l(px(R_CONTROL))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))).corners(
-                        R_CONTROL - 1.,
-                        0.,
-                        0.,
-                        R_CONTROL - 1.,
-                    ))
-                    .child(icon("share", 14.0, ON_ACCENT))
+                    .child(
+                        veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(
+                            16., 0., 0., 16.,
+                        ),
+                    )
                     .child(
                         div()
                             .text_size(px(T_BODY))
@@ -332,37 +398,30 @@ impl Editor {
                             .text_color(c(ON_ACCENT))
                             .child("Export"),
                     )
-                    .tooltip({
-                        let tip = SharedString::from(self.tip_for(
-                            "Export",
-                            crate::settings::EditorCommand::Export,
-                            cx,
-                        ));
-                        move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
-                        }
-                    })
+                    .tooltip(tip(self.tip_for(
+                        "Export",
+                        crate::settings::EditorCommand::Export,
+                        cx,
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
             )
-            .child(div().w(px(1.)).h(px(14.)).bg(c(ON_ACCENT).opacity(0.18)))
+            .child(div().w(px(1.)).h(px(14.)).bg(c(ON_ACCENT).opacity(0.16)))
             .child(
                 div()
                     .id("export-menu")
+                    .relative()
                     .h_full()
-                    .w(px(28.))
+                    .w(px(30.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_r(px(R_CONTROL))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))).corners(
-                        0.,
-                        R_CONTROL - 1.,
-                        R_CONTROL - 1.,
-                        0.,
-                    ))
+                    .child(
+                        veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))).corners(
+                            0., 16., 16., 0.,
+                        ),
+                    )
                     .child(icon("chevron-down", 12.0, ON_ACCENT))
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                         this.menu = if this.menu == Some(Popup::Export) {
@@ -374,84 +433,70 @@ impl Editor {
                         cx.notify();
                     })),
             );
-        let done = ghost_key("done", "check", MUTED, Hover::Ink)
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Done, close the editor")
-                    .build(window, cx)
-            })
+        let done = h_flex()
+            .id("done")
+            .relative()
+            .h(px(32.))
+            .px(px(14.))
+            .items_center()
+            .rounded_full()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
+            .child(veil(R_CONTROL, Hover::Raise))
+            .child(
+                div()
+                    .text_size(px(T_BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(MUTED))
+                    .child("Done"),
+            )
+            .tooltip(tip("Close the editor"))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
-        // Destructive, but quiet at rest: a faint icon that only turns red under the pointer.
+        // Destructive, but quiet at rest: a faint icon that only warms under the pointer.
         let delete = ghost_key("delete", "trash-fill", FAINT, Hover::Wash(c(DANGER)))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Delete capture").build(window, cx)
-            })
+            .tooltip(tip("Delete capture"))
             .on_click(cx.listener(|this, _, window, cx| this.delete_capture(window, cx)));
-        // Stills choose how they're shown: a still frame, or a short motion piece. One quiet
-        // two-word switch, centred in the title bar, a keycap sliding under the chosen word.
-        let motion = self.project.mode == Mode::Motion;
-        let mode_word = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .w(px(76.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(T_BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if on { TEXT } else { MUTED }))
-                .when(!on, |d| d.hover(|s| s.text_color(c(TEXT))))
-                .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                    if !on {
-                        haptic::play(haptic::Haptic::Tick)
-                    }
-                })
-                .child(label)
-        };
-        let mode_switch = (self.project.source.kind == SourceKind::Screenshot).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    h_flex()
-                        .id("mode-switch")
-                        .relative()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(8.))
-                        .sunken()
-                        .child(segment_pill(usize::from(motion), 2, 2., 2., 6.))
-                        .child(mode_word("mode-still", "Still", !motion).on_click(
-                            cx.listener(|this, _, _, cx| this.set_mode(Mode::Static, cx)),
-                        ))
-                        .child(mode_word("mode-motion", "Motion", motion).on_click(
-                            cx.listener(|this, _, _, cx| this.set_mode(Mode::Motion, cx)),
-                        )),
-                )
+        let fold = (!self.drawer_open).then(|| {
+            ghost_key("drawer-unfold", "sidebar-fold-fill", MUTED, Hover::Ink)
+                .tooltip(tip("Show inspector   ⌘\\"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.drawer_open = true;
+                    cx.notify();
+                }))
         });
         h_flex()
             .relative()
-            .h(px(52.))
+            .h(px(BAR_H))
             .w_full()
             .flex_none()
             .pl(px(LIGHTS))
             .pr(px(GUTTER + 2.))
             .items_center()
             .justify_between()
-            .children(mode_switch)
-            .child(chip)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.dock(cx)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(14.))
+                    .items_center()
+                    .child(chip)
+                    .children(mode_switch),
+            )
             .child(
                 h_flex()
                     .gap(px(4.))
                     .items_center()
                     .child(delete)
+                    .children(fold)
                     .child(done)
-                    .child(div().w(px(6.)))
+                    .child(div().w(px(4.)))
                     .child(export),
             )
     }
@@ -496,18 +541,27 @@ impl Render for Editor {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.spine(cx))
-                    .child(self.drawer(cx))
-                    .child(self.preview(cx)),
-            )
-            // The deck's top edge is measured so the canvas is kept above it (see `preview`).
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_none()
-                    .child(deck)
-                    .child(self.track(bkey("deck", 0))),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pl(px(GUTTER))
+                            .pb(px(GUTTER))
+                            .when(!self.drawer_open, |d| d.pr(px(GUTTER)))
+                            .child(self.stage(cx))
+                            // The deck's top edge is measured so the canvas is kept above it
+                            // (see `preview`).
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .flex_none()
+                                    .child(deck)
+                                    .child(self.track(bkey("deck", 0))),
+                            ),
+                    )
+                    .child(self.drawer(cx)),
             )
             .children(self.overlays(cx))
     }

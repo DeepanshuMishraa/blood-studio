@@ -547,7 +547,7 @@ impl Render for PreviewCard {
                         .right(px(8.))
                         .bottom(px(44.))
                         .p(px(6.))
-                        .rounded(px(R_CONTROL))
+                        .rounded(px(R_TILE))
                         .bg(ca(0x7f1d1df0))
                         .text_size(px(T_SMALL))
                         .text_color(c(TEXT))

@@ -12,17 +12,18 @@ use crate::store;
 use gpui_kit::component::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
-// Console tokens. The bar is a plate; its controls are keys; "on" is a signal LED, not a fill.
-const BAR_BASE: u32 = 0x1d1d1d;
-const BAR_POP: u32 = 0x191919;
-const BAR_RULE: u32 = 0x2a2a2a;
-const BAR_OPEN: u32 = 0x3a3a3a;
+// Two floating capsules, like a camera's mode dial over its controls. Keys are flat; "on" is a
+// small lamp in the key's corner, not a fill.
+const BAR_BASE: u32 = 0x1c1c1c;
+const BAR_POP: u32 = 0x1f1f1f;
+const BAR_RULE: u32 = 0x2c2c2c;
+const BAR_OPEN: u32 = STACK_HOVER;
 const ICON_IDLE: u32 = MUTED;
 const ICON_ON: u32 = TEXT;
-/// Height of every key in the console.
-const KEY_H: f32 = 36.0;
-/// Width of a mode tab in the deck's head, and the gap between tabs.
-const TAB_W: f32 = 84.0;
+/// Height of every key in the controls capsule.
+const KEY_H: f32 = 38.0;
+/// Width of a mode word in the dial, and the gap between words.
+const TAB_W: f32 = 82.0;
 const TAB_GAP: f32 = 2.0;
 
 fn mode_index(m: CaptureMode) -> usize {
@@ -345,34 +346,39 @@ impl CaptureBar {
         cx.notify();
     }
 
-    /// A mode in the deck's head: icon and word. The sliding keycap behind it marks the choice.
+    /// A mode on the dial: its word alone. The sliding pill behind it marks the choice: ink,
+    /// or the tally red while the bar is armed to record.
     fn mode_tab(
         &self,
         id: &'static str,
-        name: &'static str,
+        _name: &'static str,
         mode: CaptureMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = self.mode == mode;
+        let on_fg = if mode == CaptureMode::Video {
+            0xffffff
+        } else {
+            ON_ACCENT
+        };
         h_flex()
             .id(id)
+            .relative()
             .w(px(TAB_W))
             .h(px(28.))
-            .gap(px(6.))
-            .rounded(px(R_CONTROL - 2.))
+            .rounded_full()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| {
                 haptic::play(haptic::Haptic::Tick)
             })
-            .when(!on, |d| d.child(veil(R_CONTROL - 2., Hover::Ink)))
-            .child(icon(name, 13.0, if on { TEXT } else { FAINT }))
+            .when(!on, |d| d.child(veil(R_CONTROL, Hover::Ink)))
             .child(
                 div()
                     .text_size(px(T_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(if on { ICON_ON } else { FAINT }))
+                    .text_color(c(if on { on_fg } else { MUTED }))
                     .child(mode_name(mode)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -524,14 +530,14 @@ impl CaptureBar {
     fn popover(body: impl IntoElement, align_right: bool) -> impl IntoElement {
         div()
             .absolute()
-            .bottom(px(KEY_H + 18.))
+            .bottom(px(KEY_H + 20.))
             .when(align_right, |d| d.right(px(-8.)))
             .when(!align_right, |d| d.left(px(-8.)))
             .child(
                 div()
                     .relative()
-                    .p(px(5.))
-                    .rounded(px(R_PLATE - 2.))
+                    .p(px(6.))
+                    .rounded(px(R_PLATE))
                     .overlaid(BAR_POP)
                     .child(body),
             )
@@ -758,7 +764,7 @@ impl Render for CaptureBar {
         let recording_mode = matches!(self.mode, CaptureMode::Video);
         let controls = h_flex()
             .h(px(54.))
-            .px(px(8.))
+            .px(px(4.))
             .gap(px(4.))
             .items_center()
             .child(motion::morph_box(
@@ -1112,82 +1118,69 @@ impl Render for CaptureBar {
                     }),
             ));
 
-        // The deck's head: modes as words on a sliding keycap, and the way out at the far end.
-        let tabs = h_flex()
+        // The dial: modes as words in their own small capsule above the controls, the chosen
+        // one on a sliding pill. Armed to record, the pill turns tally red.
+        let pill = segment_pill(mode_index(self.mode), 4, 4., TAB_GAP, R_CONTROL);
+        let dial = h_flex()
+            .id("mode-dial")
             .relative()
+            .p(px(4.))
             .gap(px(TAB_GAP))
-            // The chosen mode sits on a raised keycap that slides between the tabs, like every
-            // other switch in Cue; no underline.
-            .child(segment_pill(
-                mode_index(self.mode),
-                4,
-                0.,
-                TAB_GAP,
-                R_CONTROL - 2.,
-            ))
+            .rounded_full()
+            .overlaid(BAR_BASE)
+            .child(if recording_mode {
+                pill.fill(DANGER)
+            } else {
+                pill.ink()
+            })
             .child(self.mode_tab("m-shot", "image", CaptureMode::Screenshot, cx))
             .child(self.mode_tab("m-video", "video", CaptureMode::Video, cx))
             .child(self.mode_tab("m-web", "globe", CaptureMode::Web, cx))
             .child(self.mode_tab("m-phone", "iphone", CaptureMode::Phone, cx));
         let close = div()
             .id("b-close")
-            .size(px(26.))
-            .rounded(px(8.))
+            .relative()
+            .size(px(KEY_H))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(8., Hover::Raise))
-            .child(icon("x", 13.0, FAINT))
+            .child(veil(R_CONTROL, Hover::Raise))
+            .child(icon("x", 14.0, FAINT))
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Close  esc").build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx)));
+        // A menu rising from a key takes the dial's place: the dial steps aside while it's open.
+        let menu_open = self.menu.is_some();
+        let dial = dial.with_animation(
+            ("dial-fade", usize::from(menu_open)),
+            Animation::new(Duration::from_millis(if menu_open { 120 } else { 220 }))
+                .with_easing(ease_out_quint()),
+            move |d, t| {
+                let k = if menu_open { 1. - t } else { t };
+                d.opacity(k).when(k <= 0.001, |d| d.invisible())
+            },
+        );
         let bar = v_flex()
-            .id("capture-bar")
-            .relative()
-            .rounded(px(R_SHEET))
-            .overlaid(BAR_BASE)
-            // Set to record: one thin red line along the foot of the bar, in its bottom margin,
-            // so the mode reads at a glance without touching a key.
-            .when(recording_mode, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(1.))
-                        .left(px(28.))
-                        .right(px(28.))
-                        .h(px(9.))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(12.))
-                                .right(px(12.))
-                                .h(px(1.5))
-                                .rounded_full()
-                                .bg(c(DANGER)),
-                        )
-                        .with_animation(
-                            "tally-in",
-                            Animation::new(Duration::from_millis(240))
-                                .with_easing(ease_out_quint()),
-                            |d, t| d.opacity(t),
-                        ),
-                )
-            })
+            .items_center()
+            .gap(px(10.))
+            .child(dial)
             .child(
                 h_flex()
-                    .h(px(38.))
-                    .pl(px(10.))
-                    .pr(px(8.))
+                    .id("capture-bar")
+                    .relative()
+                    .pl(px(4.))
+                    .pr(px(9.))
                     .items_center()
-                    .justify_between()
-                    .child(tabs)
+                    .rounded_full()
+                    .overlaid(BAR_BASE)
+                    .child(controls)
+                    .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(c(BAR_RULE)))
                     .child(close),
-            )
-            .child(controls);
+            );
 
         let phone_hint = (self.mode == CaptureMode::Phone
             && self.phones_known
@@ -1808,18 +1801,18 @@ impl Render for ErrorBox {
                     .items_center()
                     .child(
                         div()
-                            .size(px(28.))
+                            .size(px(30.))
                             .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .raised_on(DANGER)
-                            .child(icon("triangle-alert", 14.0, 0xffffff)),
+                            .bg(c(DANGER).opacity(0.16))
+                            .child(icon("triangle-alert", 14.0, DANGER)),
                     )
                     .child(
                         div()
-                            .text_size(px(T_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(SERIF)
+                            .text_size(px(24.))
                             .child("Capture didn't work"),
                     ),
             )
@@ -1834,9 +1827,10 @@ impl Render for ErrorBox {
                 h_flex().justify_end().child(
                     div()
                         .id("err-ok")
-                        .h(px(30.))
-                        .px_4()
-                        .rounded(px(9.))
+                        .relative()
+                        .h(px(32.))
+                        .px(px(18.))
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .raised_on(ACCENT)
@@ -1845,7 +1839,7 @@ impl Render for ErrorBox {
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                        .child(veil(9., Hover::Wash(c(ON_ACCENT))))
+                        .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
                         .child("OK")
                         .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                 ),

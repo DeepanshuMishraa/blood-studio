@@ -68,27 +68,27 @@ impl Editor {
         // A disclosure row, as Finder's sidebar draws one: the title, then a chevron at the far
         // end pointing down when open and right when folded. No rules: sections part by space.
         v_flex()
-            .pb(px(14.))
+            .pb(px(18.))
             .child(
                 h_flex()
                     .id(SharedString::from(format!("section-{id}")))
                     .relative()
                     .h(px(28.))
-                    .mx(px(-6.))
-                    .px(px(6.))
+                    .mx(px(-8.))
+                    .px(px(8.))
                     .gap(px(8.))
                     .items_center()
-                    .rounded(px(7.))
+                    .rounded_full()
                     .cursor_pointer()
                     .group("section-head")
-                    .child(veil(7., Hover::Ink))
+                    .child(veil(R_CONTROL, Hover::Ink))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(T_BODY))
+                            .text_size(px(T_SMALL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(if open { TEXT } else { MUTED }))
-                            .child(title),
+                            .text_color(c(if open { MUTED } else { FAINT }))
+                            .child(title.to_uppercase()),
                     )
                     .child(h_flex().gap(px(6.)).items_center().children(action).child(
                         motion::swap_in(
@@ -197,37 +197,36 @@ impl Editor {
         h: f32,
         content: impl IntoElement,
     ) -> Stateful<Div> {
-        // A mounted print: the picture sits inside a thin mat; the selected one is ringed in
-        // signal with a gap, like a frame lifted off the wall.
+        // A print on the stage: the picture fills its tile; the selected one is ringed in ink
+        // with a hairline of stage between ring and picture, like a contact-sheet pick.
         div()
             .id(id)
             .relative()
             .w(px(w))
             .h(px(h))
-            .rounded(px(R_CONTROL))
-            .p(px(2.))
+            .rounded(px(R_TILE))
+            .p(px(3.))
             .cursor_pointer()
-            .bg(c(STACK))
-            .shadow(style::lift())
-            .border_1()
-            .border_color(if selected { c(SIGNAL) } else { ca(0xffffff10) })
+            .border_2()
+            .border_color(if selected { c(SIGNAL) } else { ca(0x00000000) })
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
             .child(
                 div()
                     .size_full()
-                    .rounded(px(R_CONTROL - 3.))
+                    .rounded(px(R_TILE - 4.))
                     .overflow_hidden()
+                    .bg(c(STACK))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(content),
             )
             .child(veil(
-                R_CONTROL - 1.,
+                R_TILE - 2.,
                 if selected {
                     Hover::None
                 } else {
-                    Hover::Ring(c(SIGNAL).opacity(0.6), 1.)
+                    Hover::Ring(c(TEXT).opacity(0.35), 2.)
                 },
             ))
     }
@@ -263,26 +262,26 @@ impl Editor {
             .relative()
             .w_full()
             .h(px(84.))
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_TILE + 2.))
             .sunken()
             .cursor_pointer()
             .child(self.track(key))
             .children(dots)
-            // The puck: a key with a signal core, gliding between spots.
+            // The puck: an ink disc with a stage-coloured eye, gliding between spots.
             .child(
                 div()
                     .absolute()
                     .left(relative(fx))
                     .top(relative(fy))
-                    .ml(px(-9.))
-                    .mt(px(-9.))
-                    .size(px(18.))
+                    .ml(px(-8.))
+                    .mt(px(-8.))
+                    .size(px(16.))
                     .rounded_full()
-                    .raised()
+                    .bg(c(SIGNAL))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().size(px(6.)).rounded_full().bg(c(SIGNAL))),
+                    .child(div().size(px(5.)).rounded_full().bg(c(ON_ACCENT))),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -297,9 +296,7 @@ impl Editor {
             .size(px(size))
             .rounded_full()
             .bg(raw(color.u32()))
-            .border_1()
-            .border_color(ca(0xffffff26))
-            .shadow(style::lift())
+            .shadow(style::rest())
     }
 
     pub fn thumb_img(&self, path: std::path::PathBuf) -> impl IntoElement {
@@ -537,10 +534,10 @@ impl Editor {
 }
 
 /// Corner radius of the canvas in the editor preview.
-const CANVAS_RADIUS: f32 = 12.0;
+const CANVAS_RADIUS: f32 = R_TILE;
 
-/// Margins between the stage area's edges and the canvas box.
-const CANVAS_MARGIN: (f32, f32) = (24.0, 12.0);
+/// Margins between the stage's edges and the canvas box: room for the canvas to breathe.
+const CANVAS_MARGIN: (f32, f32) = (40.0, 32.0);
 
 /// Insets (left, top, right, bottom) of the canvas box inside the stage area. `stage` is the
 /// stage area's measured (top, bottom) and `deck_top` the deck's measured top edge, both in

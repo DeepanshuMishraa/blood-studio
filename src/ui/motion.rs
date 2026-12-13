@@ -9,7 +9,7 @@
 //! Timings are short and asymmetric, like AppKit: things respond quickly and settle slowly.
 //! Reduced Motion (System Settings → Accessibility → Display) makes every change immediate.
 
-use super::style::{self, lift, pressed};
+use super::style;
 use super::{STACK, ca};
 use gpui_kit::*;
 use std::cell::Cell;
@@ -163,16 +163,6 @@ impl IntoElement for Veil {
     }
 }
 
-fn scaled(shadows: Vec<BoxShadow>, k: f32) -> Vec<BoxShadow> {
-    shadows
-        .into_iter()
-        .map(|mut s| {
-            s.color.a *= k;
-            s
-        })
-        .collect()
-}
-
 /// Absolutely positioned over the whole parent, out of its flex flow.
 fn cover() -> Style {
     Style {
@@ -183,8 +173,20 @@ fn cover() -> Style {
     }
 }
 
-/// Paint `Elevation::raised_on(base)` at opacity `k`, held down by `down` (0..1): the keycap
-/// sinks half a point and its lip and shadows turn into the pressed set.
+/// Radii no larger than half the shorter side, so `R_CONTROL` paints a capsule (the quad shader
+/// does not clamp them itself).
+pub(super) fn capsule(b: Bounds<Pixels>, r: Corners<Pixels>) -> Corners<Pixels> {
+    let m = b.size.width.min(b.size.height) / 2.;
+    Corners {
+        top_left: r.top_left.min(m),
+        top_right: r.top_right.min(m),
+        bottom_right: r.bottom_right.min(m),
+        bottom_left: r.bottom_left.min(m),
+    }
+}
+
+/// Paint a flat fill of `base` at opacity `k`, held down by `down` (0..1): pressing dims it a
+/// touch, the way a lit surface dips when touched. No rim, no shadow.
 fn paint_raised(
     window: &mut Window,
     b: Bounds<Pixels>,
@@ -196,22 +198,15 @@ fn paint_raised(
     if k <= 0.001 {
         return;
     }
-    let b = Bounds::new(point(b.origin.x, b.origin.y + px(0.5 * down)), b.size);
-    let up = scaled(style::paper(lift()), k * (1. - down));
-    let held = scaled(pressed(), k * down);
-    window.paint_drop_shadows(b, r, &up);
-    window.paint_drop_shadows(b, r, &held);
-    let face = style::mix(base, 0x000000, 0.06 * down);
-    window.paint_quad(quad(
-        b,
-        r,
-        style::gradient(face).opacity(k),
-        px(1.),
-        style::edge(style::KEY_EDGE.0, style::KEY_EDGE.1).opacity(k * (1. - 0.6 * down)),
-        BorderStyle::Solid,
-    ));
-    window.paint_inset_shadows(b, r, &up);
-    window.paint_inset_shadows(b, r, &held);
+    let r = capsule(b, r);
+    let face = super::theme::map(base);
+    let toward = if super::theme::is_light() {
+        0x000000
+    } else {
+        0xffffff
+    };
+    let face = style::mix(face, toward, 0.05 * down);
+    window.paint_quad(fill(b, super::raw(face).opacity(k)).corner_radii(r));
 }
 
 impl Element for Veil {
@@ -353,7 +348,7 @@ impl Element for Veil {
             }
         });
 
-        let r = self.corners.unwrap_or(Corners::all(self.radius));
+        let r = capsule(bounds, self.corners.unwrap_or(Corners::all(self.radius)));
         if let Some(base) = sel_prev {
             paint_raised(window, bounds, r, base, 1. - st, p);
         }
@@ -370,7 +365,7 @@ impl Element for Veil {
             // Drawn over the control's own border, just outside the veil's (padding) box.
             Hover::Ring(col, w) => window.paint_quad(quad(
                 bounds.dilate(px(w)),
-                Corners::all(self.radius + px(w)),
+                capsule(bounds.dilate(px(w)), Corners::all(self.radius + px(w))),
                 transparent_black(),
                 px(w),
                 col.opacity(h),
@@ -603,16 +598,33 @@ pub struct SegmentPill {
 /// How the sliding selection is drawn.
 #[derive(Clone, Copy)]
 enum PillFace {
-    /// A raised keycap (`Elevation::raised`).
+    /// A lifted segment: a step lighter than its trough in dark mode, white with a contact
+    /// shadow in light mode.
     Raised,
-    /// A flat ink tint with no rim or shadow, for a switch that sits straight on a toolbar.
+    /// A translucent ink tint, for a switch that sits straight on a toolbar.
     Tint,
+    /// Solid ink: primary navigation. The label on it must use `ON_ACCENT`.
+    Ink,
+    /// Solid colour (the tally red, say), crossfading from the ink when it changes.
+    Fill(u32),
 }
 
 impl SegmentPill {
-    /// Draw the selection as a flat tint instead of a keycap.
+    /// Draw the selection as a translucent tint.
     pub fn tint(mut self) -> Self {
         self.face = PillFace::Tint;
+        self
+    }
+
+    /// Draw the selection as solid ink (labels on it use `ON_ACCENT`).
+    pub fn ink(mut self) -> Self {
+        self.face = PillFace::Ink;
+        self
+    }
+
+    /// Draw the selection as solid `base`, e.g. the tally red while armed to record.
+    pub fn fill(mut self, base: u32) -> Self {
+        self.face = PillFace::Fill(base);
         self
     }
 }
@@ -761,11 +773,20 @@ impl Element for SegmentPill {
                 size(bounds.size.width - px(2. * side), px(item)),
             ),
         };
-        let r = Corners::all(px(self.radius));
+        let r = capsule(pill, Corners::all(px(self.radius)));
         match self.face {
-            PillFace::Raised => paint_raised(window, pill, r, STACK, 1., 0.),
+            PillFace::Raised => {
+                if super::theme::is_light() {
+                    window.paint_drop_shadows(pill, r, &[style::contact()]);
+                    window.paint_quad(fill(pill, super::raw(0xffffff)).corner_radii(r));
+                } else {
+                    paint_raised(window, pill, r, super::STACK_HOVER, 1., 0.);
+                }
+            }
             // Translucent white in dark mode, translucent black in light (see `theme::map_rgba`).
             PillFace::Tint => window.paint_quad(fill(pill, ca(0xffffff1a)).corner_radii(r)),
+            PillFace::Ink => window.paint_quad(fill(pill, super::c(super::TEXT)).corner_radii(r)),
+            PillFace::Fill(base) => window.paint_quad(fill(pill, super::c(base)).corner_radii(r)),
         }
     }
 }

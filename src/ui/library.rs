@@ -1,4 +1,6 @@
-//! Library window: a contact sheet of captures under a page switch, with a floating command dock.
+//! Library window: the frame holds the title bar (search, settings, Capture); the stage holds
+//! the page. Pages are named in the serif and switch by their names. Captures are laid out as a
+//! contact sheet grouped by the day they were made, and can be narrowed to stills or recordings.
 
 use super::*;
 use crate::app::AppState;
@@ -16,6 +18,67 @@ use std::time::{Duration, SystemTime};
 enum Filter {
     Recent,
     Oldest,
+}
+
+/// Which captures the contact sheet shows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Shown {
+    All,
+    Stills,
+    Recordings,
+}
+
+impl Shown {
+    fn keeps(self, cap: &Capture) -> bool {
+        match self {
+            Shown::All => true,
+            Shown::Stills => cap.duration.is_none(),
+            Shown::Recordings => cap.duration.is_some(),
+        }
+    }
+}
+
+/// A row of the contact sheet: a day's heading, or a run of cards (indices into `captures`).
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Row {
+    Day { label: String, count: usize },
+    Cards(Vec<usize>),
+}
+
+/// The day heading for a capture made at `t`, seen from `now`: Today, Yesterday, a weekday
+/// within the week, else the date (with the year once it isn't this one).
+fn day_label(t: SystemTime, now: SystemTime) -> String {
+    use chrono::{Datelike, Local};
+    let day = chrono::DateTime::<Local>::from(t).date_naive();
+    let today = chrono::DateTime::<Local>::from(now).date_naive();
+    match (today - day).num_days() {
+        d if d <= 0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => day.format("%A").to_string(),
+        _ if day.year() == today.year() => day.format("%B %-d").to_string(),
+        _ => day.format("%B %-d, %Y").to_string(),
+    }
+}
+
+/// Lay `order` (indices into `caps`, in display order) out as day headings and rows of `cols`
+/// cards. Consecutive captures from the same day share one heading.
+fn sheet_rows(caps: &[Capture], order: &[usize], cols: usize, now: SystemTime) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < order.len() {
+        let label = day_label(caps[order[i]].created, now);
+        let mut j = i + 1;
+        while j < order.len() && day_label(caps[order[j]].created, now) == label {
+            j += 1;
+        }
+        rows.push(Row::Day {
+            label,
+            count: j - i,
+        });
+        rows.extend(order[i..j].chunks(cols.max(1)).map(|c| Row::Cards(c.to_vec())));
+        i = j;
+    }
+    rows
 }
 
 /// A copy button on the Agents page that just copied, so its label reads "Copied".
@@ -64,6 +127,11 @@ pub struct Library {
     copy_url_text: gpui_motion_kit::TextMotionState,
     copy_snippet_text: gpui_motion_kit::TextMotionState,
     filter: Filter,
+    shown: Shown,
+    /// The contact sheet as last laid out; `grid` holds one list item per row.
+    rows: Vec<Row>,
+    /// Cards per row, from the window width at the last render.
+    cols: usize,
     page: Page,
     menu_for: Option<usize>,
     menu_pos: Point<Pixels>,
@@ -214,6 +282,9 @@ impl Library {
             palette_scroll: UniformListScrollHandle::new(),
             agent: Some(0),
             filter: Filter::Recent,
+            shown: Shown::All,
+            rows: Vec::new(),
+            cols: 4,
             page: Page::Captures,
             menu_for: None,
             menu_pos: point(px(0.), px(0.)),
@@ -421,9 +492,9 @@ impl Library {
             .pr(px(8.))
             .gap(px(14.))
             .items_center()
-            .rounded(px(10.))
+            .rounded(px(R_TILE + 4.))
             .cursor_pointer()
-            .when(selected, |d| d.raised())
+            .when(selected, |d| d.bg(c(STACK)))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.palette.is_some_and(|p| p.selected != pos) {
                     this.palette = Some(Palette { selected: pos });
@@ -435,16 +506,15 @@ impl Library {
                     .flex_none()
                     .w(px(58.))
                     .h(px(38.))
-                    .rounded(px(9.))
+                    .rounded(px(R_TILE - 3.))
                     .overflow_hidden()
                     .bg(c(STACK))
-                    .border_1()
-                    .border_color(ca(0xffffff12))
+                    .shadow(style::rest())
                     .when(has_thumb, |d| {
                         d.child(
                             img(thumb)
                                 .size_full()
-                                .rounded(px(R_CONTROL))
+                                .rounded(px(R_TILE - 3.))
                                 .object_fit(ObjectFit::Cover),
                         )
                     }),
@@ -467,7 +537,8 @@ impl Library {
                     )
                     .child(
                         div()
-                            .text_size(px(T_BODY))
+                            .font_family(MONO)
+                            .text_size(px(T_SMALL))
                             .line_height(px(14.))
                             .text_color(c(FAINT))
                             .child(store::relative_age(cap.created)),
@@ -477,13 +548,14 @@ impl Library {
             .child(
                 div()
                     .id(("pal-more", idx))
-                    .size(px(26.))
-                    .rounded(px(9.))
+                    .relative()
+                    .size(px(28.))
+                    .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(veil(9., Hover::Raise))
+                    .child(veil(R_CONTROL, Hover::Raise))
                     .child(icon("ellipsis", 14.0, MUTED))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         cx.stop_propagation();
@@ -594,73 +666,125 @@ impl Library {
         )
     }
 
-    fn pill(
-        &self,
-        id: &'static str,
-        icon_name: &'static str,
-        label: &'static str,
-        f: Filter,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let on = self.filter == f || (f == Filter::Recent && self.filter == Filter::Oldest);
-        let recent = f == Filter::Recent;
-        let label_el = div()
-            .text_size(px(T_BODY))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c(if on { TEXT } else { MUTED }))
-            .child(motion::morph_text(
-                &self.sort_text,
-                SharedString::from(format!("{id}-label")),
-                label,
-            ));
+    /// Newest / Oldest: one word that morphs when you flip it.
+    fn sort_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let oldest = self.filter == Filter::Oldest;
         h_flex()
-            .id(id)
+            .id("sort")
+            .relative()
             .h(px(30.))
-            .px(px(12.))
+            .pl(px(12.))
+            .pr(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .rounded_full()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| {
                 haptic::play(haptic::Haptic::Tick)
             })
             .child(veil(R_CONTROL, Hover::Ink))
-            .child(icon("arrow-down-up", 13.0, FAINT))
-            .child(label_el)
-            .when(recent, |d| d.child(icon(icon_name, 12.0, FAINT)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.filter = if this.filter == f && f != Filter::Recent {
+            .child(
+                div()
+                    .text_size(px(T_BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(MUTED))
+                    .child(motion::morph_text(
+                        &self.sort_text,
+                        "sort-label",
+                        if oldest { "Oldest first" } else { "Newest first" },
+                    )),
+            )
+            .child(motion::swap_in(
+                SharedString::from(format!("sort-{oldest}")),
+                icon(if oldest { "arrow-up" } else { "arrow-down" }, 12.0, FAINT),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.filter = if this.filter == Filter::Oldest {
                     Filter::Recent
-                } else if f == Filter::Recent && this.filter == Filter::Recent {
-                    Filter::Oldest
                 } else {
-                    f
+                    Filter::Oldest
                 };
                 cx.notify();
             }))
     }
 
-    /// A capture in the grid: the picture on its own, rounded and hairlined like a photo in
-    /// Photos, with its name and age set underneath. Hover rings the picture and shows "…".
+    /// All / Stills / Recordings, each with its count, an ink segment sliding under the choice.
+    fn kind_filter(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.shown;
+        let stills = self.captures.iter().filter(|c| c.duration.is_none()).count();
+        let all = self.captures.len();
+        let items = [
+            (Shown::All, "All", all),
+            (Shown::Stills, "Stills", stills),
+            (Shown::Recordings, "Recordings", all - stills),
+        ];
+        let index = items.iter().position(|(s, ..)| *s == shown).unwrap_or(0);
+        h_flex()
+            .id("kind-filter")
+            .relative()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded_full()
+            .sunken()
+            .child(segment_pill(index, items.len(), 3., 2., R_CONTROL).ink())
+            .children(items.into_iter().map(|(s, label, n)| {
+                let on = s == shown;
+                h_flex()
+                    .id(SharedString::from(format!("shown-{label}")))
+                    .w(px(108.))
+                    .h(px(28.))
+                    .gap(px(6.))
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        if !on {
+                            haptic::play(haptic::Haptic::Tick)
+                        }
+                    })
+                    .child(
+                        div()
+                            .text_size(px(T_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(if on { ON_ACCENT } else { MUTED }))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(T_MICRO))
+                            .text_color(if on {
+                                c(ON_ACCENT).opacity(0.55)
+                            } else {
+                                c(FAINT)
+                            })
+                            .child(n.to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shown = s;
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    /// A capture in the grid: the picture on its own, rounded and hairlined like a print, with
+    /// its name and the time it was made on one line underneath (the day is the heading above).
+    /// Recordings wear a tally badge with their length. Hover rings the picture and shows "…".
     fn card(&self, idx: usize, cap: &Capture, cx: &mut Context<Self>) -> AnyElement {
-        const R: f32 = 10.;
+        const R: f32 = R_TILE + 2.;
         let thumb = thumb_path(&cap.dir);
         let has_thumb = thumb.exists();
         let dir_open = cap.dir.clone();
         let menu_open = self.menu_for == Some(idx);
-        let meta = match cap.duration {
-            Some(d) => format!(
-                "{}  ·  {}",
-                store::relative_age(cap.created),
-                store::format_duration(d)
-            ),
-            None => store::relative_age(cap.created),
-        };
+        let meta = chrono::DateTime::<chrono::Local>::from(cap.created)
+            .format("%H:%M")
+            .to_string();
         v_flex()
             .id(("card", idx))
             .flex_1()
             .min_w_0()
-            .gap(px(8.))
+            .gap(px(10.))
             .cursor_pointer()
             .group("card")
             .child(
@@ -721,23 +845,28 @@ impl Library {
                                         )),
                                 )
                             })
-                            // Recordings show their length in the corner, the way Photos marks a video.
+                            // Recordings wear a tally: a red dot and their length.
                             .children(cap.duration.map(|d| {
                                 div()
                                     .absolute()
-                                    .right(px(8.))
+                                    .left(px(8.))
                                     .bottom(px(8.))
-                                    .h(px(20.))
-                                    .px(px(6.))
+                                    .h(px(22.))
+                                    .pl(px(7.))
+                                    .pr(px(8.))
                                     .flex()
+                                    .gap(px(5.))
                                     .items_center()
-                                    .rounded(px(6.))
-                                    .bg(raw(0x000000).opacity(0.55))
-                                    .font_family(MONO)
-                                    .text_size(px(T_MICRO))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(raw(0xffffff))
-                                    .child(store::format_duration(d))
+                                    .rounded_full()
+                                    .bg(raw(0x000000).opacity(0.58))
+                                    .child(div().size(px(5.)).rounded_full().bg(raw(DANGER)))
+                                    .child(
+                                        div()
+                                            .font_family(MONO)
+                                            .text_size(px(T_MICRO))
+                                            .text_color(raw(0xffffff))
+                                            .child(store::format_duration(d)),
+                                    )
                             }))
                             .child(
                                 div()
@@ -745,13 +874,13 @@ impl Library {
                                     .absolute()
                                     .top(px(8.))
                                     .right(px(8.))
-                                    .size(px(26.))
-                                    .rounded(px(7.))
+                                    .size(px(28.))
+                                    .rounded_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .bg(raw(0x000000).opacity(0.5))
-                                    .hover(|s| s.bg(raw(0x000000).opacity(0.72)))
+                                    .bg(raw(0x000000).opacity(0.55))
+                                    .hover(|s| s.bg(raw(0x000000).opacity(0.75)))
                                     .when(!menu_open, |d| {
                                         d.opacity(0.).group_hover("card", |s| s.opacity(1.))
                                     })
@@ -777,24 +906,27 @@ impl Library {
                                     })),
                             ),
                     )
-                    // Hover: a ring set 3pt off the picture, like a focus ring, fading in. It
-                    // sits outside the clipped thumbnail so the whole ring shows.
+                    // Hover: an ink ring 2pt off the picture, fading in, like a selection in a
+                    // contact sheet. It sits outside the clipped thumbnail so the whole ring shows.
                     .child(
                         div()
                             .absolute()
-                            .top(px(-3.))
-                            .left(px(-3.))
-                            .right(px(-3.))
-                            .bottom(px(-3.))
-                            .child(veil(R + 3., Hover::Ring(c(MUTED), 1.5))),
+                            .top(px(-2.))
+                            .left(px(-2.))
+                            .right(px(-2.))
+                            .bottom(px(-2.))
+                            .child(veil(R + 2., Hover::Ring(c(TEXT), 2.))),
                     ),
             )
             .child(
-                v_flex()
+                h_flex()
                     .px(px(2.))
-                    .gap(px(2.))
+                    .gap(px(10.))
+                    .items_baseline()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(T_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(TEXT))
@@ -805,6 +937,8 @@ impl Library {
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .font_family(MONO)
                             .text_size(px(T_SMALL))
                             .text_color(c(FAINT))
                             .child(meta),
@@ -814,97 +948,67 @@ impl Library {
             .into_any_element()
     }
 
-    /// The toolbar, as a Mac app has one: the page switch beside the traffic lights, then
-    /// search, sort and settings, and Capture as the one tinted button at the end.
+    /// The title bar: nothing beside the traffic lights, then on the right search, import,
+    /// settings, and Capture as the one ink button, its tally dot ready to go red.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        const SEG_W: f32 = 80.;
-        let page = self.page;
-        let tab = |id: &'static str, label: &'static str, target: Page| {
-            let on = page == target;
+        let importing = self.upload == Uploading::Importing;
+        let round = |id: &'static str, name: &'static str| {
             div()
                 .id(id)
-                .w(px(SEG_W))
-                .h(px(28.))
+                .relative()
+                .size(px(32.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(R_CONTROL))
-                .cursor_pointer()
-                .text_size(px(T_BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if on { TEXT } else { MUTED }))
-                .when(!on, |d| d.hover(|s| s.text_color(c(TEXT))))
-                .on_mouse_down(MouseButton::Left, |_, _, _| {
-                    haptic::play(haptic::Haptic::Tick)
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = target;
-                    this.menu_for = None;
-                    this.confirm_delete = None;
-                    cx.notify();
-                }))
-        };
-        // Two words on the toolbar; the current one sits on a flat tint that slides across.
-        let switch = h_flex()
-            .relative()
-            .gap(px(2.))
-            .child(segment_pill(usize::from(page == Page::Agents), 2, 0., 2., R_CONTROL).tint())
-            .child(tab("page-captures", "Captures", Page::Captures))
-            .child(tab("page-agents", "Agents", Page::Agents));
-        let importing = self.upload == Uploading::Importing;
-        let tool = |id: &'static str| {
-            h_flex()
-                .id(id)
-                .h(px(28.))
-                .px(px(9.))
-                .gap(px(6.))
-                .items_center()
-                .rounded(px(R_CONTROL))
+                .rounded_full()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .child(veil(R_CONTROL, Hover::Ink))
+                .child(icon(name, 15.0, MUTED))
         };
         let search = h_flex()
             .id("search")
-            .w(px(200.))
-            .h(px(28.))
-            .pl(px(9.))
-            .pr(px(4.))
-            .gap(px(6.))
+            .relative()
+            .w(px(240.))
+            .h(px(32.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .gap(px(8.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .rounded_full()
             .sunken()
             .cursor_text()
+            .child(veil(R_CONTROL, Hover::Ink))
             .child(icon("search", 13.0, FAINT))
             .child(
                 div()
                     .flex_1()
                     .text_size(px(T_BODY))
                     .text_color(c(FAINT))
-                    .child("Search"),
+                    .child("Search captures"),
             )
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_size(px(T_MICRO))
-                    .text_color(c(FAINT))
-                    .child("⌘K"),
-            )
+            .child(keycap("⌘K"))
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
         let capture = h_flex()
             .id("capture")
-            .h(px(28.))
-            .pl(px(10.))
-            .pr(px(12.))
-            .gap(px(7.))
+            .relative()
+            .h(px(32.))
+            .pl(px(12.))
+            .pr(px(16.))
+            .gap(px(8.))
             .items_center()
-            .rounded(px(R_CONTROL))
+            .rounded_full()
             .bg(c(SIGNAL))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-            .child(veil(R_CONTROL, Hover::Wash(raw(0xffffff))))
-            .child(div().size(px(7.)).rounded_full().bg(c(ON_ACCENT)))
+            .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(raw(DANGER))
+                    .group_hover("capture-btn", |s| s.size(px(10.))),
+            )
             .child(
                 div()
                     .text_size(px(T_BODY))
@@ -912,6 +1016,7 @@ impl Library {
                     .text_color(c(ON_ACCENT))
                     .child("Capture"),
             )
+            .group("capture-btn")
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("New capture   ⌘N").build(window, cx)
             })
@@ -921,51 +1026,97 @@ impl Library {
             .w_full()
             .flex_none()
             .pl(px(84.))
-            .pr(px(14.))
-            .gap(px(8.))
+            .pr(px(12.))
+            .gap(px(6.))
             .items_center()
-            .child(switch)
             .child(div().flex_1())
-            .when(page == Page::Captures, |d| {
-                d.child(search)
-                    .child(self.pill(
-                        "f-recent",
-                        if self.filter == Filter::Oldest {
-                            "arrow-up"
-                        } else {
-                            "chevron-down"
-                        },
-                        if self.filter == Filter::Oldest {
-                            "Oldest"
-                        } else {
-                            "Newest"
-                        },
-                        Filter::Recent,
-                        cx,
-                    ))
-                    .child(
-                        tool("upload")
-                            .when(importing, |d| d.opacity(0.5).cursor_default())
-                            .child(icon("upload", 14.0, MUTED))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Import a screenshot or recording",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.upload(cx))),
-                    )
+            .when(self.page == Page::Captures, |d| {
+                d.child(search).child(div().w(px(4.))).child(
+                    round("upload", "upload")
+                        .when(importing, |d| d.opacity(0.5).cursor_default())
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Import a screenshot or recording",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.upload(cx))),
+                )
             })
             .child(
-                tool("open-settings")
-                    .child(icon("settings", 15.0, MUTED))
+                round("open-settings", "settings")
                     .tooltip(|window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("Settings   ⌘,")
                             .build(window, cx)
                     })
                     .on_click(|_, _, cx| super::settings::open_settings(cx)),
             )
+            .child(div().w(px(4.)))
             .child(capture)
+    }
+
+    /// The page's head on the stage: the pages named in the serif, the open one in ink and the
+    /// other faint, so the names are the navigation. The contact sheet's filters sit opposite.
+    fn page_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let page = self.page;
+        let name = |id: &'static str, label: &'static str, target: Page| {
+            let on = page == target;
+            div()
+                .id(id)
+                .cursor_pointer()
+                .font_family(SERIF)
+                .text_size(px(T_DISPLAY))
+                .line_height(px(T_DISPLAY * 1.1))
+                .text_color(c(if on { TEXT } else { FAINT }))
+                .when(!on, |d| d.hover(|s| s.text_color(c(MUTED))))
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    if !on {
+                        haptic::play(haptic::Haptic::Tick)
+                    }
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = target;
+                    this.menu_for = None;
+                    this.confirm_delete = None;
+                    cx.notify();
+                }))
+        };
+        let live = crate::mcp::url().is_some();
+        h_flex()
+            .w_full()
+            .flex_none()
+            .px(px(32.))
+            .pt(px(26.))
+            .pb(px(18.))
+            .gap(px(22.))
+            .items_end()
+            .child(name("page-captures", "Captures", Page::Captures))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_end()
+                    .child(name("page-agents", "Agents", Page::Agents))
+                    // A live dot when the MCP server is listening.
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(c(if live { GREEN } else { FAINT })),
+                    ),
+            )
+            .child(div().flex_1())
+            .when(page == Page::Captures && !self.captures.is_empty(), |d| {
+                d.child(
+                    h_flex()
+                        .pb(px(4.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(self.sort_toggle(cx))
+                        .child(self.kind_filter(cx)),
+                )
+            })
     }
 
     /// Popover for the card "…" menu. Anchored at the click so it doesn't push the grid.
@@ -982,12 +1133,13 @@ impl Library {
                     .id(("card-menu", idx))
                     .occlude()
                     .absolute()
-                    .left(px((x - 176.0).max(8.0)))
-                    .top(px(y + 6.0))
-                    .w(px(188.))
-                    .p(px(5.))
-                    .rounded(px(10.))
-                    .floating(0x181818)
+                    .left(px((x - 186.0).max(8.0)))
+                    .top(px(y + 8.0))
+                    .w(px(200.))
+                    .p(px(6.))
+                    .gap(px(2.))
+                    .rounded(px(R_PLATE))
+                    .floating(PANEL)
                     .child(
                         div()
                             .id(("reveal", idx))
@@ -1084,12 +1236,12 @@ impl Library {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .h(px(46.))
-                    .px_4()
+                    .h(px(44.))
+                    .px(px(18.))
                     .gap_3()
                     .items_center()
-                    .rounded(px(R_PLATE))
-                    .sunken()
+                    .rounded_full()
+                    .grouped()
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(c(if live {
                         GREEN
                     } else {
@@ -1118,21 +1270,26 @@ impl Library {
             .child(
                 h_flex()
                     .id("copy-url")
-                    .h(px(46.))
-                    .px_5()
+                    .relative()
+                    .h(px(44.))
+                    .pl(px(16.))
+                    .pr(px(20.))
                     .gap_2()
                     .items_center()
-                    .rounded(px(R_PLATE - 2.))
-                    .raised()
+                    .rounded_full()
+                    .bg(c(SIGNAL))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                    .child(veil(R_PLATE - 2., Hover::Ink))
-                    .child(copy_icon("url", url_done, 16.0))
+                    .child(veil(R_CONTROL, Hover::Wash(c(ON_ACCENT))))
+                    .child(motion::swap_in(
+                        (SharedString::from(format!("copy-url-{url_done}")), 0usize),
+                        icon(if url_done { "check" } else { "copy" }, 15.0, ON_ACCENT),
+                    ))
                     .child(
                         div()
-                            .text_size(px(T_TITLE))
+                            .text_size(px(T_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT))
+                            .text_color(c(ON_ACCENT))
                             .child(motion::morph_text(
                                 &self.copy_url_text,
                                 "copy-url-label",
@@ -1149,13 +1306,14 @@ impl Library {
             let on = open == Some(i);
             let head = h_flex()
                 .id(("agent", i))
+                .relative()
                 .h(px(56.))
                 .px(px(10.))
                 .gap_3()
                 .items_center()
-                .rounded(px(10.))
+                .rounded(px(R_TILE + 2.))
                 .cursor_pointer()
-                .child(veil(10., Hover::Raise))
+                .child(veil(R_TILE + 2., Hover::Ink))
                 .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.agent = if this.agent == Some(i) { None } else { Some(i) };
@@ -1203,8 +1361,8 @@ impl Library {
                             .pl_4()
                             .pr(px(6.))
                             .py(px(6.))
-                            .rounded(px(10.))
-                            .sunken()
+                            .rounded(px(R_TILE + 2.))
+                            .staged()
                             .child(v_flex().flex_1().min_w_0().py(px(6.)).gap(px(3.)).children(
                                 snippet.lines().map(|line| {
                                     div()
@@ -1224,16 +1382,17 @@ impl Library {
                             .child(
                                 h_flex()
                                     .id(("copy-snippet", i))
+                                    .relative()
                                     .flex_none()
                                     .h(px(28.))
-                                    .px(px(10.))
+                                    .px(px(12.))
                                     .gap(px(6.))
                                     .items_center()
-                                    .rounded(px(9.))
+                                    .rounded_full()
                                     .raised()
                                     .cursor_pointer()
                                     .on_mouse_down(MouseButton::Left, |_, _, _| haptic::tap())
-                                    .child(veil(9., Hover::Ink))
+                                    .child(veil(R_CONTROL, Hover::Ink))
                                     .child(copy_icon(("snippet", i), snippet_done, 13.0))
                                     .child(
                                         div()
@@ -1262,16 +1421,22 @@ impl Library {
                 .children(body)
         });
 
-        // One centred column: a page you read, not a pane in a split view.
+        // A column you read, set under the page's name.
         v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .w_full()
-            .pt(px(8.))
-            .px(px(28.))
-            .gap(px(22.))
-            .items_center()
+            .px(px(32.))
+            .gap(px(20.))
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .text_size(px(T_LABEL))
+                    .line_height(px(20.))
+                    .text_color(c(MUTED))
+                    .child("Agents edit your captures through Cue's local server: trim, zoom, restyle and export, the same moves you make by hand. No token needed."),
+            )
             .child(div().w_full().max_w(px(760.)).child(bar))
             .child(
                 div()
@@ -1284,34 +1449,11 @@ impl Library {
                     .pb_6()
                     .child(
                         v_flex()
-                            .max_w(px(760.))
-                            .gap_3()
-                            .child(
-                                v_flex()
-                                    .px_1()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(T_LABEL))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT))
-                                            .child("Connect an agent"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(T_SMALL))
-                                            .text_color(c(FAINT))
-                                            .child("Agents edit your captures through Cue's local server. No token needed."),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(R_PLATE))
-                                    .grouped()
-                                    .children(rows),
-                            ),
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(R_PLATE))
+                            .grouped()
+                            .children(rows),
                     ),
             )
     }
@@ -1335,7 +1477,7 @@ fn agent_logo(path: &'static str) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(9.))
+        .rounded(px(R_TILE))
         .raised()
         .child(svg().path(path).size(px(17.)).text_color(c(TEXT)))
 }
@@ -1345,9 +1487,10 @@ impl Library {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
-                .h(px(34.))
+                .relative()
+                .h(px(38.))
                 .px_4()
-                .rounded(px(R_CONTROL))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .text_size(px(T_BODY))
@@ -1367,43 +1510,31 @@ impl Library {
                 .child(
                     v_flex()
                         .relative()
-                        .w(px(360.))
-                        .p(px(22.))
+                        .w(px(380.))
+                        .p(px(26.))
                         .gap(px(10.))
                         .items_center()
                         .rounded(px(R_SHEET))
                         .floating(PANEL)
                         .child(
                             div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(110.))
-                                .rounded_t(px(R_SHEET))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(c(DANGER).opacity(0.22), 0.),
-                                    linear_color_stop(c(DANGER).opacity(0.0), 1.),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .size(px(40.))
+                                .size(px(44.))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .raised_on(DANGER)
-                                .child(icon("trash", 17.0, 0xffffff)),
+                                .bg(c(DANGER).opacity(0.14))
+                                .child(icon("trash", 18.0, DANGER)),
                         )
                         .child(
                             div()
-                                .pt(px(4.))
-                                .text_size(px(T_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .pt(px(6.))
+                                .max_w_full()
+                                .font_family(SERIF)
+                                .text_size(px(26.))
+                                .line_height(px(30.))
                                 .text_center()
-                                .child(format!("Delete \"{name}\"?")),
+                                .child(format!("Delete \u{201c}{name}\u{201d}?")),
                         )
                         .child(
                             div()
@@ -1465,71 +1596,81 @@ impl Library {
 fn _kind(_: SourceKind) {}
 
 /// Height of a thumbnail in the grid; widths follow the window.
-const LIB_THUMB_H: f32 = 160.0;
+const LIB_THUMB_H: f32 = 168.0;
 /// Narrowest a grid column gets before the grid drops a column.
-const LIB_COL_MIN: f32 = 230.0;
+const LIB_COL_MIN: f32 = 240.0;
+/// The stage's inset from the window's edges, and the sheet's side padding inside it.
+const LIB_GUTTER: f32 = 10.0;
+const LIB_PAD: f32 = 32.0;
 
 impl Library {
-    fn heading(&self) -> impl IntoElement + use<> {
-        let shown = self.captures.len();
-        let recordings = self
-            .captures
-            .iter()
-            .filter(|c| c.duration.is_some())
-            .count();
-        v_flex()
-            .pt(px(18.))
-            .pb(px(22.))
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(26.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT))
-                    .child("Captures"),
-            )
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_size(px(T_SMALL))
-                    .text_color(c(FAINT))
-                    .child(format!(
-                        "{shown} shown  ·  {} stills  ·  {recordings} recordings",
-                        self.captures.len() - recordings
-                    )),
-            )
+    /// Display order of the captures the filter keeps (indices into `captures`).
+    fn order(&self) -> Vec<usize> {
+        let keep = |&i: &usize| self.shown.keeps(&self.captures[i]);
+        match self.filter {
+            Filter::Recent => (0..self.captures.len()).filter(keep).collect(),
+            Filter::Oldest => (0..self.captures.len()).rev().filter(keep).collect(),
+        }
     }
 
-    fn grid_row(&mut self, row: usize, cols: usize, cx: &mut Context<Self>) -> AnyElement {
-        let len = self.captures.len();
-        let start = row * cols;
-        let end = (start + cols).min(len);
-        let cards = (start..end).map(|pos| {
-            let i = match self.filter {
-                Filter::Recent => pos,
-                Filter::Oldest => len - 1 - pos,
-            };
-            self.show_thumb(i, cx);
-            self.card(i, &self.captures[i], cx)
-        });
-        let items = h_flex()
-            .w_full()
-            .gap(px(18.))
-            .items_start()
-            .children(cards)
-            .children((end.saturating_sub(start)..cols).map(|_| div().flex_1()));
-        // Rows created while scrolling should already be visible when they enter the viewport.
-        let items = if row < 4 {
-            motion::stagger_in(("row-in", row), row, items).into_any_element()
-        } else {
-            items.into_any_element()
+    fn grid_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let last = row + 1 == self.rows.len();
+        let el = match self.rows.get(row).cloned() {
+            Some(Row::Day { label, count }) => h_flex()
+                .w_full()
+                .px(px(LIB_PAD))
+                .pt(px(if row == 0 { 4. } else { 18. }))
+                .pb(px(14.))
+                .gap(px(10.))
+                .items_baseline()
+                .child(
+                    div()
+                        .text_size(px(T_TITLE - 1.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(px(T_SMALL))
+                        .text_color(c(FAINT))
+                        .child(count.to_string()),
+                )
+                .into_any_element(),
+            Some(Row::Cards(ids)) => {
+                let cols = self.cols;
+                let n = ids.len();
+                let cards = ids.into_iter().map(|i| {
+                    self.show_thumb(i, cx);
+                    self.card(i, &self.captures[i], cx)
+                });
+                let items = h_flex()
+                    .w_full()
+                    .gap(px(20.))
+                    .items_start()
+                    .children(cards)
+                    .children((n..cols).map(|_| div().flex_1()));
+                // Rows created while scrolling should already be visible when they enter the
+                // viewport; only the first screenful arrives in a stagger.
+                let items = if row < 6 {
+                    motion::stagger_in(("row-in", row), row, items).into_any_element()
+                } else {
+                    items.into_any_element()
+                };
+                div()
+                    .w_full()
+                    .px(px(LIB_PAD))
+                    .pb(px(22.))
+                    .child(items)
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
         };
-        v_flex()
+        div()
             .w_full()
-            .px(px(28.))
-            .pb(px(if end == len { 32. } else { 22. }))
-            .when(row == 0, |d| d.child(self.heading()))
-            .child(items)
+            .when(last, |d| d.pb(px(LIB_PAD)))
+            .child(el)
             .into_any_element()
     }
 }
@@ -1537,40 +1678,81 @@ impl Library {
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.visible_thumbs.clear();
-        let width = f32::from(window.viewport_size().width);
-        let cols = (((width - 40.0) / LIB_COL_MIN).floor() as usize).clamp(2, 6);
-        let rows = self.captures.len().div_ceil(cols);
-        let prev = self.grid.item_count();
-        if prev != rows {
-            // Re-measure the previous last row as its bottom inset may have changed.
-            let keep = prev.min(rows).saturating_sub(1);
-            self.grid.splice(keep..prev, rows - keep);
+        let width = f32::from(window.viewport_size().width) - 2. * (LIB_GUTTER + LIB_PAD);
+        self.cols = ((width / LIB_COL_MIN).floor() as usize).clamp(2, 6);
+        let rows = sheet_rows(
+            &self.captures,
+            &self.order(),
+            self.cols,
+            SystemTime::now(),
+        );
+        if rows != self.rows {
+            // The sheet changed shape (a new capture, a filter, a resize): lay it out afresh.
+            let prev = self.grid.item_count();
+            self.grid.splice(0..prev, rows.len());
+            self.rows = rows;
         }
         let delete_name = self
             .confirm_delete
             .and_then(|i| self.captures.get(i))
             .map(|c| c.name.clone());
-        let page = if self.page == Page::Agents {
+        let body = if self.page == Page::Agents {
             self.agents(cx).into_any_element()
-        } else if rows == 0 {
+        } else if self.captures.is_empty() {
             div()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .px(px(28.))
-                .pt(px(18.))
                 .child(empty_state())
+                .into_any_element()
+        } else if self.rows.is_empty() {
+            div()
+                .flex_1()
+                .w_full()
+                .px(px(LIB_PAD))
+                .pt(px(8.))
+                .text_size(px(T_LABEL))
+                .text_color(c(MUTED))
+                .child(match self.shown {
+                    Shown::Stills => "No stills yet.",
+                    _ => "No recordings yet.",
+                })
                 .into_any_element()
         } else {
             list(
                 self.grid.clone(),
-                cx.processor(move |this, row, _, cx| this.grid_row(row, cols, cx)),
+                cx.processor(move |this, row, _, cx| this.grid_row(row, cx)),
             )
             .flex_1()
             .min_h_0()
             .w_full()
             .into_any_element()
         };
+        let stage = v_flex()
+            .flex_1()
+            .min_h_0()
+            .mx(px(LIB_GUTTER))
+            .mb(px(LIB_GUTTER))
+            .rounded(px(R_SHEET - 4.))
+            .staged()
+            .when(theme::is_light(), |d| d.shadow(style::rest()))
+            .overflow_hidden()
+            .child(self.page_head(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .with_animation(
+                        SharedString::from(format!("page-{}", self.page == Page::Agents)),
+                        Animation::new(Duration::from_millis(260))
+                            .with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t).mt(px(10. * (1. - t))),
+                    ),
+            );
         v_flex()
             .id("library-root")
             .font_family(SANS)
@@ -1592,71 +1774,97 @@ impl Render for Library {
                 }
             }))
             .child(self.toolbar(cx))
-            .child(page)
+            .child(stage)
             .children(self.card_menu(cx))
             .children(self.palette(cx))
             .children(delete_name.map(|name| self.delete_dialog(name, cx)))
     }
 }
 
-/// Nothing captured yet: a short invitation, centred, with the shortcut to start.
+/// Nothing captured yet: the stage is empty and says so in the serif, with one way in.
 fn empty_state() -> impl IntoElement {
     v_flex()
-        .mt(px(120.))
+        .size_full()
+        .pb(px(80.))
         .items_center()
-        .gap(px(8.))
+        .justify_center()
+        .gap(px(12.))
         .child(
+            // The one thing moving on an empty stage: a tally lamp breathing.
             div()
-                .relative()
-                .size(px(52.))
                 .mb(px(6.))
-                .rounded(px(R_PLATE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .grouped()
-                .child(icon("aperture", 22.0, MUTED))
-                // The one thing moving on an empty page: a signal dot breathing in the corner.
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.))
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(c(SIGNAL))
-                        .with_animation(
-                            "empty-dot",
-                            Animation::new(std::time::Duration::from_millis(1800))
-                                .repeat()
-                                .with_easing(ease_in_out),
-                            |d, t| d.opacity(0.35 + 0.65 * (1. - (2. * t - 1.).abs())),
-                        ),
+                .size(px(10.))
+                .rounded_full()
+                .bg(c(DANGER))
+                .with_animation(
+                    "empty-dot",
+                    Animation::new(Duration::from_millis(2000))
+                        .repeat()
+                        .with_easing(ease_in_out),
+                    |d, t| d.opacity(0.3 + 0.7 * (1. - (2. * t - 1.).abs())),
                 ),
         )
+        .child(display("The stage is empty.", 40.))
         .child(
             div()
-                .text_size(px(T_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(TEXT))
-                .child("No captures yet"),
-        )
-        .child(
-            div()
-                .max_w(px(320.))
+                .max_w(px(340.))
                 .text_center()
-                .text_size(px(T_BODY))
+                .text_size(px(T_LABEL))
+                .line_height(px(20.))
                 .text_color(c(MUTED))
                 .child("Capture a still or a recording, or import one you already have."),
         )
         .child(
             h_flex()
-                .pt(px(6.))
+                .pt(px(8.))
                 .gap(px(6.))
                 .items_center()
                 .text_size(px(T_SMALL))
                 .text_color(c(FAINT))
-                .child(keycap("⌘N"))
-                .child("to capture"),
+                .child(keycap("⌘"))
+                .child(keycap("N"))
+                .child(div().pl(px(4.)).child("to capture")),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, day_label, sheet_rows};
+    use crate::project::SourceKind;
+    use crate::store::Capture;
+    use std::time::{Duration, SystemTime};
+
+    fn cap(at: SystemTime) -> Capture {
+        Capture {
+            dir: "x".into(),
+            name: "x".into(),
+            kind: SourceKind::Screenshot,
+            created: at,
+            duration: None,
+        }
+    }
+
+    #[test]
+    fn days_read_as_today_yesterday_then_dates() {
+        let now = SystemTime::now();
+        let day = Duration::from_secs(86_400);
+        assert_eq!(day_label(now, now), "Today");
+        assert_eq!(day_label(now - day, now), "Yesterday");
+        let old = day_label(now - day * 40, now);
+        assert!(old.chars().any(|c| c.is_ascii_digit()), "{old}");
+    }
+
+    #[test]
+    fn sheet_groups_by_day_and_wraps_rows_at_the_column_count() {
+        let now = SystemTime::now();
+        let day = Duration::from_secs(86_400);
+        let caps = vec![cap(now), cap(now), cap(now), cap(now - day * 3)];
+        let rows = sheet_rows(&caps, &[0, 1, 2, 3], 2, now);
+        assert_eq!(rows.len(), 5);
+        assert!(matches!(&rows[0], Row::Day { count: 3, .. }));
+        assert_eq!(rows[1], Row::Cards(vec![0, 1]));
+        assert_eq!(rows[2], Row::Cards(vec![2]));
+        assert!(matches!(&rows[3], Row::Day { count: 1, .. }));
+        assert_eq!(rows[4], Row::Cards(vec![3]));
+    }
 }
