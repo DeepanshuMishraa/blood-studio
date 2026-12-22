@@ -381,6 +381,15 @@ impl Library {
         // Restarting after a deletion cancels the previous scan's UI update.
         self.scan = Some(cx.spawn(async move |this, cx| {
             loop {
+                if this
+                    .read_with(cx, |_, cx| super::capture_bar::is_recording(cx))
+                    .unwrap_or(false)
+                {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2000))
+                        .await;
+                    continue;
+                }
                 let fresh = cx.background_spawn(async { store::list() }).await;
                 let updated = this.update(cx, |lib, cx| {
                     lib.checked_thumbs.clear();

@@ -29,6 +29,7 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 import Speech
+import VideoToolbox
 import Vision
 import WebKit
 
@@ -246,15 +247,24 @@ func areaTarget(
         sizePoints: CGSize(width: rw, height: rh))
 }
 
-func streamConfig(_ t: Target, fps: Int) -> SCStreamConfiguration {
+func streamConfig(_ t: Target, fps: Int, forRecording: Bool = false) -> SCStreamConfiguration {
     let c = SCStreamConfiguration()
     c.width = t.width & ~1
     c.height = t.height & ~1
     if let r = t.sourceRect { c.sourceRect = r }
     c.showsCursor = false  // the editor draws its own cursor from cursor.json
     c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-    c.pixelFormat = kCVPixelFormatType_32BGRA
-    c.queueDepth = 6
+    if forRecording && !t.masksSharingPill {
+        // Native NV12 (420v): 2.67x less memory bandwidth than BGRA and zero-copy from
+        // WindowServer's hardware compositor straight into VideoToolbox's HEVC encoder.
+        c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        c.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        c.colorSpaceName = CGColorSpace.sRGB
+        c.queueDepth = 3
+    } else {
+        c.pixelFormat = kCVPixelFormatType_32BGRA
+        c.queueDepth = forRecording ? 3 : 1
+    }
     return c
 }
 
@@ -476,18 +486,26 @@ func warmVisionInChild() async {
 /// measured at one to two idle minutes.
 let visionKeepAliveSeconds: UInt64 = 30
 
+/// Stop keeping the Vision model warm after this many idle seconds so it never pins
+/// hundreds of MB of RAM or wakes the Neural Engine during screen recordings.
+let visionIdleEvictSeconds: Double = 300
+
 /// macOS loads the `.accurate` text model lazily and evicts it after a minute or two idle;
 /// reloading takes 30 s or more, then requests take tens of milliseconds. While it loads, every
 /// other Vision request in the same process (`.fast` included) waits behind it, but other processes
 /// don't. So a child process pays for the load; until it's done the service reads with `.fast`.
-/// Once the model is cached system-wide, the service loads it itself (quick) and keeps it warm.
+/// Once the model is cached system-wide, the service loads it itself (quick) and keeps it warm
+/// only while OCR is actively being used.
 func warmVision(_ reader: TextReader) async {
-    guard let img = blankImage() else { return }
+    guard let img = blankImage() else {
+        await reader.endWarmup()
+        return
+    }
     let t0 = now()
     logOcr("Vision warm-up started in child process")
     await warmVisionInChild()
     logOcr(String(format: "Vision child warm-up finished in %.2fs", now() - t0))
-    while true {
+    while await reader.shouldKeepWarm() {
         let t = now()
         _ = try? await reader.read(img, level: .accurate)
         let took = now() - t
@@ -495,21 +513,38 @@ func warmVision(_ reader: TextReader) async {
         await reader.markAccurateReady()
         try? await Task.sleep(nanoseconds: visionKeepAliveSeconds * 1_000_000_000)
     }
+    await reader.endWarmup()
 }
 
 /// Serialize Vision calls because overlapping requests can fail with CRImageReaderError and
 /// poison later requests in the process.
 actor TextReader {
     private var accurateReady = false
+    private var warmupStarted = false
+    private var lastUsed: Double = 0
 
     func markAccurateReady() {
         if !accurateReady { logOcr("Vision accurate model ready") }
         accurateReady = true
     }
 
-    /// Accurate once the model is loaded, fast before that.
+    func shouldKeepWarm() -> Bool {
+        lastUsed > 0 && (now() - lastUsed) < visionIdleEvictSeconds
+    }
+
+    func endWarmup() {
+        warmupStarted = false
+        accurateReady = false
+    }
+
+    /// Accurate once the model is loaded, fast before that. Starts lazy warm-up on first OCR use.
     func readBest(_ img: CGImage) throws -> String {
-        try read(img, level: accurateReady ? .accurate : .fast)
+        lastUsed = now()
+        if !warmupStarted {
+            warmupStarted = true
+            Task { await warmVision(self) }
+        }
+        return try read(img, level: accurateReady ? .accurate : .fast)
     }
 
     func read(_ img: CGImage, level: VNRequestTextRecognitionLevel) throws -> String {
@@ -592,7 +627,6 @@ func runServe() async {
     let cache = ContentCache()
     let reader = TextReader()
     Task { _ = await cache.refresh() }
-    Task { await warmVision(reader) }
     do {
         for try await line in FileHandle.standardInput.bytes.lines {
             guard let data = line.data(using: .utf8),
@@ -682,6 +716,366 @@ struct CursorLog: Encodable {
     let keys_access: Bool?
 }
 
+func writeAll(fd: Int32, ptr: UnsafeRawPointer, count: Int) -> Bool {
+    var sent = 0
+    while sent < count {
+        let n = Darwin.write(fd, ptr.advanced(by: sent), count - sent)
+        if n > 0 {
+            sent += n
+        } else if n < 0 && errno == EINTR {
+            continue
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+func connectUnixSocket(_ path: String) -> Int32? {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    var noSigPipe: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+    let bytes = Array(path.utf8)
+    guard bytes.count < maxLen else {
+        Darwin.close(fd)
+        return nil
+    }
+    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+        for (i, b) in bytes.enumerated() { raw[i] = b }
+        raw[bytes.count] = 0
+    }
+    let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let rc = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+            connect(fd, sa, addrLen)
+        }
+    }
+    guard rc == 0 else {
+        Darwin.close(fd)
+        return nil
+    }
+    return fd
+}
+
+/// Streams throttled, square, mirrored BGRA preview frames ("RCAM" + u32le side + pixels)
+/// on a low-priority utility queue without ever blocking video capture or allocating per frame.
+final class CameraPreviewPump {
+    let side: Int
+    let minInterval: Double
+    let fd: Int32
+    let ownsFd: Bool
+    let queue = DispatchQueue(label: "cam.preview.pump", qos: .utility)
+    let ctx = CIContext(options: [
+        .workingColorSpace: NSNull(),
+        .outputColorSpace: NSNull(),
+        .cacheIntermediates: false,
+    ])
+    var frameBuf: [UInt8]
+    let lock = NSLock()
+    var busy = false
+    var closed = false
+    var lastSent: Double = 0
+
+    init(fd: Int32, ownsFd: Bool, side: Int, maxFps: Double) {
+        signal(SIGPIPE, SIG_IGN)
+        self.fd = fd
+        self.ownsFd = ownsFd
+        self.side = side
+        self.minInterval = 1.0 / max(1.0, maxFps)
+        var buf = [UInt8](repeating: 0, count: 8 + side * side * 4)
+        buf[0] = 0x52  // 'R'
+        buf[1] = 0x43  // 'C'
+        buf[2] = 0x41  // 'A'
+        buf[3] = 0x4D  // 'M'
+        let le = UInt32(side).littleEndian
+        buf[4] = UInt8(le & 0xff)
+        buf[5] = UInt8((le >> 8) & 0xff)
+        buf[6] = UInt8((le >> 16) & 0xff)
+        buf[7] = UInt8((le >> 24) & 0xff)
+        self.frameBuf = buf
+    }
+
+    func submit(_ pb: CVPixelBuffer) {
+        let t = now()
+        lock.lock()
+        if closed || busy || (t - lastSent) < minInterval {
+            lock.unlock()
+            return
+        }
+        busy = true
+        lastSent = t
+        lock.unlock()
+
+        queue.async { [self] in
+            var ok = true
+            autoreleasepool {
+                var ci = CIImage(cvPixelBuffer: pb)
+                let e = ci.extent
+                let s = min(e.width, e.height)
+                guard s > 0 else { return }
+                ci = ci.cropped(to: CGRect(x: e.midX - s / 2, y: e.midY - s / 2, width: s, height: s))
+                ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+                let k = CGFloat(side) / s
+                ci = ci.transformed(by: CGAffineTransform(a: -k, b: 0, c: 0, d: k, tx: CGFloat(side), ty: 0))
+                let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+                frameBuf.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    ctx.render(
+                        ci, toBitmap: base.advanced(by: 8), rowBytes: side * 4,
+                        bounds: bounds, format: .BGRA8, colorSpace: nil)
+                    ok = writeAll(fd: fd, ptr: base, count: frameBuf.count)
+                }
+            }
+            lock.lock()
+            busy = false
+            if !ok && !closed {
+                closed = true
+                if ownsFd { Darwin.close(fd) }
+            }
+            lock.unlock()
+        }
+    }
+
+    func close() {
+        lock.lock()
+        let shouldClose = !closed && ownsFd
+        closed = true
+        lock.unlock()
+        if shouldClose {
+            // Unblock any in-flight write before draining the queue and closing the descriptor.
+            Darwin.shutdown(fd, SHUT_RDWR)
+            queue.sync { Darwin.close(fd) }
+        }
+    }
+}
+
+func inputTapCallback(
+    _ proxy: CGEventTapProxy, _ type: CGEventType, _ event: CGEvent, _ refcon: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let monitor = Unmanaged<InputMonitor>.fromOpaque(refcon).takeUnretainedValue()
+    monitor.handleTapEvent(type: type, event: event)
+    return Unmanaged.passUnretained(event)
+}
+
+/// Passive, event-driven cursor and keyboard monitor backed by a `.listenOnly` CGEventTap on
+/// its own CFRunLoop thread. Produces zero WindowServer polling when idle; falls back to a
+/// low-priority 60 Hz timer only if macOS refuses tap creation.
+final class InputMonitor {
+    let origin: CGPoint
+    let wantKeys: Bool
+    let keysGranted: Bool
+    let keyLabels: [UInt16: String]
+    let pauseState: () -> (paused: Bool, offset: Double)
+
+    let lock = NSLock()
+    var events: [CursorLog.Pointer] = []
+    var keyEvents: [CursorLog.Key] = []
+    var keysDown = Set<UInt16>()
+    var lastMoveTime: Double = 0
+    var lastLoc = CGPoint(x: -1, y: -1)
+    var lastLeft = false
+    var lastRight = false
+
+    private var tap: CFMachPort?
+    private var runLoop: CFRunLoop?
+    private let threadDone = DispatchSemaphore(value: 0)
+    private var fallbackTimer: DispatchSourceTimer?
+    private var fallbackQueue: DispatchQueue?
+
+    init(
+        origin: CGPoint, wantKeys: Bool, keysGranted: Bool, keyLabels: [UInt16: String],
+        pauseState: @escaping () -> (paused: Bool, offset: Double)
+    ) {
+        self.origin = origin
+        self.wantKeys = wantKeys
+        self.keysGranted = keysGranted
+        self.keyLabels = keyLabels
+        self.pauseState = pauseState
+    }
+
+    func start() {
+        func bit(_ t: CGEventType) -> CGEventMask { CGEventMask(1) << t.rawValue }
+        var mask: CGEventMask = 0
+        for t: CGEventType in [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+        ] {
+            mask |= bit(t)
+        }
+        if wantKeys && keysGranted {
+            mask |= bit(.keyDown) | bit(.keyUp)
+        }
+        let ready = DispatchSemaphore(value: 0)
+        var created = false
+        let t = Thread { [self] in
+            if let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                eventsOfInterest: mask, callback: inputTapCallback,
+                userInfo: Unmanaged.passUnretained(self).toOpaque())
+            {
+                let rl = CFRunLoopGetCurrent()
+                let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+                CFRunLoopAddSource(rl, src, .commonModes)
+                CGEvent.tapEnable(tap: port, enable: true)
+                self.tap = port
+                self.runLoop = rl
+                created = true
+                ready.signal()
+                CFRunLoopRun()
+                CFMachPortInvalidate(port)
+                self.tap = nil
+                self.runLoop = nil
+                self.threadDone.signal()
+            } else {
+                ready.signal()
+            }
+        }
+        t.name = "rec.input"
+        t.qualityOfService = .utility
+        t.start()
+        ready.wait()
+        if !created {
+            startFallbackTimer()
+        }
+    }
+
+    func handleTapEvent(type: CGEventType, event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return
+        }
+        let ps = pauseState()
+        if ps.paused { return }
+        let t = now() - ps.offset
+        switch type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            let loc = event.location
+            lock.lock()
+            // Coalesce high-polling-rate mice (e.g. 1000 Hz) to <= 125 Hz.
+            if loc != lastLoc && (t - lastMoveTime) >= 0.008 {
+                lastLoc = loc
+                lastMoveTime = t
+                events.append(.init(
+                    t: t, x: Double(loc.x - origin.x), y: Double(loc.y - origin.y), k: .move, b: 0))
+            }
+            lock.unlock()
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp:
+            let loc = event.location
+            let kind: CursorLog.Pointer.Kind = (type == .leftMouseDown || type == .rightMouseDown) ? .down : .up
+            let btn = (type == .rightMouseDown || type == .rightMouseUp) ? 1 : 0
+            lock.lock()
+            lastLoc = loc
+            events.append(.init(
+                t: t, x: Double(loc.x - origin.x), y: Double(loc.y - origin.y), k: kind, b: btn))
+            lock.unlock()
+        case .keyDown:
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
+            let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            if modifierKeyCodes.contains(code) { return }
+            let secure = IsSecureEventInputEnabled()
+            let flags = event.flags
+            var mods: [String] = []
+            if flags.contains(.maskControl) { mods.append("ctrl") }
+            if flags.contains(.maskAlternate) { mods.append("alt") }
+            if flags.contains(.maskShift) { mods.append("shift") }
+            if flags.contains(.maskCommand) { mods.append("cmd") }
+            lock.lock()
+            keysDown.insert(code)
+            if !secure, let label = keyLabels[code] {
+                keyEvents.append(.init(t: t, k: .down, code: code, key: label, mods: mods))
+            }
+            lock.unlock()
+        case .keyUp:
+            let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            if modifierKeyCodes.contains(code) { return }
+            lock.lock()
+            if keysDown.remove(code) != nil {
+                keyEvents.append(.init(t: t, k: .up, code: code, key: nil, mods: nil))
+            }
+            lock.unlock()
+        default:
+            break
+        }
+    }
+
+    private func startFallbackTimer() {
+        let q = DispatchQueue(label: "rec.input.fallback", qos: .utility)
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now(), repeating: .milliseconds(16), leeway: .milliseconds(2))
+        t.setEventHandler { [weak self] in self?.pollFallback() }
+        t.resume()
+        fallbackQueue = q
+        fallbackTimer = t
+    }
+
+    private func pollFallback() {
+        let ps = pauseState()
+        if ps.paused { return }
+        guard let loc = CGEvent(source: nil)?.location else { return }
+        let x = Double(loc.x - origin.x)
+        let y = Double(loc.y - origin.y)
+        let t = now() - ps.offset
+        let left = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        let right = CGEventSource.buttonState(.combinedSessionState, button: .right)
+        lock.lock()
+        if left != lastLeft { events.append(.init(t: t, x: x, y: y, k: left ? .down : .up, b: 0)); lastLeft = left }
+        if right != lastRight { events.append(.init(t: t, x: x, y: y, k: right ? .down : .up, b: 1)); lastRight = right }
+        if loc != lastLoc {
+            events.append(.init(t: t, x: x, y: y, k: .move, b: 0))
+            lastLoc = loc
+        }
+        lock.unlock()
+        if wantKeys && keysGranted { pollKeysFallback(t) }
+    }
+
+    private func pollKeysFallback(_ t: Double) {
+        let secure = IsSecureEventInputEnabled()
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        var mods: [String] = []
+        if flags.contains(.maskControl) { mods.append("ctrl") }
+        if flags.contains(.maskAlternate) { mods.append("alt") }
+        if flags.contains(.maskShift) { mods.append("shift") }
+        if flags.contains(.maskCommand) { mods.append("cmd") }
+        lock.lock()
+        defer { lock.unlock() }
+        for code in UInt16(0)..<UInt16(128) where !modifierKeyCodes.contains(code) {
+            let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code))
+            if down == keysDown.contains(code) { continue }
+            if down {
+                keysDown.insert(code)
+                guard !secure, let label = keyLabels[code] else { continue }
+                keyEvents.append(.init(t: t, k: .down, code: code, key: label, mods: mods))
+            } else {
+                keysDown.remove(code)
+                keyEvents.append(.init(t: t, k: .up, code: code, key: nil, mods: nil))
+            }
+        }
+    }
+
+    func stop() -> ([CursorLog.Pointer], [CursorLog.Key]) {
+        if let port = tap {
+            CGEvent.tapEnable(tap: port, enable: false)
+        }
+        if let rl = runLoop {
+            CFRunLoopStop(rl)
+            _ = threadDone.wait(timeout: .now() + 0.5)
+        }
+        if let timer = fallbackTimer {
+            timer.cancel()
+            fallbackTimer = nil
+            fallbackQueue?.sync {}
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return (events, keyEvents)
+    }
+}
+
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate
 {
@@ -698,33 +1092,37 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     var started = false
     var t0: Double = 0  // host-time seconds of first screen frame
     var lastPTS = CMTime.zero
-    let q = DispatchQueue(label: "rec.writer")
+    /// Dedicated queues so 60 Hz screen capture and camera capture never serialize behind each other.
+    let screenQueue = DispatchQueue(label: "rec.screen", qos: .userInitiated)
+    let camQueue = DispatchQueue(label: "rec.camera", qos: .userInitiated)
 
     // pause: samples are dropped while paused; later samples shift back by the paused time.
+    let stateLock = NSLock()
     var paused = false
     var pauseStart: Double = 0
     var offset: Double = 0
 
-    // camera
+    // camera (all mutated exclusively on camQueue after startCamera)
     var camSession: AVCaptureSession?
     var camWriter: AVAssetWriter?
     var camIn: AVAssetWriterInput?
+    var camAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+    var camWidth = 0
+    var camHeight = 0
     var camStarted = false
+    var camFailed = false
+    var camFramesWritten = 0
     var camT0: Double = 0
+    var camLastPTS = CMTime.invalid
+    var camFitCI: CIContext?
+    var previewPump: CameraPreviewPump?
 
-    // cursor
-    var events: [CursorLog.Pointer] = []
-    var cursorTimer: DispatchSourceTimer?
-    var lastLoc = CGPoint(x: -1, y: -1)
-    var lastLeft = false
-    var lastRight = false
+    // cursor & keys
+    var inputMonitor: InputMonitor?
     var wantSystem: Bool
     var wantMic: Bool { micId != nil }
-    // keys
     let wantKeys: Bool
     var keysGranted = false
-    var keyEvents: [CursorLog.Key] = []
-    var keysDown = Set<UInt16>()
     var keyLabels: [UInt16: String] = [:]
     /// AVCaptureDevice.uniqueID of the microphone to record, if any.
     let micId: String?
@@ -738,17 +1136,34 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         self.wantKeys = keys
     }
 
-    func start(cameraId: String?) async throws {
+    func pauseState() -> (paused: Bool, offset: Double) {
+        stateLock.lock()
+        let r = (paused, offset)
+        stateLock.unlock()
+        return r
+    }
+
+    func start(cameraId: String?, previewSocket: String?, previewSize: Int) async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("screen.mp4")
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let w = target.width & ~1
+        let h = target.height & ~1
         let settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: target.width & ~1, AVVideoHeightKey: target.height & ~1,
+            AVVideoWidthKey: w, AVVideoHeightKey: h,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: min(40_000_000, max(6_000_000, (target.width * target.height) * 3)),
+                AVVideoAverageBitRateKey: min(30_000_000, max(6_000_000, w * h * 2)),
                 AVVideoExpectedSourceFrameRateKey: fps,
+                AVVideoMaxKeyFrameIntervalKey: fps * 2,
+                AVVideoAllowFrameReorderingKey: false,
+                kVTCompressionPropertyKey_RealTime as String: true,
             ],
         ]
         vIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
@@ -768,9 +1183,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             micIn!.expectsMediaDataInRealTime = true
             writer.add(micIn!)
         }
-        writer.startWriting()
+        guard writer.startWriting() else {
+            throw HelperError(
+                message: "Could not start writing screen.mp4: \(writer.error?.localizedDescription ?? "unknown error").")
+        }
 
-        let cfg = streamConfig(target, fps: fps)
+        let cfg = streamConfig(target, fps: fps, forRecording: true)
         // Audio rides on the video stream unless the target gives it its own filter. The
         // audio stream still has to produce (tiny, slow) video frames; they go unhandled.
         let split = target.audioFilter != nil && (wantSystem || wantMic)
@@ -779,6 +1197,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             acfg = SCStreamConfiguration()
             acfg.width = 2
             acfg.height = 2
+            acfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            acfg.queueDepth = 1
             acfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         } else {
             acfg = cfg
@@ -795,24 +1215,30 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
             if let id = micId { acfg.microphoneCaptureDeviceID = id }
         }
         let s = SCStream(filter: target.filter, configuration: cfg, delegate: self)
-        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
+        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: screenQueue)
         var a = s
         if split, let af = target.audioFilter {
             a = SCStream(filter: af, configuration: acfg, delegate: self)
             audioStream = a
         }
-        if wantSystem { try a.addStreamOutput(self, type: .audio, sampleHandlerQueue: q) }
+        if wantSystem { try a.addStreamOutput(self, type: .audio, sampleHandlerQueue: screenQueue) }
         if wantMic, #available(macOS 15.0, *) {
-            try a.addStreamOutput(self, type: .microphone, sampleHandlerQueue: q)
+            try a.addStreamOutput(self, type: .microphone, sampleHandlerQueue: screenQueue)
         }
         stream = s
-        if let cid = cameraId { try startCamera(cid) }
+        if let cid = cameraId {
+            try startCamera(cid, previewSocket: previewSocket, previewSize: previewSize)
+        }
         if wantKeys {
             // Reading key state needs Input Monitoring; ask once, and say in the file if refused.
             keysGranted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
             keyLabels = keyboardLabels()
         }
-        startCursorMonitors()
+        let monitor = InputMonitor(
+            origin: target.origin, wantKeys: wantKeys, keysGranted: keysGranted,
+            keyLabels: keyLabels, pauseState: { [weak self] in self?.pauseState() ?? (true, 0) })
+        monitor.start()
+        inputMonitor = monitor
         try await s.startCapture()
         try await audioStream?.startCapture()
         emit([
@@ -821,128 +1247,171 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         ])
     }
 
-    func startCamera(_ id: String) throws {
-        guard let dev = AVCaptureDevice(uniqueID: id) else { fail("Camera '\(id)' not found.") }
+    func startCamera(_ id: String, previewSocket: String?, previewSize: Int) throws {
+        guard let dev = AVCaptureDevice(uniqueID: id) ?? cameraDevices().first(where: { $0.uniqueID == id }) else {
+            fail("Camera '\(id)' not found.")
+        }
+        if let sock = previewSocket, let fd = connectUnixSocket(sock) {
+            previewPump = CameraPreviewPump(fd: fd, ownsFd: true, side: previewSize, maxFps: 20)
+        }
         let session = AVCaptureSession()
         session.beginConfiguration()
-        session.sessionPreset = .high
+        // 720p is sharper than the editor's 640px preview and 960px export cap while cutting
+        // Continuity Camera Wi-Fi/USB bandwidth and decode load by up to 9x vs 4K .high.
+        if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.high) {
+            session.sessionPreset = .high
+        }
         let input = try AVCaptureDeviceInput(device: dev)
         guard session.canAddInput(input) else { fail("Cannot use camera '\(dev.localizedName)'.") }
         session.addInput(input)
         let out = AVCaptureVideoDataOutput()
         out.alwaysDiscardsLateVideoFrames = true
-        out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-        out.setSampleBufferDelegate(self, queue: q)
+        // Native NV12 (420v): avoids YUV->BGRA->YUV double conversion on every camera frame.
+        out.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ]
+        out.setSampleBufferDelegate(self, queue: camQueue)
+        guard session.canAddOutput(out) else { fail("Cannot read frames from '\(dev.localizedName)'.") }
         session.addOutput(out)
         session.commitConfiguration()
-        let url = dir.appendingPathComponent("camera.mp4")
-        try? FileManager.default.removeItem(at: url)
-        let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let dims = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
-        let inp = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(dims.width),
-                AVVideoHeightKey: Int(dims.height),
-                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 6_000_000],
-            ])
-        inp.expectsMediaDataInRealTime = true
-        w.add(inp)
-        w.startWriting()
-        camWriter = w
-        camIn = inp
+        // Cap camera capture to 30 fps when the device supports it.
+        if dev.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+            $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
+        }) {
+            do {
+                try dev.lockForConfiguration()
+                let dur = CMTime(value: 1, timescale: 30)
+                dev.activeVideoMinFrameDuration = dur
+                dev.activeVideoMaxFrameDuration = dur
+                dev.unlockForConfiguration()
+            } catch {}
+        }
         camSession = session
         session.startRunning()
     }
 
-    /// Sample the pointer at ~120 Hz. NSEvent global monitors never fire here because this
-    /// process doesn't run an AppKit event loop; CoreGraphics queries work from any thread.
-    func startCursorMonitors() {
-        let t = DispatchSource.makeTimerSource(queue: q)
-        t.schedule(deadline: .now(), repeating: .milliseconds(8))
-        t.setEventHandler { [weak self] in self?.pollCursor() }
-        t.resume()
-        cursorTimer = t
-    }
-
-    /// Runs on `q`.
-    func pollCursor() {
-        if paused { return }
-        guard let loc = CGEvent(source: nil)?.location else { return }  // global, top-left origin
-        let x = Double(loc.x - target.origin.x)
-        let y = Double(loc.y - target.origin.y)
-        let t = now() - offset
-        let left = CGEventSource.buttonState(.combinedSessionState, button: .left)
-        let right = CGEventSource.buttonState(.combinedSessionState, button: .right)
-        func push(_ k: CursorLog.Pointer.Kind, _ b: Int) {
-            events.append(.init(t: t, x: x, y: y, k: k, b: b))
-        }
-        if left != lastLeft { push(left ? .down : .up, 0); lastLeft = left }
-        if right != lastRight { push(right ? .down : .up, 1); lastRight = right }
-        if loc != lastLoc {
-            push(.move, 0)
-            lastLoc = loc
-        }
-        if wantKeys && keysGranted { pollKeys(t) }
-    }
-
-    /// Log key-down and key-up changes. Modifier keys are not presses of their own: they ride
-    /// along as `mods` on the key they modify. Nothing is logged while macOS secure input is on
-    /// (a password field has focus), so passwords never reach the file.
-    func pollKeys(_ t: Double) {
-        let secure = IsSecureEventInputEnabled()
-        let flags = CGEventSource.flagsState(.combinedSessionState)
-        var mods: [String] = []
-        if flags.contains(.maskControl) { mods.append("ctrl") }
-        if flags.contains(.maskAlternate) { mods.append("alt") }
-        if flags.contains(.maskShift) { mods.append("shift") }
-        if flags.contains(.maskCommand) { mods.append("cmd") }
-        for code in UInt16(0)..<UInt16(128) where !modifierKeyCodes.contains(code) {
-            let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code))
-            if down == keysDown.contains(code) { continue }
-            if down {
-                keysDown.insert(code)
-                guard !secure, let label = keyLabels[code] else { continue }
-                keyEvents.append(.init(t: t, k: .down, code: code, key: label, mods: mods))
-            } else {
-                keysDown.remove(code)
-                keyEvents.append(.init(t: t, k: .up, code: code, key: nil, mods: nil))
+    /// Lazily open camera.mp4 on the first actual frame so Continuity Camera / external webcams
+    /// always get an AVAssetWriter matching the exact negotiated frame dimensions. Runs on `camQueue`.
+    func openCameraWriter(_ pb: CVPixelBuffer, at pts: CMTime) {
+        let cw = CVPixelBufferGetWidth(pb) & ~1
+        let ch = CVPixelBufferGetHeight(pb) & ~1
+        guard cw >= 2, ch >= 2 else { return }
+        let url = dir.appendingPathComponent("camera.mp4")
+        try? FileManager.default.removeItem(at: url)
+        do {
+            let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let inp = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: [
+                    AVVideoCodecKey: AVVideoCodecType.h264,
+                    AVVideoWidthKey: cw,
+                    AVVideoHeightKey: ch,
+                    AVVideoColorPropertiesKey: [
+                        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                    ],
+                    AVVideoCompressionPropertiesKey: [
+                        AVVideoAverageBitRateKey: 4_500_000,
+                        AVVideoExpectedSourceFrameRateKey: 30,
+                        AVVideoMaxKeyFrameIntervalKey: 60,
+                        AVVideoAllowFrameReorderingKey: false,
+                        kVTCompressionPropertyKey_RealTime as String: true,
+                    ],
+                ])
+            inp.expectsMediaDataInRealTime = true
+            w.add(inp)
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: inp,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    kCVPixelBufferWidthKey as String: cw,
+                    kCVPixelBufferHeightKey as String: ch,
+                ])
+            guard w.startWriting() else {
+                camFailed = true
+                emit(["event": "warning", "message": "Camera writer failed to start: \(w.error?.localizedDescription ?? "unknown error")"])
+                return
             }
+            w.startSession(atSourceTime: pts)
+            camWidth = cw
+            camHeight = ch
+            camWriter = w
+            camIn = inp
+            camAdaptor = adaptor
+            camStarted = true
+            camT0 = pts.seconds
+        } catch {
+            camFailed = true
+            emit(["event": "warning", "message": "Could not create camera.mp4: \(error.localizedDescription)"])
         }
     }
 
-    // SCStreamOutput
+    /// Fit a rotated or resized camera frame into the writer's dimensions. Runs on `camQueue`.
+    func fittedCamera(_ pb: CVPixelBuffer) -> CVPixelBuffer? {
+        if CVPixelBufferGetWidth(pb) & ~1 == camWidth, CVPixelBufferGetHeight(pb) & ~1 == camHeight {
+            return pb
+        }
+        guard let pool = camAdaptor?.pixelBufferPool else { return nil }
+        var made: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
+        guard let out = made else { return nil }
+        if camFitCI == nil {
+            camFitCI = CIContext(options: [.cacheIntermediates: false])
+        }
+        guard let ci = camFitCI else { return nil }
+        let src = CIImage(cvPixelBuffer: pb)
+        let k = min(CGFloat(camWidth) / src.extent.width, CGFloat(camHeight) / src.extent.height)
+        let placed = src.transformed(by: CGAffineTransform(scaleX: k, y: k)).transformed(
+            by: CGAffineTransform(
+                translationX: (CGFloat(camWidth) - src.extent.width * k) / 2,
+                y: (CGFloat(camHeight) - src.extent.height * k) / 2))
+        let bounds = CGRect(x: 0, y: 0, width: camWidth, height: camHeight)
+        ci.render(
+            placed.composited(over: CIImage(color: .black).cropped(to: bounds)), to: out, bounds: bounds,
+            colorSpace: nil)
+        return out
+    }
+
+    // SCStreamOutput (runs on screenQueue)
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard sb.isValid else { return }
-        switch type {
-        case .screen:
-            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false)
-                as? [[SCStreamFrameInfo: Any]],
-                let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete
-            else { return }
-            if paused { return }
-            if target.masksSharingPill, let pb = CMSampleBufferGetImageBuffer(sb) {
-                maskSharingPill(pb, pointsWide: target.sizePoints.width)
-            }
-            guard let sb = retimed(sb) else { return }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sb)
-            if !started {
-                started = true
-                t0 = pts.seconds
-                writer.startSession(atSourceTime: pts)
-            }
-            if vIn.isReadyForMoreMediaData { vIn.append(sb); lastPTS = pts }
-        case .audio:
-            if paused { return }
-            if started, let i = sysIn, i.isReadyForMoreMediaData, let sb = retimed(sb),
-                CMSampleBufferGetPresentationTimeStamp(sb).seconds >= t0
-            { i.append(sb) }
-        default:
-            if #available(macOS 15.0, *), type == .microphone {
-                if paused { return }
-                if started, let i = micIn, i.isReadyForMoreMediaData, let sb = retimed(sb),
+        autoreleasepool {
+            guard sb.isValid else { return }
+            let ps = pauseState()
+            switch type {
+            case .screen:
+                guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]],
+                    let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete
+                else { return }
+                if ps.paused { return }
+                if target.masksSharingPill, let pb = CMSampleBufferGetImageBuffer(sb) {
+                    maskSharingPill(pb, pointsWide: target.sizePoints.width)
+                }
+                guard let sb = retimed(sb, offset: ps.offset) else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+                if !started {
+                    started = true
+                    t0 = pts.seconds
+                    writer.startSession(atSourceTime: pts)
+                }
+                if vIn.isReadyForMoreMediaData {
+                    if vIn.append(sb) { lastPTS = pts }
+                }
+            case .audio:
+                if ps.paused { return }
+                if started, let i = sysIn, i.isReadyForMoreMediaData, let sb = retimed(sb, offset: ps.offset),
                     CMSampleBufferGetPresentationTimeStamp(sb).seconds >= t0
                 { i.append(sb) }
+            default:
+                if #available(macOS 15.0, *), type == .microphone {
+                    if ps.paused { return }
+                    if started, let i = micIn, i.isReadyForMoreMediaData, let sb = retimed(sb, offset: ps.offset),
+                        CMSampleBufferGetPresentationTimeStamp(sb).seconds >= t0
+                    { i.append(sb) }
+                }
             }
         }
     }
@@ -951,21 +1420,38 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
         emit(["event": "warning", "message": "Capture stream stopped: \(error.localizedDescription)"])
     }
 
-    // AVCapture camera frames
+    // AVCapture camera frames (runs on camQueue)
     func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
-        guard let w = camWriter, let i = camIn, w.status == .writing, !paused, let sb = retimed(sb)
-        else { return }
-        let pts = CMSampleBufferGetPresentationTimeStamp(sb)
-        if !camStarted {
-            camStarted = true
-            camT0 = pts.seconds
-            w.startSession(atSourceTime: pts)
+        autoreleasepool {
+            guard sb.isValid, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+            previewPump?.submit(pb)
+            let ps = pauseState()
+            if ps.paused || camFailed { return }
+            guard let session = camSession else { return }
+            // Convert from the camera's capture clock (especially Continuity Camera) onto the
+            // host clock so camera_offset matches SCStream's t0 accurately.
+            let hostPts = hostTime(sb, session)
+            let pts = ps.offset == 0
+                ? hostPts
+                : CMTimeSubtract(hostPts, CMTime(seconds: ps.offset, preferredTimescale: 1_000_000_000))
+            if camWriter == nil {
+                openCameraWriter(pb, at: pts)
+            }
+            guard let w = camWriter, let i = camIn, let adaptor = camAdaptor, w.status == .writing else { return }
+            if camLastPTS.isValid, pts <= camLastPTS { return }
+            guard i.isReadyForMoreMediaData, let frame = fittedCamera(pb) else { return }
+            if adaptor.append(frame, withPresentationTime: pts) {
+                camLastPTS = pts
+                camFramesWritten += 1
+            } else if w.status == .failed {
+                camFailed = true
+                emit(["event": "warning", "message": "Camera recording stopped: \(w.error?.localizedDescription ?? "writer failed")"])
+            }
         }
-        if i.isReadyForMoreMediaData { i.append(sb) }
     }
 
     /// Shift a sample back by the total paused time so the file has no gap.
-    func retimed(_ sb: CMSampleBuffer) -> CMSampleBuffer? {
+    func retimed(_ sb: CMSampleBuffer, offset: Double) -> CMSampleBuffer? {
         if offset == 0 { return sb }
         var count: CMItemCount = 0
         CMSampleBufferGetSampleTimingInfoArray(sb, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
@@ -987,48 +1473,67 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideo
     }
 
     func pause() {
-        q.async {
-            if !self.paused {
-                self.paused = true
-                self.pauseStart = now()
-            }
+        stateLock.lock()
+        if !paused {
+            paused = true
+            pauseStart = now()
         }
+        stateLock.unlock()
     }
 
     func resume() {
-        q.async {
-            if self.paused {
-                self.offset += now() - self.pauseStart
-                self.paused = false
-            }
+        stateLock.lock()
+        if paused {
+            offset += now() - pauseStart
+            paused = false
         }
+        stateLock.unlock()
     }
 
     func stop() async {
-        cursorTimer?.cancel()
-        cursorTimer = nil
+        let (rawEvents, rawKeys) = inputMonitor?.stop() ?? ([], [])
+        inputMonitor = nil
         try? await stream?.stopCapture()
         try? await audioStream?.stopCapture()
         camSession?.stopRunning()
+        previewPump?.close()
+        previewPump = nil
+
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            q.async {
+            screenQueue.async {
                 self.vIn.markAsFinished()
                 self.sysIn?.markAsFinished()
                 self.micIn?.markAsFinished()
-                self.camIn?.markAsFinished()
                 if self.started { self.writer.endSession(atSourceTime: self.lastPTS) }
-                self.writer.finishWriting {
-                    if let cw = self.camWriter { cw.finishWriting { cont.resume() } } else { cont.resume() }
-                }
+                self.writer.finishWriting { cont.resume() }
             }
         }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            camQueue.async {
+                guard let cw = self.camWriter, cw.status == .writing else {
+                    cont.resume()
+                    return
+                }
+                self.camIn?.markAsFinished()
+                if self.camLastPTS.isValid { cw.endSession(atSourceTime: self.camLastPTS) }
+                cw.finishWriting { cont.resume() }
+            }
+        }
+
+        let hasCamera = camFramesWritten > 0 && camWriter?.status == .completed
+        if !hasCamera {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("camera.mp4"))
+        }
+
         // Rebase to screen t0. Event timestamps and SCStream PTS share the host clock.
+        var events = rawEvents
+        var keyEvents = rawKeys
         for i in events.indices { events[i].t = max(0, events[i].t - t0) }
         for i in keyEvents.indices { keyEvents[i].t = max(0, keyEvents[i].t - t0) }
         let meta = CursorLog.Meta(
             width: target.width, height: target.height, scale: target.scale,
             fps: fps, points_w: target.sizePoints.width, points_h: target.sizePoints.height,
-            camera_offset: camStarted ? camT0 - t0 : 0, has_camera: camStarted,
+            camera_offset: hasCamera ? camT0 - t0 : 0, has_camera: hasCamera,
             has_system_audio: wantSystem, has_mic: wantMic)
         let log = CursorLog(
             meta: meta, events: events, keys: wantKeys ? keyEvents : nil,
@@ -1096,7 +1601,14 @@ func runRecord() async {
     let rec = Recorder(
         dir: URL(fileURLWithPath: out), target: t, fps: Int(arg("--fps") ?? "60") ?? 60,
         system: flag("--system-audio"), micId: arg("--mic"), keys: flag("--keys"))
-    do { try await rec.start(cameraId: arg("--camera")) } catch { fail("Could not start recording: \(error.localizedDescription)") }
+    let previewSize = max(64, min(1024, Int(arg("--camera-preview-size") ?? "320") ?? 320))
+    do {
+        try await rec.start(
+            cameraId: arg("--camera"), previewSocket: arg("--camera-preview"),
+            previewSize: previewSize)
+    } catch {
+        fail("Could not start recording: \(error.localizedDescription)")
+    }
     await awaitStop(pause: rec.pause, resume: rec.resume)
     await rec.stop()
 }
@@ -1215,53 +1727,46 @@ func runCameraStill() async {
 
 func runCameraStream() async {
     guard let id = arg("--camera") else { fail("camera-stream needs --camera") }
-    let side = max(64, min(1024, Int(arg("--size") ?? "360") ?? 360))
-    guard let dev = AVCaptureDevice(uniqueID: id) else { fail("Camera '\(id)' not found.") }
+    let side = max(64, min(1024, Int(arg("--size") ?? "320") ?? 320))
+    guard let dev = AVCaptureDevice(uniqueID: id) ?? cameraDevices().first(where: { $0.uniqueID == id }) else {
+        fail("Camera '\(id)' not found.")
+    }
     let session = AVCaptureSession()
-    session.sessionPreset = .high
+    session.beginConfiguration()
+    // Preview bubble is 200pt; VGA/medium avoids pulling 4K over Continuity Camera just to downscale.
+    if session.canSetSessionPreset(.vga640x480) {
+        session.sessionPreset = .vga640x480
+    } else if session.canSetSessionPreset(.medium) {
+        session.sessionPreset = .medium
+    } else if session.canSetSessionPreset(.high) {
+        session.sessionPreset = .high
+    }
     guard let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) else {
         fail("Cannot open camera '\(dev.localizedName)'. Check Camera access in System Settings.")
     }
     session.addInput(input)
     let output = AVCaptureVideoDataOutput()
     output.alwaysDiscardsLateVideoFrames = true
-    output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-    final class Pump: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-        let side: Int
-        let ctx = CIContext()
-        var buf: [UInt8]
-        let header: Data
+    output.videoSettings = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    ]
+    final class Forwarder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+        let pump: CameraPreviewPump
         init(_ side: Int) {
-            self.side = side
-            buf = [UInt8](repeating: 0, count: side * side * 4)
-            var h = Data("RCAM".utf8)
-            var le = UInt32(side).littleEndian
-            h.append(Data(bytes: &le, count: 4))
-            header = h
+            pump = CameraPreviewPump(fd: STDOUT_FILENO, ownsFd: false, side: side, maxFps: 24)
         }
         func captureOutput(_ o: AVCaptureOutput, didOutput sb: CMSampleBuffer, from c: AVCaptureConnection) {
-            guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-            var ci = CIImage(cvPixelBuffer: pb)
-            let e = ci.extent
-            let s = min(e.width, e.height)
-            ci = ci.cropped(to: CGRect(x: e.midX - s / 2, y: e.midY - s / 2, width: s, height: s))
-            ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
-            let k = CGFloat(side) / s
-            // Scale to the target size and mirror, like a selfie view.
-            ci = ci.transformed(by: CGAffineTransform(a: -k, b: 0, c: 0, d: k, tx: CGFloat(side), ty: 0))
-            ctx.render(
-                ci, toBitmap: &buf, rowBytes: side * 4,
-                bounds: CGRect(x: 0, y: 0, width: side, height: side), format: .BGRA8,
-                colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-            var frame = header
-            frame.append(contentsOf: buf)
-            FileHandle.standardOutput.write(frame)
+            autoreleasepool {
+                guard let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+                pump.submit(pb)
+            }
         }
     }
-    let pump = Pump(side)
-    output.setSampleBufferDelegate(pump, queue: DispatchQueue(label: "camera.stream"))
+    let forwarder = Forwarder(side)
+    output.setSampleBufferDelegate(forwarder, queue: DispatchQueue(label: "camera.stream", qos: .utility))
     guard session.canAddOutput(output) else { fail("Cannot read frames from '\(dev.localizedName)'.") }
     session.addOutput(output)
+    session.commitConfiguration()
     session.startRunning()
     // Run until the app closes our stdin (or goes away).
     await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
@@ -1271,7 +1776,8 @@ func runCameraStream() async {
         }
     }
     session.stopRunning()
-    _ = pump
+    forwarder.pump.close()
+    _ = forwarder
 }
 
 // MARK: - web page snapshot
@@ -1938,9 +2444,17 @@ final class PhoneRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             mediaType: .video,
             outputSettings: [
                 AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: width, AVVideoHeightKey: height,
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                ],
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: min(40_000_000, max(6_000_000, width * height * 3)),
+                    AVVideoAverageBitRateKey: min(30_000_000, max(6_000_000, width * height * 2)),
                     AVVideoExpectedSourceFrameRateKey: 60,
+                    AVVideoMaxKeyFrameIntervalKey: 120,
+                    AVVideoAllowFrameReorderingKey: false,
+                    kVTCompressionPropertyKey_RealTime as String: true,
                 ],
             ])
         v.expectsMediaDataInRealTime = true
