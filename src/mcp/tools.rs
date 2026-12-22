@@ -2100,6 +2100,7 @@ async fn recording_start(bridge: &Bridge, args: RecordingStart) -> Result<CallTo
     };
     let opts = media::RecordOptions {
         camera: args.camera,
+        camera_preview: false,
         mic: args.mic,
         system_audio: args.system_audio.unwrap_or(false),
         keys: args.keys.unwrap_or(false),

@@ -12,7 +12,7 @@ use std::time::Duration;
 pub const SIDE: f32 = 200.0;
 /// Room around the bubble for its shadow.
 pub const PAD: f32 = 14.0;
-const FRAME_EVERY: Duration = Duration::from_millis(33);
+const FRAME_EVERY: Duration = Duration::from_millis(41);
 
 /// The shared camera feed and where the user last left the bubble (window origin).
 #[derive(Default)]
@@ -182,7 +182,11 @@ pub fn show_bubble(camera: &str, cx: &mut App) -> Result<(), crate::media::Media
         && let Ok(view) = handle.entity(cx)
     {
         drive(view.downgrade(), handle.into(), cx, |b, window, cx| {
-            cx.default_global::<LiveCamera>().spot = Some(window.bounds().origin);
+            let origin = window.bounds().origin;
+            let live = cx.default_global::<LiveCamera>();
+            if live.spot != Some(origin) {
+                live.spot = Some(origin);
+            }
             if b.picture.pump(&b.feed, window) {
                 cx.notify();
             }

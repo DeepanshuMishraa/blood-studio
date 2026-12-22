@@ -510,6 +510,8 @@ fn screenshot_once(target: &Target, out: &Path) -> Result<(u32, u32), MediaError
 #[derive(Clone, Debug, Default)]
 pub struct RecordOptions {
     pub camera: Option<String>,
+    /// Stream downscaled live preview frames from the recording helper's single camera session.
+    pub camera_preview: bool,
     pub mic: Option<String>,
     pub system_audio: bool,
     /// Log key presses for the editor's Keys panel.
@@ -520,6 +522,7 @@ pub struct RecordOptions {
 pub struct Recording {
     child: Child,
     stdin: Option<ChildStdin>,
+    camera_feed: Option<crate::camera::CameraFeed>,
     pub dir: PathBuf,
 }
 
@@ -533,8 +536,32 @@ impl Recording {
         cmd.args(["record", "--target", &target.spec(), "--out"])
             .arg(dir);
         cmd.args(["--fps", &opts.fps.max(1).to_string()]);
+        let mut camera_feed = None;
         if let Some(c) = &opts.camera {
             cmd.args(["--camera", c]);
+            if opts.camera_preview {
+                let sock_path = std::env::temp_dir().join(format!(
+                    "cue-cam-{}-{}.sock",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                if let Ok(listener) = std::os::unix::net::UnixListener::bind(&sock_path) {
+                    if let Ok(feed) = crate::camera::CameraFeed::from_listener(
+                        c,
+                        listener,
+                        sock_path.clone(),
+                    ) {
+                        cmd.args(["--camera-preview"]).arg(&sock_path);
+                        cmd.args([
+                            "--camera-preview-size",
+                            &crate::camera::FRAME_SIDE.to_string(),
+                        ]);
+                        camera_feed = Some(feed);
+                    } else {
+                        let _ = std::fs::remove_file(&sock_path);
+                    }
+                }
+            }
         }
         if let Some(m) = &opts.mic {
             cmd.args(["--mic", m]);
@@ -608,8 +635,14 @@ impl Recording {
         Ok(Recording {
             child,
             stdin,
+            camera_feed,
             dir: dir.to_path_buf(),
         })
+    }
+
+    /// Take the live camera preview feed streamed from this recording's single camera session.
+    pub fn take_camera_feed(&mut self) -> Option<crate::camera::CameraFeed> {
+        self.camera_feed.take()
     }
 
     /// Stop writing samples until `resume`; the paused time is cut from the files.

@@ -295,6 +295,7 @@ impl CaptureBar {
     fn opts(&self) -> RecordOptions {
         RecordOptions {
             camera: self.camera.clone(),
+            camera_preview: false,
             mic: self.mic.clone(),
             system_audio: self.system_audio,
             keys: self.keys,
@@ -310,9 +311,9 @@ impl CaptureBar {
             countdown: self.timer,
             purpose: PickPurpose::Capture,
         };
-        // The camera keeps running for a recording that is about to use it.
-        let keep_camera = job.mode == CaptureMode::Video && job.opts.camera.is_some();
-        self.close(keep_camera, window, cx);
+        // Stop the standalone preview feed before recording so only the recorder's single
+        // AVCaptureSession opens the camera (critical for Continuity Camera stability).
+        self.close(false, window, cx);
         picker::open(kind, job, cx);
     }
 
@@ -1941,11 +1942,15 @@ impl Render for ErrorBox {
 
 // ------------------------------------------------------------------ recording HUD
 
-fn run_recording(target: Target, opts: RecordOptions, cx: &mut App) {
+fn run_recording(target: Target, mut opts: RecordOptions, cx: &mut App) {
+    // Release any pre-recording camera preview process before the recorder opens the camera.
+    super::camera_bubble::release_feed(cx);
+    opts.camera_preview = cx
+        .try_global::<AppSettings>()
+        .is_some_and(|s| s.settings.camera_preview);
     let dir = match store::new_capture_dir(SourceKind::Recording) {
         Ok(d) => d,
         Err(e) => {
-            super::camera_bubble::release_feed(cx);
             super::toast::error(format!("Could not create the recording folder: {e}"), cx);
             return;
         }
@@ -2021,7 +2026,7 @@ const STRIP_H: f32 = 212.0;
 const CAM_GAP: f32 = 6.0;
 
 fn open_hud(
-    rec: Recording,
+    mut rec: Recording,
     dir: std::path::PathBuf,
     target: Target,
     opts: RecordOptions,
@@ -2029,15 +2034,9 @@ fn open_hud(
 ) {
     use super::camera_bubble as cb;
     use crate::settings::HudEdge;
-    let wants_camera = cx
-        .try_global::<AppSettings>()
-        .is_some_and(|s| s.settings.camera_preview);
-    let camera = match (&opts.camera, wants_camera) {
-        (Some(id), true) => cb::feed_for(id, cx)
-            .ok()
-            .map(|f| (f, cb::CameraPicture::default())),
-        _ => None,
-    };
+    let camera = rec
+        .take_camera_feed()
+        .map(|f| (std::rc::Rc::new(f), cb::CameraPicture::default()));
     let edge = cx
         .try_global::<AppSettings>()
         .map(|s| s.settings.hud_edge)
@@ -2117,21 +2116,38 @@ fn open_hud(
     let Ok(hud) = handle.entity(cx) else { return };
     let has_camera = hud.read(cx).camera.is_some();
     if has_camera {
-        cb::drive(hud.downgrade(), handle.into(), cx, |h, window, cx| {
+        let mut last_secs = u64::MAX;
+        cb::drive(hud.downgrade(), handle.into(), cx, move |h, window, cx| {
+            let mut changed = false;
             if let Some((feed, pic)) = h.camera.as_mut() {
-                pic.pump(feed, window);
+                changed |= pic.pump(feed, window);
             }
-            cx.notify();
+            let secs = h.elapsed().as_secs();
+            if secs != last_secs {
+                last_secs = secs;
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
         });
     } else {
-        // Redraw for the clock.
+        // Redraw only when the displayed whole second advances.
         let weak = hud.downgrade();
         cx.spawn(async move |cx| {
+            let mut last_secs = u64::MAX;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                let ok = weak.update(cx, |h, cx| {
+                    let secs = h.elapsed().as_secs();
+                    if secs != last_secs {
+                        last_secs = secs;
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
                     break;
                 }
             }
@@ -2251,8 +2267,14 @@ impl Hud {
                 })
                 .await;
             match res {
-                Ok((rec, dir)) => {
+                Ok((mut rec, dir)) => {
                     let _ = this.update(cx, |h, cx| {
+                        if let Some(feed) = rec.take_camera_feed() {
+                            h.camera = Some((
+                                std::rc::Rc::new(feed),
+                                super::camera_bubble::CameraPicture::default(),
+                            ));
+                        }
                         h.rec = Some(rec);
                         h.dir = dir;
                         h.started = Instant::now();
