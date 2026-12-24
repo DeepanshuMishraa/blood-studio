@@ -1,0 +1,107 @@
+namespace editorui
+
+test "edits and search use the transcript's original word timings" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.set_transcript(cue.Transcript {
+        locale: "en-US", words: [
+            cue.Word { text: "First", start: 1.0, end: 2.0 },
+            cue.Word { text: "last", start: 2.5, end: 3.0 },
+        ],
+    })
+    on(mut s, .Caption(.Query("LAST")), mut cmds)
+    assert s.captions.matches.len() == 1 && s.captions.matches[0] == 1
+    on(mut s, .Caption(.Edit), mut cmds)
+    on(mut s, .Caption(.Draft("First word")), mut cmds)
+    on(mut s, .Caption(.Save), mut cmds)
+    assert s.captions.draft is .None
+    let .Some(t) = s.project.captions.transcript else { assert false; return }
+    assert t.words[1].text == "word" && t.words[1].start == 2.5
+    on(mut s, .Undo, mut cmds)
+    let .Some(before) = s.project.captions.transcript else { assert false; return }
+    assert before.words[1].text == "last"
+}
+
+test "style updates replace an existing name without duplicating it" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    for t in [cue.Template.Clarity, cue.Template.Signal] {
+        on(mut s, .Template(t), mut cmds)
+        on(mut s, .Caption(.StyleName("Custom")), mut cmds)
+        on(mut s, .Caption(.SaveStyle), mut cmds)
+    }
+    assert s.captions.saved.len() == 1
+    assert s.captions.saved_revision == 2
+    assert s.captions.saved[0].style == cue.Template.Signal.style()
+    s.panel = .Captions
+    for tab in [CaptionTab.Style, CaptionTab.Templates, CaptionTab.Saved] {
+        s.captions.tab = tab
+        let v = ui.View.new<Msg>(512, 1280.0, 768.0)
+        draw(s, mut v)
+        assert v.node_count() > 60
+    }
+}
+
+test "a key preset preserves the chosen location and filtering" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    let position = cue.V2 { x: 0.1, y: 0.2 }
+    on(mut s, .Position { target: .Keys, at: position, kind: .End }, mut cmds)
+    on(mut s, .Toggle(.Shortcuts), mut cmds)
+    on(mut s, .Preset(.Ink), mut cmds)
+    assert s.project.keys.visible
+    assert s.project.keys.style.filter is .All
+    assert s.project.keys.style.position == position
+    assert s.project.keys.style.finish is .Flat
+}
+
+test "a paired capture adopts the arrangement aspect and rounds offsets to tenths" {
+    let s = recording()
+    let other = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.pair_with("Other", other.project)
+    on(mut s, .Pair(.Arrangement(.Stack)), mut cmds)
+    on(mut s, .Pair(.Offset(3.24)), mut cmds)
+    let .Some(p) = s.project.pair else { assert false; return }
+    assert p.offset == 3.2 && p.capture == "Other"
+    assert s.project.appearance.aspect == cue.TALL
+    on(mut s, .Pair(.Remove), mut cmds)
+    assert s.project.pair is .None
+    on(mut s, .Undo, mut cmds)
+    assert s.project.pair is .Some(_)
+}
+
+test "pan, rotation, shadow and zoom controls remain distinguishable" {
+    assert Param.PosX.label() == "Pan X" && Param.RotX.label() == "Rotate X"
+    assert Param.PosY.label() == "Pan Y" && Param.RotY.label() == "Rotate Y"
+    assert Param.RotZ.label() == "Rotate Z"
+    assert Param.ShadowOpacity.label() != Param.SceneShadowOpacity.label()
+    assert Param.ZoomScale.label() != Param.AutoZoomScale.label()
+}
+
+test "one canvas tile stays selected even when platforms use the same dimensions" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .CanvasPreset(2), mut cmds)
+    assert s.selected_preset() == .Some(2)
+    let square = s.project.appearance.aspect
+    on(mut s, .CanvasPreset(9), mut cmds)
+    assert s.selected_preset() == .Some(9)
+    assert s.project.appearance.aspect == square
+    on(mut s, .CanvasPreset(12), mut cmds)
+    assert s.selected_preset() == .Some(12)
+    on(mut s, .Undo, mut cmds)
+    assert s.selected_preset() == .Some(2)
+}
+
+test "appearance colors affect the named target without changing the other gradient endpoint" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Look(.Fill { camera: false, fill: .Gradient { from: cue.WHITE, to: cue.rgb(0) } }), mut cmds)
+    on(mut s, .PickColor(.From(false)), mut cmds)
+    on(mut s, .Color(cue.rgb(0xEF4444)), mut cmds)
+    assert ColorTarget.From(false).read(s.project) == cue.rgb(0xEF4444)
+    assert ColorTarget.To(false).read(s.project) == cue.rgb(0)
+    on(mut s, .Undo, mut cmds)
+    assert ColorTarget.From(false).read(s.project) == cue.WHITE
+}

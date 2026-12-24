@@ -2,15 +2,20 @@ namespace app
 
 pub enum BarAction {
     Mode(u64), Display(u64), Begin, Tick(u64), Url(str), Size(u64), Full, Dark, Chat, Cookies
+    Camera, Mic, SystemAudio, Keys, Phone(u64), PhoneStart(bool), NextDisplay
 }
 
 priv const WEB_SIZES: [(u32, u32); 3] = [(1280, 800), (1440, 900), (1920, 1080)]
 
 priv struct CaptureBar {
     open: bool = false
-    mode: u64 = 0
+    mode: u64 = 1
     devices: media.Devices = media.Devices { displays: [], cameras: [], mics: [] }
     target: media.Target = .Display(0)
+    camera: Option<str> = .None
+    mic: Option<str> = .None
+    phones: Vec<media.DeviceInfo> = []
+    video: bool = false
     countdown: u32 = 0
     serial: u64 = 0
     hidden: bool = false
@@ -32,7 +37,7 @@ priv fn open_bar(mut b: CaptureBar) needs { std.sys.Env, std.sys.Process } {
 }
 
 priv fn capture_shell(b: CaptureBar, mut sh: ui.app.Shell<Window, Msg>) {
-    let h: f32 = if b.countdown > 0 { 112.0 } else if b.mode == 1 { 284.0 } else { 144.0 }
+    let h: f32 = if b.countdown > 0 { 112.0 } else if b.mode == 2 { 284.0 } else if b.mode == 1 || !b.notice.is_empty() { 210.0 } else { 144.0 }
     let w: f32 = if b.countdown > 0 { 200.0 } else { 790.0 }
     sh.window_with(.Capture, "New Capture", ui.app.WindowSpec { screen_share_private: true, kind: .FloatingPanel {
         size: ui.app.Size.new(w, h), visible: !b.hidden, focus: .Activating } })
@@ -50,18 +55,25 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
         }
         v.key(.Enter, ui.Mods {}, .Bar(.Begin))
         v.row("head", ui.Box { align: .Center, gap: 10.0 }) { v =>
-            tabs(mut v, p, "modes", ["Still", "Web"], b.mode, 86.0) { i => .Bar(.Mode(i)) }
+            if std.os.target() is .MacOs {
+                tabs(mut v, p, "modes", ["Still", "Record", "Web", "iPhone"], b.mode, 74.0) { i => .Bar(.Mode(i)) }
+            } else { tabs(mut v, p, "modes", ["Still", "Record", "Web"], b.mode, 78.0) { i => .Bar(.Mode(i)) } }
             v.spacer("spring", .Fill, .Fixed(1.0))
-            if b.mode == 0 {
+            if b.mode < 2 {
                 let timer = s.settings.countdown
                 let index: u64 = match timer { 3 => 1, 5 => 2, 10 => 3, _ => 0 }
                 v.text("timer", "Timer", type_of(mut v, p.muted))
                 tabs(mut v, p, "times", ["Off", "3s", "5s", "10s"], index, 48.0) { i => .Pref(.Countdown(TIMES[i])) }
             }
-            button(mut v, p, "start", if b.mode == 1 { "Capture page" } else { "Capture" }, .Bar(.Begin), true)
+            if b.mode == 3 {
+                button(mut v, p, "phone-still", "Still", .Bar(.PhoneStart(false)))
+                button(mut v, p, "phone-record", "Record", .Bar(.PhoneStart(true)), true)
+            } else {
+                button(mut v, p, "start", match b.mode { 1 => "Record", 2 => "Capture page", _ => "Capture" }, .Bar(.Begin), true)
+            }
             button(mut v, p, "close", "×", .Close(.Capture))
         }
-        if b.mode == 1 {
+        if b.mode == 2 {
             field(mut v, p, "url", "Enter URL…", b.url) { move val => .Bar(.Url(move val)) }
             tabs(mut v, p, "sizes", ["1280 × 800", "1440 × 900", "1920 × 1080"], b.size, 138.0) { i => .Bar(.Size(i)) }
             v.row("web", ui.Box { gap: 8.0, justify: .Center }) { v =>
@@ -70,23 +82,34 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
                 button(mut v, p, "chat", "Hide chat widgets", .Bar(.Chat), b.web.hide_chat)
                 button(mut v, p, "cookies", "Hide cookie banners", .Bar(.Cookies), b.web.hide_cookies)
             }
-        } else if b.notice.is_empty() {
+        } else if b.mode == 3 {
+            v.row("devices", ui.Box { gap: 8.0, justify: .Center }) { v =>
+                if b.phones.is_empty() { v.text("hint", "Connect your iPhone by cable, unlock it and tap Trust.", type_of(mut v, p.muted)) }
+                for i in 0..b.phones.len() {
+                    let phone = b.phones[i]
+                    button(mut v, p, "phone-$i", phone.name, .Bar(.Phone(i)), b.target is .Phone(id) && id == phone.id)
+                }
+                button(mut v, p, "reload", "Refresh", .Bar(.Mode(3)))
+            }
+        } else {
             v.row("displays", ui.Box { gap: 10.0, justify: .Center, align: .Center }) { v =>
-                if b.devices.displays.is_empty() { v.text("display", "Main display", type_of(mut v, p.text)) }
+                let label = "Display"
                 for i in 0..b.devices.displays.len() {
                     let d = b.devices.displays[i]
-                    button(mut v, p, "display-$i", "Display ${i+1}  ·  ${d.width.to_u64()} × ${d.height.to_u64()}", .Bar(.Display(i)), b.target is .Display(id) && id == d.id)
+                    if b.target is .Display(id) && id == d.id { label = "Display ${i+1}  ·  ${d.width.to_u64()} × ${d.height.to_u64()}" }
                 }
+                button(mut v, p, "display", label, .Bar(.NextDisplay), b.target is .Display(_))
             }
+            if b.mode == 1 { recording_inputs(s, mut v) }
         }
         if !b.notice.is_empty() { v.text_box("notice", b.notice, .Fill, .Hug, type_of(mut v, p.danger)) }
     }
 }
 
 priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
-    let dir = core.new_capture_dir(.Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
+    let dir = core.new_capture_dir_at(s.lib.root, .Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
     let file = core.screenshot_file(dir)
-    let page = s.bar.mode == 1
+    let page = s.bar.mode == 2
     let result = if page { try media.webshot(s.bar.url.trim(), file, s.bar.web) } else { try media.screenshot(s.bar.target, file) }
     let (w, h) = match result {
         .Ok(size) => size
@@ -106,7 +129,28 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
     if !s.bar.open { return }
     s.bar.notice = ""
     match move action {
-        .Mode(i) => s.bar.mode = i
+        .Mode(i) => {
+            s.bar.mode = i
+            if i == 3 {
+                s.bar.phones = media.connected() catch { e => { s.bar.notice = e.message(); return } }
+                if !s.bar.phones.is_empty() { s.bar.target = .Phone(s.bar.phones[0].id.clone()) }
+            } else if s.bar.target is .Phone(_) { s.bar.target = media.Target.primary(s.bar.devices) }
+        }
+        .Phone(i) => if i < s.bar.phones.len() { s.bar.target = .Phone(s.bar.phones[i].id.clone()) }
+        .PhoneStart(video) => { s.bar.video = video; cmds.send(.Bar(.Begin)) }
+        .Camera => s.bar.camera = next_device(s.bar.devices.cameras, s.bar.camera)
+        .Mic => s.bar.mic = next_device(s.bar.devices.mics, s.bar.mic)
+        .SystemAudio => { s.settings.system_audio = !s.settings.system_audio; save_prefs(mut s) }
+        .Keys => { s.settings.record_keys = !s.settings.record_keys; save_prefs(mut s) }
+        .NextDisplay => {
+            let displays = s.bar.devices.displays
+            let index = 0u64
+            for i in 0..displays.len() {
+                if s.bar.target is .Display(id) && displays[i].id == id { index = (i + 1) % displays.len() }
+            }
+            s.bar.target = media.Target.primary(s.bar.devices)
+            cmds.send(.Bar(.Display(index)))
+        }
         .Display(i) => if i < s.bar.devices.displays.len() { s.bar.target = .Display(s.bar.devices.displays[i].id) }
         .Url(text) => s.bar.url = move text
         .Size(i) => { s.bar.size = i; s.bar.web.width = WEB_SIZES[i].0; s.bar.web.height = WEB_SIZES[i].1 }
@@ -115,9 +159,11 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
         .Chat => s.bar.web.hide_chat = !s.bar.web.hide_chat
         .Cookies => s.bar.web.hide_cookies = !s.bar.web.hide_cookies
         .Begin => {
-            if s.bar.mode == 1 && s.bar.url.trim().is_empty() { s.bar.notice = "Enter a URL."; return }
+            if s.bar.mode == 2 && s.bar.url.trim().is_empty() { s.bar.notice = "Enter a URL."; return }
+            if s.bar.mode == 3 && s.bar.phones.is_empty() { s.bar.notice = "No iPhone connected."; return }
+            if s.bar.mode != 3 { s.bar.video = s.bar.mode == 1 }
             s.bar.serial += 1
-            s.bar.countdown = if s.bar.mode == 1 { 0 } else { s.settings.countdown }
+            s.bar.countdown = if s.bar.mode == 2 { 0 } else { s.settings.countdown }
             s.bar.hidden = s.bar.countdown == 0
             cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(s.bar.serial)))
         }
@@ -129,7 +175,8 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
                 cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(serial)))
             } else {
                 s.bar.hidden = false
-                take_screenshot(mut s)
+                if s.bar.video { s.hud.action = .Some(.Start); s.bar.open = false }
+                else { take_screenshot(mut s) }
             }
         }
     }

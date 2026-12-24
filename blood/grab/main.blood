@@ -1,6 +1,6 @@
 namespace grab
 
-fn desktop_source(spec: str) -> Source needs { std.sys.Env, desktop.Native } fails { CaptureError } {
+fn desktop_source(spec: str) -> Source needs { std.sys.Env, pointer.Native } fails { CaptureError } {
     let windows = std.os.target() is .Windows
     if !windows && !(std.os.target() is .Linux) { fail invalid("Use the native macOS capture helper on this platform.") }
     let server = std.sys.Env.var("DISPLAY") ?? ""
@@ -9,13 +9,13 @@ fn desktop_source(spec: str) -> Source needs { std.sys.Env, desktop.Native } fai
     }
     let src = Source { windows, server }
     let bounds = match parse_target(spec)? {
-        .Display(id) => select_monitor(desktop.displays(), id, .None)?
+        .Display(id) => select_monitor(pointer.displays(), id, .None)?
         .Window(id) => {
-            let .Some(d) = desktop.window(id) else { fail invalid("The selected window is not visible.") }
+            let .Some(d) = pointer.window(id) else { fail invalid("The selected window is not visible.") }
             src.window = .Some(id)
             d
         }
-        .Area { display, rect } => select_monitor(desktop.displays(), display, .Some(rect))?
+        .Area { display, rect } => select_monitor(pointer.displays(), display, .Some(rect))?
     }
     src.bounds = .Some(bounds)
     if src.window is .None {
@@ -32,7 +32,7 @@ struct Request {
     out: str = ""
 }
 
-fn ocr(spec: str) -> str needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+fn ocr(spec: str) -> str needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError } {
     let (pid, seed) = std.sys.Fs.temp_seed("studio-ocr")
     let dir = std.path.join(std.sys.temp_dir(), "studio-ocr-$pid-$seed")
     try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { _ => fail invalid("Could not create the OCR workspace.") }
@@ -44,7 +44,7 @@ fn ocr(spec: str) -> str needs { std.sys.Host, desktop.Native, portal.Native } f
     try { webcapture.ocr(path)? } catch { e => fail invalid(e.message) }
 }
 
-fn exchange(req: Request) needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+fn exchange(req: Request) needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError } {
     if req.cmd == "warm" { return }
     if req.cmd == "ocr" {
         let text = ocr(req.target)?
@@ -56,7 +56,7 @@ fn exchange(req: Request) needs { std.sys.Host, desktop.Native, portal.Native } 
     emit("{\"event\":\"screenshot\",\"id\":${req.id},\"path\":${std.json.encode(req.out)},\"width\":${size.width},\"height\":${size.height}}")?
 }
 
-fn serve() needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+fn serve() needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError } {
     let input = std.bytes.Bytes.new()
     loop {
         let .Some(text) = line(mut input)? else { return }
@@ -80,12 +80,12 @@ fn webshot(argv: Vec<str>) needs { std.sys.Host } fails { CaptureError } {
     emit("{\"event\":\"webshot\",\"path\":${std.json.encode(out)},\"width\":$width,\"height\":$height}")?
 }
 
-fn run_command(argv: Vec<str>) needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError, std.sys.IoError } {
+fn run_command(argv: Vec<str>) needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError, std.sys.IoError } {
     if argv.is_empty() { fail invalid("Expected a capture command.") }
     match argv[0] {
         "list" => {
             let devices = inputs()
-            let displays: Vec<desktop.Display> = if wayland() { [] } else { desktop.displays() }
+            let displays: Vec<pointer.Display> = if wayland() { [] } else { pointer.displays() }
             emit("{\"event\":\"list\",\"displays\":${std.json.encode(displays)},\"cameras\":${std.json.encode(devices.cameras)},\"mics\":${std.json.encode(devices.mics)}}")?
         }
         "serve" => serve()?
@@ -108,7 +108,7 @@ fn run_command(argv: Vec<str>) needs { std.sys.Host, desktop.Native, portal.Nati
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { std.sys.Host, desktop.Native, portal.Native } {
+        provide { std.sys.Host, pointer.Native, portal.Native } {
             try { run_command(std.os.args())?; 0u8 } catch {
                 CaptureError { message } => { report(0, message); 1u8 }
                 std.sys.IoError { path, kind } => { report(0, "$path: ${kind.message()}"); 1u8 }

@@ -25,6 +25,45 @@ test "reveal_picks_words_and_the_active_one" {
     assert word.first == 2 && word.end == 3
 }
 
+test "cached_captions_follow_word_style_and_canvas_changes" {
+    provide { std.sys.Host } {
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let fonts = gfx.Fonts.load()
+        let .Some(font) = regular(fonts) else { fail NotFound {} }
+        let style = cue.Template.Clarity.style()
+        let cases: [(f64, u32); 5] = [(0.2, 640), (0.3, 640), (0.5, 640), (0.5, 720), (0.9, 720)]
+        for item in cases {
+            let (time, width) = item
+            if time > 0.7 { style.size *= 1.2 }
+            let pm = solid(width, 360, 0x782896)?
+            let reference = pm.clone()
+            let fresh = Renderer.new(gfx.Resources.new())
+            defer Renderer.release(move fresh)
+            draw_caption(r, mut pm, font, style, caption_line(), time)
+            draw_caption(fresh, mut reference, font, style, caption_line(), time)
+            assert pm.px == reference.px
+        }
+    }
+}
+
+test "every_template_draws_something" {
+    provide { std.sys.Host } {
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let fonts = gfx.Fonts.load()
+        for tpl in cue.TEMPLATE_ALL {
+            let pm = gfx.Pixmap.new(640, 360).get()?
+            let style = tpl.style()
+            let .Some(font) = caption_face(fonts, style.font) else { fail NotFound {} }
+            draw_caption(r, mut pm, font, style, caption_line(), 0.5)
+            let lit: u64 = 0
+            for i in 0..pm.px.len() / 4 { if pm.px[i * 4 + 3] > 0 { lit += 1 } }
+            assert lit > 100
+        }
+    }
+}
+
 test "keycap entrance, release, exit and early replacement" {
     for preset in cue.KEY_PRESET_ALL {
         let style = preset.style()
@@ -52,4 +91,43 @@ test "caption shadow follows alpha and preserves original text colors" {
     assert caption_span(widths, 0, 0, 4.0) == 0.0
     let before = reveal_words(.Single, 3, 0)
     assert before.first == 0 && before.end == 1 && before.active.is_none()
+}
+
+priv fn key_group() -> cue.Shown {
+    cue.Shown { caps: ["⌘", "⇧", "K"], start: 0.0, end: 2.0, enter: 0.0, held: 0.5 }
+}
+
+test "every_preset_draws_caps_where_it_is_placed" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        for preset in cue.KEY_PRESET_ALL {
+            let pm = solid(640, 360, 0x5a78a0)?
+            let before = pm.clone()
+            draw_shown(mut pm, fonts, preset.style(), key_group(), 0.6)
+            let low: u64 = 250 * 640 * 4
+            let high: u64 = 120 * 640 * 4
+            assert pm.px[low..pm.px.len()] != before.px[low..before.px.len()]
+            assert pm.px[0..high] == before.px[0..high]
+        }
+    }
+}
+
+test "nothing_before_it_enters_and_after_it_leaves" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        let style = cue.KeyPreset.Keycap.style()
+        let group = key_group()
+        group.end = 0.5 + style.linger.to_f64()
+        let pm = gfx.Pixmap.new(320, 180).get()?
+        draw_shown(mut pm, fonts, style, group, group.end)
+        for b in pm.px { assert b == 0 }
+    }
+}
+
+test "symbols_have_a_face" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        let .Some(main) = regular(fonts) else { fail NotFound {} }
+        for ch in "⌘⇧⌥⌃⏎⌫".chars() { assert fonts.face_for(main, ch).lookup_glyph_index(ch) != 0 }
+    }
 }

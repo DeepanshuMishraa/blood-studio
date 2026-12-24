@@ -1,0 +1,24 @@
+namespace helper
+
+test "speech meter maps first-channel RMS from -55 to -10 dB" {
+    assert meter([]) == 0.0
+    assert meter([0.0, 0.0]) == 0.0
+    assert meter([1.0, -1.0]) == 1.0
+    assert (meter([0.01, -0.01]) - 1.0 / 3.0).abs() < 0.0001
+    assert (meter([0.0, 0.1]) - 0.71088).abs() < 0.0001
+}
+
+test "transcript words retain punctuation and absolute audio times across requests" {
+    assert timed_word(" \n", 0.0, 1.0, 1.0).is_none()
+    let .Some(word) = timed_word("  Hello! \n", 50.0, 0.75, 0.5) else { assert false; return }
+    assert word.text == "Hello!"
+    assert word.start == 50.75 && word.end == 51.25
+    let result = std.json.encode(Transcript { locale: "en_US", words: [word] })
+    assert result.contains(r#""event":"transcript""#)
+    assert result.contains(r#""words":[{"text":"Hello!","start":50.75,"end":51.25}]"#)
+}
+
+test "prompter updates distinguish guesses from final text and escape speech" {
+    assert heard("hi", false) == r#"{"event":"heard","text":"hi","final":false}"#
+    assert heard("say \"yes\"", true) == r#"{"event":"heard","text":"say \"yes\"","final":true}"#
+}

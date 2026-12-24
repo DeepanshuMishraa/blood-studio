@@ -1,0 +1,339 @@
+namespace editorui
+
+@derive(Copy, Eq)
+pub enum ColorTarget {
+    Background(bool), From(bool), To(bool), Border, CameraBorder
+    Caption, Stroke, Backdrop, Active, Marker, MarkerText
+}
+
+pub enum LookEdit {
+    Fill { camera: bool, fill: cue.Fill }
+    Device(Option<cue.Device>), Fold(Option<cue.DuoFold>), Lid(Option<cue.Lid>)
+    Shadow(Option<u8>), Overlay, CameraBorder(u8), CameraStyle(cue.CameraStyle), Shape(cue.CameraShape)
+    Variant(u8), Cursor(cue.CursorShape), Click(cue.ClickSound), ResetMotion
+}
+
+fn LookEdit.apply(edit: LookEdit, mut s: Model) {
+    let layer = s.layer()
+    let side = s.side
+    match edit {
+        .Fill { camera, fill } => {
+            if camera { s.project.camera.removal.replacement = fill.clone() }
+            else { s.project.appearance.background.fill = fill.clone() }
+            s.picker = .None
+        }
+        .Device(d) => s.project.appearance.device = d
+        .Fold(f) => {
+            if s.effect() is .Some(i) { s.project.zoom.blocks[i].edit_keyframe(side) { mut k => k.fold = f } }
+            else if f is .Some(value) { s.project.appearance.device = .Some(.IPhoneDuo(value)) }
+        }
+        .Lid(l) => {
+            if s.effect() is .Some(i) { s.project.zoom.blocks[i].edit_keyframe(side) { mut k => k.lid = l } }
+            else if l is .Some(value) { s.project.appearance.device = .Some(.MacBookPro14M4(value)) }
+        }
+        .Shadow(pattern) => {
+            if pattern is .Some(i) {
+                let shadow = s.project.appearance.scene_shadow ?? cue.SceneShadow { pattern: i, opacity: 20.0, overlay: true }
+                s.project.appearance.scene_shadow = .Some(cue.SceneShadow { pattern: i, ..shadow })
+            } else { s.project.appearance.scene_shadow = .None }
+        }
+        .Overlay => {
+            if s.project.appearance.scene_shadow is .Some(old) {
+                s.project.appearance.scene_shadow = .Some(cue.SceneShadow { overlay: !old.overlay, ..old })
+            }
+        }
+        .CameraBorder(preset) => {
+            if preset == 0 { s.project.camera.border = .None }
+            else {
+                let border = s.project.camera.border ?? cue.CameraBorder { preset, thickness: 6.0, color: cue.WHITE }
+                s.project.camera.border = .Some(cue.CameraBorder { preset, ..border })
+            }
+        }
+        .CameraStyle(style) => s.project.camera.style = style
+        .Shape(shape) => s.project.camera.edit_look(layer) { mut look => look.shape = shape }
+        .Variant(n) => {
+            if layer is .Some(i) { s.project.camera.clips[i].variant = n }
+            else { s.project.camera.layout_variant = n }
+        }
+        .Cursor(shape) => s.project.cursor.style = shape
+        .Click(sound) => {
+            let volume = Param.ClickVolume.get(s.project)
+            s.project.cursor.click_sound = .Some(cue.ClickTone { sound, volume })
+            s.request = .Some(.PreviewClick(sound))
+        }
+        .ResetMotion => s.project.cursor.motion = cue.CURSOR_GLIDE
+    }
+}
+
+priv fn fill_color(fill: cue.Fill, first: bool) -> cue.Rgb {
+    match fill {
+        .Color(c) => c
+        .Gradient { from, to } => if first { from } else { to }
+        _ => cue.WHITE
+    }
+}
+
+fn ColorTarget.read(t: ColorTarget, p: cue.Project) -> cue.Rgb {
+    let style = p.captions.style
+    match t {
+        .Background(camera) | .From(camera) | .To(camera) => {
+            if camera { fill_color(p.camera.removal.replacement, !(t is .To(_))) }
+            else { fill_color(p.appearance.background.fill, !(t is .To(_))) }
+        }
+        .Border => p.appearance.border.color
+        .CameraBorder => if p.camera.border is .Some(b) { b.color } else { cue.WHITE }
+        .Caption => style.fill
+        .Stroke => if style.stroke is .Some(st) { st.color } else { cue.rgb(0) }
+        .Backdrop => if style.backdrop is .Some(bg) { bg.color } else { cue.rgb(0) }
+        .Active => if style.active is .Fill(c) { c } else { cue.WHITE }
+        .Marker => if style.active is .Marker { swatch, .. } { swatch } else { cue.WHITE }
+        .MarkerText => if style.active is .Marker { text, .. } { text } else { cue.rgb(0) }
+    }
+}
+
+fn ColorTarget.write(t: ColorTarget, mut p: cue.Project, color: cue.Rgb) {
+    match t {
+        .Background(camera) | .From(camera) | .To(camera) => {
+            let fill: cue.Fill = match t {
+                .From(_) => .Gradient { from: color, to: ColorTarget.To(camera).read(p) }
+                .To(_) => .Gradient { from: ColorTarget.From(camera).read(p), to: color }
+                _ => .Color(color)
+            }
+            if camera { p.camera.removal.replacement = move fill } else { p.appearance.background.fill = move fill }
+        }
+        .Border => p.appearance.border.color = color
+        .CameraBorder => {
+            if p.camera.border is .Some(b) { p.camera.border = .Some(cue.CameraBorder { color, ..b }) }
+        }
+        .Caption => p.captions.style.fill = color
+        .Stroke => { if p.captions.style.stroke is .Some(st) { p.captions.style.stroke = .Some(cue.Stroke { color, ..st }) } }
+        .Backdrop => { if p.captions.style.backdrop is .Some(bg) { p.captions.style.backdrop = .Some(cue.Backdrop { color, ..bg }) } }
+        .Active => p.captions.style.active = .Fill(color)
+        .Marker => p.captions.style.active = .Marker { swatch: color, text: ColorTarget.MarkerText.read(p) }
+        .MarkerText => p.captions.style.active = .Marker { swatch: ColorTarget.Marker.read(p), text: color }
+    }
+}
+
+fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
+    let c = target.read(s.project)
+    v.row(label, ui.Box { gap: 8.0, align: .Center }) { v =>
+        v.stack("color", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }) }) { _ => {} }
+        pill(mut v, "pick", "${label}   ${c.hex()}", s.picker == .Some(target), .PickColor(target))
+    }
+    if s.picker != .Some(target) { return }
+    let colors: [u32; 18] = [
+        0xFFFFFF, 0xF6EEE8, 0xA8968F, 0x3B3034, 0x18181B, 0x000000,
+        0xE3152F, 0xEF4444, 0xF97316, 0xFACC15, 0x22C55E, 0x06B6D4,
+        0x3B82F6, 0x1D4ED8, 0x7C3AED, 0xA855F7, 0xF472B6, 0xFDA4AF,
+    ]
+    v.col("picker", ui.Box { gap: 6.0 }) { v =>
+        for row in 0..3 {
+            v.row_ix(row, ui.Box { gap: 7.0 }) { v =>
+                for j in 0..6 {
+                    let rgb = colors[row * 6 + j]
+                    let style = ui.Style { bg: .Some(hue(rgb, 1.0)), radius: 9.0, border_w: if rgb == c.u32() { 2.0 } else { 0.0 }, border: .Some(hot()) }
+                    v.stack_ix(j, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: v.style(style) }) { v =>
+                        hit(mut v, "swatch", cue.rgb(rgb).hex(), 9.0, .Color(cue.rgb(rgb)))
+                    }
+                }
+            }
+        }
+        v.row("custom", ui.Box { gap: 8.0, align: .Center }) { v =>
+            v.field("hex", "Hex", s.hex, ui.FieldSpec { w: .Fixed(120.0), style: field_style(mut v) }) { move value => .Hex(move value) }
+            pill(mut v, "done", "Done", true, .CloseColor)
+        }
+    }
+}
+
+const GRADIENTS: [(u32, u32); 24] = [
+    (0x0C071D, 0xFDB307), (0x222222, 0x888888), (0xFFFFFF, 0xBBBBBB), (0xF2D6EA, 0x700ABA),
+    (0xFF9A9E, 0xFECFEF), (0xFF6EC4, 0xFFD16E), (0x12C2E9, 0x0B4FFF), (0x7F00FF, 0xE100FF),
+    (0xF83600, 0xF9D423), (0x56AB2F, 0xA8E063), (0x0F2027, 0x2C5364), (0x8360C3, 0x2EBF91),
+    (0xEE9CA7, 0xFFDDE1), (0x43C6AC, 0xF8FFAE), (0x141E30, 0x243B55), (0xD3131B, 0x5C000B),
+    (0xF7971E, 0xFFD200), (0x00B4DB, 0x0083B0), (0xA18CD1, 0xFBC2EB), (0x0F0C29, 0x302B63),
+    (0xFF5F6D, 0xFFC371), (0x84FAB0, 0x8FD3F4), (0xFCE38A, 0xF38181), (0xE0C3FC, 0x8EC5FC),
+]
+
+priv fn gradient(camera: bool, index: u64) -> Msg {
+    let (from, to) = GRADIENTS[index]
+    .Look(.Fill { camera, fill: .Gradient { from: cue.rgb(from), to: cue.rgb(to) } })
+}
+
+fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w: f32) {
+    v.row("kinds", ui.Box { gap: 5.0 }) { v =>
+        pill(mut v, "none", "None", fill is .None, .Look(.Fill { camera, fill: .None }))
+        pill(mut v, "color", "Color", fill is .Color(_), .Look(.Fill { camera, fill: .Color(cue.WHITE) }))
+        pill(mut v, "gradient", "Gradient", fill is .Gradient { .. }, gradient(camera, 0))
+    }
+    v.row("files", ui.Box { gap: 5.0 }) { v =>
+        pill(mut v, "wallpapers", "Wallpapers", fill is .Wallpaper(_), .Look(.Fill { camera, fill: .Wallpaper(0) }))
+        pill(mut v, "image", "Choose image…", fill is .Image(_), .Host(.PickImage(camera)))
+    }
+    match fill {
+        .Color(_) => color_field(s, mut v, "Color", .Background(camera))
+        .Gradient { from, to } => {
+            let tile = (w - 25.0) / 6.0
+            for row in 0..4 {
+                v.row_at("gradients", row, ui.Box { gap: 5.0 }) { v =>
+                    for j in 0..6 {
+                        let i = row * 6 + j
+                        let (a, b) = GRADIENTS[i]
+                        let chosen = from.u32() == a && to.u32() == b
+                        let style = ui.Style { radius: 9.0, border: .Some(bone()), border_w: if chosen { 2.0 } else { 0.0 },
+                            gradient: .Some(ui.Gradient { from: hue(a, 1.0), to: hue(b, 1.0), vertical: true }) }
+                        v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(tile), style: v.style(style) }) { v =>
+                            hit(mut v, "gradient", "Gradient ${i + 1}", 9.0, gradient(camera, i))
+                        }
+                    }
+                }
+            }
+            color_field(s, mut v, "From", .From(camera))
+            color_field(s, mut v, "To", .To(camera))
+        }
+        .Wallpaper(index) => {
+            let tile = (w - 18.0) / 4.0
+            let expanded = if camera { s.camera_wallpaper_expanded } else { s.wallpaper_expanded }
+            let rows: u64 = if expanded { 14 } else { 1 }
+            for row in 0..rows {
+                v.row_at("wallpapers", row, ui.Box { gap: 6.0 }) { v =>
+                    for j in 0..4 {
+                        let slot = row * 4 + j
+                        if slot == 3 {
+                            pill(mut v, "expand", if expanded { "Less" } else { "More" }, false, .MoreWallpapers(camera))
+                            continue
+                        }
+                        let i = if slot > 3 { slot - 1 } else if slot == 2 && !expanded && index >= 3 && index < 55 { index } else { slot }
+                        let style = ui.Style { clip_children: true, radius: 9.0, border: .Some(hot()), border_w: if index == i { 2.0 } else { 0.0 } }
+                        v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(40.0), style: v.style(style) }) { v =>
+                            if i < s.wallpapers.len() && !s.wallpapers[i].is_none() {
+                                v.image("thumbnail", ui.Size { w: tile, h: 40.0 }, s.wallpapers[i])
+                            } else { wallpaper_swatch(mut v, i, tile) }
+                            hit(mut v, "pick", "Wallpaper ${i + 1}", 8.0, .Look(.Fill { camera, fill: .Wallpaper(i) }))
+                        }
+                    }
+                }
+            }
+        }
+        .Image(path) => note(mut v, path)
+        .None => {}
+    }
+}
+
+fn Model.selected_preset(s: Model) -> Option<u64> {
+    let aspect = s.project.appearance.aspect
+    let found: Option<u64> = .None
+    for i in 0..cue.ASPECT_PRESETS.len() {
+        let preset = cue.ASPECT_PRESETS[i]
+        if preset.w != aspect.w || preset.h != aspect.h { continue }
+        if s.canvas_preset == .Some(i) { return .Some(i) }
+        if found is .None { found = .Some(i) }
+    }
+    found
+}
+
+priv fn gcd(width: u32, height: u32) -> u32 {
+    let a = width
+    let b = height
+    while b != 0 { let r = a % b; a = b; b = r }
+    a
+}
+
+fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let selected = s.selected_preset()
+    let tile = (w - 12.0) / 3.0
+    for row in 0..5 {
+        let group = cue.ASPECT_PRESETS[row * 3].group
+        if row == 0 || group != cue.ASPECT_PRESETS[row * 3 - 1].group {
+            note(mut v, if group.is_empty() { "Aspect ratio" } else { group })
+        }
+        v.row_at("ratios", row, ui.Box { gap: 6.0 }) { v =>
+            for j in 0..3 {
+                let i = row * 3 + j
+                let p = cue.ASPECT_PRESETS[i]
+                let on = selected == .Some(i)
+                let style = ui.Style { bg: .Some(if on { hue(0x480C1A, 1.0) } else { plate() }), radius: 11.0,
+                    border_w: if on { 1.5 } else { 0.0 }, border: .Some(hot()), animate: true }
+                v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(88.0), style: v.style(style) }) { v =>
+                    v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { v =>
+                        let k = 36.0 / std.num.max(p.w, p.h).to_f32()
+                        let divisor = gcd(p.w, p.h)
+                        v.stack("icon", ui.Box { w: .Fixed(42.0), h: .Fixed(38.0) }) { v =>
+                            let rw = p.w.to_f32() * k
+                            let rh = p.h.to_f32() * k
+                            at(mut v, "shape", (42.0 - rw) / 2.0, (38.0 - rh) / 2.0, rw, rh, v.style(ui.Style { radius: 3.0, bg: .Some(if on { blood() } else { hue(0x573A40, 1.0) }) })) { _ => {} }
+                            v.col("ratio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, bone(), 9.0, typeface.SEMIBOLD))
+                            }
+                        }
+                        v.text("name", p.label, type_of(mut v, bone(), 11.5, typeface.SEMIBOLD))
+                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, dust(), 10.0, typeface.REGULAR))
+                    }
+                    hit(mut v, "pick", "${p.group} ${p.label}", 11.0, .CanvasPreset(i))
+                }
+            }
+        }
+    }
+}
+
+fn device_controls(s: Model, mut v: ui.View<Msg>) {
+    let d = s.project.appearance.device
+    note(mut v, "Device")
+    pill(mut v, "none", "None", d is .None, .Look(.Device(.None)))
+    pill(mut v, "iphone", "iPhone 18 Pro Max", d is .Some(.IPhone18ProMax), .Look(.Device(.Some(.IPhone18ProMax))))
+    pill(mut v, "galaxy", "Galaxy S26 Ultra", d is .Some(.GalaxyS26Ultra), .Look(.Device(.Some(.GalaxyS26Ultra))))
+    pill(mut v, "duo", "iPhone Duo", d is .Some(.IPhoneDuo(_)), .Look(.Device(.Some(.IPhoneDuo(.Open)))))
+    pill(mut v, "mac", "MacBook Pro 14 M4", d is .Some(.MacBookPro14M4(_)), .Look(.Device(.Some(.MacBookPro14M4(.Open)))))
+    hinge(s, mut v)
+}
+
+fn hinge(s: Model, mut v: ui.View<Msg>) {
+    let key: Option<cue.Keyframe> = if s.effect() is .Some(i) { .Some(s.project.zoom.blocks[i].keyframe(s.side)) } else { .None }
+    if s.project.appearance.device is .Some(.IPhoneDuo(rest)) {
+        let fold: Option<cue.DuoFold> = if key is .Some(k) { k.fold } else { .Some(rest) }
+        note(mut v, "Fold")
+        v.row("fold", ui.Box { gap: 5.0 }) { v =>
+            if key is .Some(_) { pill(mut v, "rest", "Resting", fold is .None, .Look(.Fold(.None))) }
+            pill(mut v, "open", "Open", fold == .Some(.Open), .Look(.Fold(.Some(.Open))))
+            pill(mut v, "folded", "Folded", fold == .Some(.Folded), .Look(.Fold(.Some(.Folded))))
+        }
+    }
+    if s.project.appearance.device is .Some(.MacBookPro14M4(rest)) {
+        let lid: Option<cue.Lid> = if key is .Some(k) { k.lid } else { .Some(rest) }
+        note(mut v, "Lid")
+        v.row("lid", ui.Box { gap: 5.0 }) { v =>
+            if key is .Some(_) { pill(mut v, "rest", "Resting", lid is .None, .Look(.Lid(.None))) }
+            pill(mut v, "open", "Open", lid == .Some(.Open), .Look(.Lid(.Some(.Open))))
+            pill(mut v, "closed", "Closed", lid == .Some(.Closed), .Look(.Lid(.Some(.Closed))))
+        }
+    }
+}
+
+fn shadow_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let shadow = s.project.appearance.scene_shadow
+    note(mut v, "Scene shadows")
+    let tile = (w - 24.0) / 5.0
+    for row in 0..3 {
+        v.row_at("shadows", row, ui.Box { gap: 6.0 }) { v =>
+            for j in 0..5 {
+                let i = row * 5 + j
+                if i == 0 { pill(mut v, "none", "Off", shadow is .None, .Look(.Shadow(.None))) }
+                else {
+                    let msg = Msg.Look(.Shadow(.Some((i - 1).to_u8())))
+                    if i <= s.shadows.len() && !s.shadows[i - 1].is_none() {
+                        v.stack_ix(i, ui.Box { w: .Fixed(tile), h: .Fixed(tile) }) { v =>
+                            v.image("thumbnail", ui.Size { w: tile, h: tile }, s.shadows[i - 1])
+                            hit(mut v, "pick", "Shadow ${i}", 8.0, msg.clone())
+                        }
+                    } else {
+                        let chosen = if shadow is .Some(sh) { sh.pattern.to_u64() == i - 1 } else { false }
+                        pill(mut v, "${i}", "${i}", chosen, move msg)
+                    }
+                }
+            }
+        }
+    }
+    if shadow is .Some(sh) {
+        flip(mut v, if sh.overlay { "Overlay" } else { "Underlay" }, sh.overlay, .Look(.Overlay))
+        sliders(s, mut v, [Param.SceneShadowOpacity], w)
+    }
+}

@@ -94,6 +94,10 @@ priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env
         .Reset => { s.settings.reset_shortcuts(); s.prefs.recording = .None }
     }
     apply_theme(mut s)
+    save_prefs(mut s)
+}
+
+priv fn save_prefs(mut s: App) needs { std.sys.Env, std.sys.Fs } {
     s.prefs.dirty = true
     if (try s.settings.save()) is .Err(e) { s.prefs.notice = e.message }
 }
@@ -138,7 +142,7 @@ priv fn binding_row(s: App, mut v: ui.View<Msg>, which: Binding) {
 
 priv fn section(mut v: ui.View<Msg>, p: Palette, title: str, detail: str) {
     v.col(title, ui.Box { gap: 6.0, pad: ui.Insets { top: 12.0 } }) { v =>
-        v.text("title", title, type_of(mut v, p.text, 18.0, ui.FACE_SEMIBOLD))
+        v.text("title", title, type_of(mut v, p.text, 18.0, typeface.SEMIBOLD))
         v.text("detail", detail, type_of(mut v, p.muted))
     }
 }
@@ -201,7 +205,7 @@ priv fn draw_preferences(s: App, mut v: ui.View<Msg>) {
     let p = s.palette
     if s.prefs.recording.is_none() { v.key(.Escape, ui.Mods {}, .Close(.Settings)) }
     v.col("settings", ui.Box { h: .Fill, pad: ui.Insets.all(32.0), gap: 20.0, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
-        v.text("title", "Settings", type_of(mut v, p.text, 32.0, ui.FACE_BOLD))
+        v.text("title", "Settings", type_of(mut v, p.text, 32.0, typeface.BOLD))
         tabs(mut v, p, "pages", ["Appearance", "Shortcuts", "Sounds", "Capture"], s.prefs.page, 132.0) { i => .Pref(.Page(i)) }
         if !s.prefs.notice.is_empty() { v.text("warning", s.prefs.notice, type_of(mut v, p.danger)) }
         v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { v =>

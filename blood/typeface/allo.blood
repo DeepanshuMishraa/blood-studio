@@ -1,0 +1,13 @@
+namespace typeface
+
+pub const REGULAR: u8 = ui.FACE_USER
+pub const MEDIUM: u8 = ui.FACE_USER + 1
+pub const SEMIBOLD: u8 = ui.FACE_USER + 2
+pub const BOLD: u8 = ui.FACE_USER + 3
+
+pub const SANS: [(u8, str); 4] = [
+    (REGULAR, "Allo-Regular.otf"),
+    (MEDIUM, "Allo-Medium.otf"),
+    (SEMIBOLD, "Allo-SemiBold.otf"),
+    (BOLD, "Allo-Bold.otf")
+]

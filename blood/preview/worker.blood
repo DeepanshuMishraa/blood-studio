@@ -1,0 +1,70 @@
+namespace preview
+
+pub struct Reply { pub id: u64, pub frame: Result<Update, PreviewError> }
+
+pub struct Previewer {
+    priv root: str
+    priv requests: std.sync.Channel<Request>
+    priv replies: std.sync.Channel<Reply>
+    priv clicks: Mutex<Option<Vec<f64>>>
+}
+
+pub fn Previewer.new() -> Previewer needs { std.sys.Env } {
+    Previewer { root: core.root(), requests: std.sync.Channel.new(1), replies: std.sync.Channel.new(1), clicks: Mutex.new(Option<Vec<f64>>.None) }
+}
+
+pub fn Previewer.stop(p: Previewer) { p.requests.close(); p.replies.close() }
+
+pub fn Previewer.release(move p: Previewer) {
+    p.stop()
+    std.sync.Channel.release(move p.requests)
+    std.sync.Channel.release(move p.replies)
+    let _ = Mutex.into_inner(move p.clicks)
+}
+
+pub fn Previewer.click_times(p: Previewer, dir: str, source: cue.Source) -> Option<Vec<f64>> needs { std.sys.Fs } {
+    p.clicks.with { mut slot =>
+        if slot.is_none() {
+            if cue.CursorTrack.load(core.cursor_file(dir), source) is .Some(track) {
+                slot = .Some([pt.t for pt in track.clicks])
+            }
+        }
+        slot.clone()
+    }
+}
+
+priv fn latest<T: std.Portable>(queue: std.sync.Channel<T>, move value: T) {
+    let next = move value
+    while true {
+        match move queue.try_send(move next) {
+            .Ok => return
+            .Err(.Closed(_)) => return
+            .Err(.Full(item)) => {
+                let _ = queue.try_recv()
+                next = move item
+            }
+        }
+    }
+}
+
+pub fn Previewer.request(p: Previewer, move req: Request) { latest(p.requests, move req) }
+
+pub fn Previewer.poll(p: Previewer) -> Option<Reply> { p.replies.try_recv().ok() }
+
+pub fn Previewer.worker(p: Previewer, renderer: render.Renderer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let state = State.at(p.root)
+    defer State.close(move state)
+    while !p.requests.is_closed() {
+        let .Ok(req) = try p.requests.recv() else { break }
+        if p.replies.len() != 0 { state.reuse = render.FrameReuse.new() }
+        let frame = try state.draw(renderer, req)
+        p.clicks.with { mut slot =>
+            if slot.is_none() { slot = state.click_times() }
+        }
+        if p.requests.len() == 0 {
+            latest(p.replies, Reply { id: req.id, frame: move frame })
+        } else {
+            state.reuse = render.FrameReuse.new()
+        }
+    }
+}

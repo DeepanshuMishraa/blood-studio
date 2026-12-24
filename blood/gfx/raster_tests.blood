@@ -59,3 +59,92 @@ test "clockwise and reversed contours produce holes" {
     assert pm.pixel(2, 2) == .Some(Color.WHITE)
     assert pm.pixel(3, 3) == .Some(Color.TRANSPARENT)
 }
+
+priv fn checksum(bytes: [u8]) -> u64 {
+    let sum: u64 = 0
+    for i in 0..bytes.len() { sum += (i + 1) * bytes[i].to_u64() }
+    sum
+}
+
+test "mask, strokes and effects match the Rust renderer" {
+    let src = noisy()
+    let pm = frame(80, 50)
+    pm.fill(Color.from_rgba8(20, 120, 220, 255))
+    let rect = R.new(6.3, 4.7, 61.5, 38.2)
+    let .Some(mask) = rounded_mask(80, 50, rect, 7.0) else { assert false; return }
+    assert checksum(mask.px) == 1_122_147_015
+    blit_scaled(mut pm, src, rect, (rect.w / 97.0, rect.h / 61.0), (rect.x, rect.y), .Some(mask), .None)
+    assert checksum(pm.px) == 20_062_716_979
+    blur(mut pm, 3.0)
+    assert checksum(pm.px) == 19_878_147_705
+    add_noise(mut pm, 75.0)
+    assert checksum(pm.px) == 19_819_427_019
+    pixelate(mut pm, rect, 6)
+    assert checksum(pm.px) == 19_792_237_527
+    let .Some(warped) = warp_to_quad(pm, [(3.0, 5.0), (75.0, 3.0), (70.0, 40.0), (2.0, 49.0)]) else { assert false; return }
+    assert checksum(warped.px) == 13_337_436_223
+    let .Some(ellipse) = ellipse_path(rect) else { assert false; return }
+    pm.fill(Color.TRANSPARENT)
+    pm.fill_path(ellipse, paint_color(Color.WHITE), .Winding, Transform.identity(), .None)
+    assert checksum(pm.px) == 14_224_434_632
+    let .Some(path) = rounded_rect_path(rect, 7.0) else { assert false; return }
+    pm.fill(Color.TRANSPARENT)
+    pm.stroke_path(path, paint_color(Color.WHITE), Stroke { width: 3.0 }, Transform.identity(), .None)
+    assert checksum(pm.px) == 4_346_711_580
+    let .Some(bg) = linear(GRADIENTS[0].0, GRADIENTS[0].1, 80, 50) else { assert false; return }
+    assert checksum(bg.px) == 16_569_213_278
+}
+
+test "open strokes respect butt and round caps and device hairline width" {
+    let b = PathBuilder.new()
+    b.move_to(5.0, 5.5)
+    b.line_to(15.0, 5.5)
+    let .Some(path) = PathBuilder.finish(move b) else { assert false; return }
+    let pm = frame(20, 12)
+    let paint = paint_color(Color.WHITE)
+    pm.stroke_path(path, paint, Stroke { width: 4.0 }, Transform.identity(), .None)
+    assert pm.pixel(4, 5) == .Some(Color.TRANSPARENT)
+    assert pm.pixel(5, 5) == .Some(Color.WHITE)
+    assert pm.pixel(15, 5) == .Some(Color.TRANSPARENT)
+    pm.stroke_path(path, paint, Stroke { width: 4.0, line_cap: .Round }, Transform.identity(), .None)
+    assert pm.pixel(4, 5) == .Some(Color.WHITE)
+    assert pm.pixel(15, 5) == .Some(Color.WHITE)
+    pm.fill(Color.TRANSPARENT)
+    pm.stroke_path(path, paint, Stroke { width: 0.0 }, Transform.identity(), .None)
+    assert pm.pixel(10, 5) == .Some(Color.WHITE)
+    assert pm.pixel(10, 4) == .Some(Color.TRANSPARENT)
+    assert pm.pixel(10, 6) == .Some(Color.TRANSPARENT)
+}
+
+test "integer translation clips mixed-alpha batches and tails just like a pattern" {
+    let src = noisy()
+    for i in 0..src.px.len() / 4 { src.px[4 * i + 3] = i.to_u8() }
+    let d = src.px.view_of_mut()
+    let _ = premultiply_rgba(mut d)
+    for (x, y) in [(-5i32, 2i32), (6, -7), (100, 0), (-100, 8)] {
+        let pm = frame(83, 48)
+        pm.fill(Color.from_rgba8(215, 28, 144, 238))
+        let expected = pm.clone()
+        let rect = R.new(x.to_f32(), y.to_f32(), 97.0, 61.0)
+        let t = Transform.from_translate(rect.x, rect.y)
+        expected.fill_pattern(rect, src, PixmapPaint {}, t, .None, false)
+        pm.draw_pixmap(x, y, src, PixmapPaint {}, Transform.identity(), .None)
+        assert pm == expected
+    }
+}
+
+test "angled butt and round joins match tiny-skia" {
+    let b = PathBuilder.new()
+    b.move_to(5.0, 5.5)
+    b.line_to(50.3, 15.1)
+    b.line_to(14.9, 38.4)
+    let .Some(path) = PathBuilder.finish(move b) else { assert false; return }
+    let pm = frame(80, 50)
+    let paint = paint_color(Color.WHITE)
+    pm.stroke_path(path, paint, Stroke { width: 7.0 }, Transform.identity(), .None)
+    assert checksum(pm.px) == 3_643_425_850
+    pm.fill(Color.TRANSPARENT)
+    let round = Stroke { width: 7.0, line_cap: .Round, line_join: .Round }
+    pm.stroke_path(path, paint, round, Transform.identity(), .None)
+    assert checksum(pm.px) == 3_844_312_808
+}

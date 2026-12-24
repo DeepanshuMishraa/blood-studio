@@ -112,8 +112,8 @@ fn publish(dir: str, out: str, track: str, count: u32) needs { std.sys.Fs } fail
     std.sys.Fs.rename("$dir/$track-$suffix.mp4", "$out/$track.mp4")?
 }
 
-fn capture_segments(src: Source, opts: Options, dir: str, bounds: desktop.Display, mut tracker: Option<desktop.Tracker>) -> u32
-    needs { std.sys.Host, desktop.Native } fails { CaptureError } {
+fn capture_segments(src: Source, opts: Options, dir: str, bounds: pointer.Display, mut tracker: Option<pointer.Tracker>) -> u32
+    needs { std.sys.Host, pointer.Native } fails { CaptureError } {
     let input = std.bytes.Bytes.new()
     let count = 0u32
     let elapsed = 0.0f64
@@ -126,8 +126,8 @@ fn capture_segments(src: Source, opts: Options, dir: str, bounds: desktop.Displa
             } else { emit("{\"event\":\"resumed\"}")? }
             loop {
                 let t = elapsed + (std.sys.Clock.now() - start).to_f64() / 1e9
-                desktop.sample(mut tracker, t)
-                if input.is_empty() && !desktop.stdin_ready(8) {
+                pointer.sample(mut tracker, t)
+                if input.is_empty() && !pointer.stdin_ready(8) {
                     if (try child.try_wait()) is .Ok(.None) { continue }
                     break "stop"
                 }
@@ -157,15 +157,15 @@ fn check_folder(out: str) needs { std.sys.Fs } fails { CaptureError, std.sys.IoE
     }
 }
 
-fn record(src: Source, opts: Options, out: str) needs { std.sys.Host, desktop.Native } fails { CaptureError, std.sys.IoError } {
+fn record(src: Source, opts: Options, out: str) needs { std.sys.Host, pointer.Native } fails { CaptureError, std.sys.IoError } {
     check_folder(out)?
     let .Some(bounds) = src.bounds else { fail invalid("Missing display bounds.") }
     let dir = "$out/.recording-${std.sys.Process.pid()}"
     std.sys.Fs.create_dir_mode(dir, 448)?
-    let tracker = desktop.Tracker.open(bounds)
+    let tracker = pointer.Tracker.open(bounds)
     let result = try capture_segments(src, opts, dir, bounds, mut tracker)
-    let n = desktop.event_count(tracker)
-    let events = desktop.finish(move tracker)
+    let n = pointer.event_count(tracker)
+    let events = pointer.finish(move tracker)
     let count = match result { .Ok(n) => n, .Err(e) => fail e }
     assemble(dir, "screen", count)?
     if opts.camera is .Some { assemble(dir, "camera", count)? }

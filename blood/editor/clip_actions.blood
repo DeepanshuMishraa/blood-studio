@@ -78,6 +78,7 @@ fn Model.clip_action(mut s: Model, action: ClipAction) {
                         .Speed(value) => s.project.segments[i].speed = value.clamp(cue.SPEED_MIN, cue.SPEED_MAX)
                         _ => {}
                     }
+                    s.refresh_captions()
                 }
                 .Some(.Music(i)) => {
                     if action is .Speed(value) {
@@ -176,7 +177,7 @@ fn clip_menu(s: Model, mut v: ui.View<Msg>) {
             }
             note(mut v, "Custom speed")
             v.row("custom", ui.Box { gap: 8.0 }) { v =>
-                v.field("speed", "Custom speed", s.speed_input, ui.FieldSpec { w: .Fixed(104.0) }) { move t => .SpeedInput(move t) }
+                v.field("speed", "Custom speed", s.speed_input, ui.FieldSpec { w: .Fixed(104.0), style: field_style(mut v) }) { move t => .SpeedInput(move t) }
                 pill(mut v, "apply", "Apply", true, .Clip(.Custom))
             }
         }

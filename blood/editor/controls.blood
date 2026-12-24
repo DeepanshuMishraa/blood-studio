@@ -1,5 +1,9 @@
 namespace editorui
 
+fn field_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(bone()), bg: .Some(plate()), radius: 8.0, font: ui.Font.sized(13.0, typeface.REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+}
+
 const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.34, bounce: 0.28 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.34 } }
 const TAIL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.2 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.2 } }
 /// A moving selection's edges: whichever leads runs ahead of the one that follows.
@@ -29,13 +33,13 @@ fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, st: ui.Styl
 }
 
 fn hit(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), hover_bg: .Some(hue(0xFFE9E0, 0.07)), pressed_bg: .Some(hue(0xFFE9E0, 0.13)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), hover_bg: .Some(hue(0xFFE9E0, 0.07)), pressed_bg: .Some(hue(0xFFE9E0, 0.13)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, typeface.REGULAR) })
     v.button_box(key, label, .Fill, .Fill, st, move msg)
 }
 
 /// A target over a picture or a track, which a hover tint would wash out.
 fn bare(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, typeface.REGULAR) })
     v.button_box(key, label, .Fill, .Fill, st, move msg)
 }
 
@@ -45,7 +49,9 @@ fn thread(w: f32, c: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle 
 fn pill(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
     let st = ui.Style { color: .Some(if selected { bone() } else { dust() }),
         bg: .Some(if selected { blood() } else { plate() }), hover_bg: .Some(if selected { hot() } else { hue(0x38252A, 1.0) }),
-        radius: 14.0, font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(11.0, 7.0), animate: true }
+        pressed_bg: .Some(if selected { blood() } else { hue(0x482C32, 1.0) }),
+        border_w: if selected { 1.0 } else { 0.0 }, border: .Some(hot()),
+        radius: 14.0, font: ui.Font.sized(12.0, typeface.SEMIBOLD), pad: ui.Insets.xy(11.0, 7.0), animate: true }
     v.button_styled(key, label, v.style(st), move msg)
 }
 
@@ -57,7 +63,7 @@ fn slider(s: Model, mut v: ui.View<Msg>, param: Param, w: f32) {
     let lag = v.spring("lag", ratio, TAIL)
     v.col("sl", ui.Box { w: .Fixed(w), gap: 8.0 }) { v =>
         v.row("cap", ui.Box { justify: .SpaceBetween }) { v =>
-            v.text("n", param.label(), type_of(mut v, dust(), 13.0, ui.FACE_MEDIUM))
+            v.text("n", param.label(), type_of(mut v, dust(), 13.0, typeface.MEDIUM))
             v.text("v", param.fmt(value), type_of(mut v, bone(), 13.0, ui.FACE_TABULAR_MONO))
         }
         v.stack("tr", ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { v =>
@@ -95,7 +101,7 @@ fn flip(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
     let k = v.spring("k", if on { 1.0 } else { 0.0 }, ui.motion.SNAP)
     v.stack("fl", ui.Box { w: .Fill, h: .Fixed(38.0) }) { v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween }) { v =>
-            v.text("n", label, type_of(mut v, bone(), 13.0, ui.FACE_MEDIUM))
+            v.text("n", label, type_of(mut v, bone(), 13.0, typeface.MEDIUM))
             v.stack("sw", ui.Box { w: .Fixed(38.0), h: .Fixed(24.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.mix_srgb(hue(0x3A2C2F, 1.0), blood(), ui.clamp01(k))) }) }) { v =>
                 at(mut v, "th", l, 3.0, r - l, 18.0, v.style(ui.Style { radius: 9.0, bg: .Some(bone()) })) { _ => {} }
             }

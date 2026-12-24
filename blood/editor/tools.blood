@@ -264,7 +264,7 @@ fn annotation_surface(s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
             if a.kind is .Text { text, size, color, .. } {
                 let box_w = (w * r.w + 50.0).max(180.0).min(w)
                 at(mut v, "edit", x.min(w - box_w), y, box_w, 42.0, ui.StyleId.none()) { v =>
-                    let style = ui.Style { color: .Some(hue(color.u32(), 1.0)), bg: .Some(plate()), radius: 8.0, font: ui.Font.sized((size * h / 1080.0).clamp(12.0, 28.0), ui.FACE_MEDIUM) }
+                    let style = ui.Style { color: .Some(hue(color.u32(), 1.0)), bg: .Some(plate()), radius: 8.0, font: ui.Font.sized((size * h / 1080.0).clamp(12.0, 28.0), typeface.MEDIUM) }
                     v.field("text", "Add text", text, ui.FieldSpec { style: v.style(style) }) { move value => .Text(move value) }
                 }
             }
@@ -281,11 +281,12 @@ fn text_controls(s: Model, mut v: ui.View<Msg>, id: u64, w: f32, h: f32) {
         let .Text { text, size, style, align, backdrop, color } = a.kind else { return }
         v.scroll("type", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius: 22.0, bg: .Some(well()) }) }) { v =>
             v.col("tools", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(16.0), gap: 10.0 }) { v =>
-                v.text("title", "Text", type_of(mut v, bone(), 22.0, ui.FACE_BOLD))
-                v.field("value", "Add text", text, ui.FieldSpec {}) { move value => .Text(move value) }
+                v.text("title", "Text", type_of(mut v, bone(), 22.0, typeface.BOLD))
+                v.field("value", "Add text", text, ui.FieldSpec { style: field_style(mut v) }) { move value => .Text(move value) }
                 note(mut v, "Style")
                 for face in [cue.TextFace.Simple, cue.TextFace.Bold, cue.TextFace.Mono, cue.TextFace.Rounded] {
-                    pill(mut v, "${face}", "${face}", face == style, .TextStyle(.Face(face)))
+                    let label = match face { .Simple => "Simple", .Bold => "Bold", .Mono => "Mono", .Rounded => "Rounded" }
+                    pill(mut v, label, label, face == style, .TextStyle(.Face(face)))
                 }
                 note(mut v, "Size")
                 for row in 0..3 {
@@ -310,13 +311,15 @@ fn text_controls(s: Model, mut v: ui.View<Msg>, id: u64, w: f32, h: f32) {
                 note(mut v, "Backdrop")
                 v.row("backdrops", ui.Box { gap: 5.0 }) { v =>
                     for b in [cue.TextBackdrop.Standard, cue.TextBackdrop.Box, cue.TextBackdrop.Pill] {
-                        pill(mut v, "${b}", "${b}", backdrop == b, .TextStyle(.Backdrop(b)))
+                        let label = match b { .Standard => "Standard", .Box => "Box", .Pill => "Pill" }
+                        pill(mut v, label, label, backdrop == b, .TextStyle(.Backdrop(b)))
                     }
                 }
                 note(mut v, "Alignment")
                 v.row("align", ui.Box { gap: 5.0 }) { v =>
                     for position in [cue.TextAlignment.Left, cue.TextAlignment.Center, cue.TextAlignment.Right] {
-                        pill(mut v, "${position}", "${position}", align == position, .TextStyle(.Align(position)))
+                        let label = match position { .Left => "Left", .Center => "Center", .Right => "Right" }
+                        pill(mut v, label, label, align == position, .TextStyle(.Align(position)))
                     }
                 }
                 pill(mut v, "done", "Done", true, .FinishText)

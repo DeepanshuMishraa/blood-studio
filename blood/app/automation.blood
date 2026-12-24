@@ -14,7 +14,9 @@ impl mcp.Editors for App {
     }
     fn open(mut s: Self, dir: str, move project: cue.Project) {
         for d in s.documents { if d.dir == dir { return } }
-        s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move project) })
+        let model = editorui.Model.open(move project)
+        model.captions.saved = s.settings.caption_styles.clone()
+        s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: move model })
         s.next_id += 1
     }
     fn commit(mut s: Self, dir: str, move project: cue.Project) {

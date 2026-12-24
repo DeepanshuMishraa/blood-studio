@@ -1,0 +1,145 @@
+namespace editorui
+
+@derive(Copy)
+pub enum PairEdit {
+    Arrangement(cue.Arrangement), Look(cue.PairLook), Swap, OnTop, Align(cue.Align), Offset(f64), Remove, Play
+}
+
+fn PairEdit.apply(edit: PairEdit, mut s: Model) {
+    let pair = std.mem.replace(mut s.project.pair, .None)
+    let .Some(p) = move pair else { return }
+    match edit {
+        .Arrangement(a) => {
+            p.arrangement = a
+            s.project.appearance.aspect = if a is .Stack { cue.TALL } else { cue.WIDE }
+        }
+        .Look(v) => p.look = v
+        .Align(v) => p.align = v
+        .Swap => p.swap = !p.swap
+        .OnTop => p.host_on_top = !p.host_on_top
+        .Offset(t) => p.offset = (t * 10.0).round() / 10.0
+        .Remove => { return }
+        .Play => { if s.pair_duration > 0.0 { s.project.play_still_for(s.pair_duration) } }
+    }
+    s.project.pair = .Some(move p)
+}
+
+fn pair_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let .Some(p) = s.project.pair else {
+        note(mut v, "Show another capture beside this one")
+        pill(mut v, "choose", "Choose a capture…", true, .Host(.PickPair))
+        return
+    }
+    note(mut v, p.capture)
+    v.row("pair-actions", ui.Box { gap: 5.0 }) { v =>
+        pill(mut v, "change", "Change…", false, .Host(.PickPair))
+        pill(mut v, "edit", "Edit its look…", false, .Host(.EditPair))
+    }
+    pill(mut v, "remove", "Remove from this frame", false, .Pair(.Remove))
+    note(mut v, "Look")
+    v.row("look", ui.Box { gap: 6.0 }) { v =>
+        pill(mut v, "as-edited", "As edited", p.look is .AsEdited, .Pair(.Look(.AsEdited)))
+        pill(mut v, "shared", "Shared background", p.look is .Shared, .Pair(.Look(.Shared)))
+    }
+    note(mut v, "Arrangement")
+    let side = p.arrangement is .Side || p.arrangement is .Stack
+    for a in [cue.Arrangement.Side, cue.Arrangement.Stack, cue.Arrangement.Front, cue.Arrangement.Cascade] {
+        let name = match a { .Side => "Side by side", .Stack => "Stacked", .Front => "In front", .Cascade => "Cascade" }
+        pill(mut v, name, name, a == p.arrangement, .Pair(.Arrangement(a)))
+    }
+    flip(mut v, if side { "Swap places" } else { "Swap front and back" }, p.swap, .Pair(.Swap))
+    if !side || p.gap < 0.0 { flip(mut v, "This capture on top", p.host_on_top, .Pair(.OnTop)) }
+    note(mut v, "Size and spacing")
+    sliders(s, mut v, [Param.PairMargin], w)
+    if side {
+        sliders(s, mut v, [Param.PairGap, Param.PairBalance], w)
+        note(mut v, "Line up the smaller one")
+        v.row("align", ui.Box { gap: 6.0 }) { v =>
+            let horizontal = p.arrangement is .Stack
+            pill(mut v, "start", if horizontal { "Left" } else { "Top" }, p.align is .Start, .Pair(.Align(.Start)))
+            pill(mut v, "middle", if horizontal { "Center" } else { "Middle" }, p.align is .Center, .Pair(.Align(.Center)))
+            pill(mut v, "end", if horizontal { "Right" } else { "Bottom" }, p.align is .End, .Pair(.Align(.End)))
+        }
+    } else {
+        sliders(s, mut v, [Param.PairSize], w)
+        if p.arrangement is .Front { sliders(s, mut v, [Param.PairX, Param.PairY], w) }
+    }
+    if !s.has_timeline() {
+        if s.pair_duration > 0.0 { pill(mut v, "play", "Play the recording", true, .Pair(.Play)) }
+        return
+    }
+    note(mut v, "Timing")
+    note(mut v, if p.offset < 0.0 { "From ${fmt_time(-p.offset)} in" } else { "Starts at ${fmt_time(p.offset)}" })
+    v.row("nudge", ui.Box { gap: 6.0 }) { v =>
+        pill(mut v, "earlier", "Earlier", false, .Pair(.Offset(p.offset - 0.1)))
+        pill(mut v, "later", "Later", false, .Pair(.Offset(p.offset + 0.1)))
+    }
+    pill(mut v, "at", "Start at playhead", false, .Pair(.Offset(s.playhead)))
+    if p.offset != 0.0 { pill(mut v, "start", "Start together", false, .Pair(.Offset(0.0))) }
+    if s.pair_duration > 0.0 {
+        let end = s.pair_duration + p.offset
+        if end < s.duration() - 0.05 { note(mut v, "It ends at ${fmt_time(end)} and holds its last frame after.") }
+        else if end > s.duration() + 0.05 { note(mut v, "It runs longer than this video and is cut at the end.") }
+        else { note(mut v, "Both end together.") }
+    }
+}
+
+@derive(Copy)
+pub enum KeyEdit { Tone(cue.Tone), Finish(cue.Finish), Motion(cue.KeyMotion) }
+
+fn KeyEdit.apply(edit: KeyEdit, mut style: cue.KeyStyle) {
+    match edit {
+        .Tone(tone) => style.tone = tone
+        .Finish(finish) => style.finish = finish
+        .Motion(motion) => style.motion = motion
+    }
+}
+
+priv fn combination(s: Model, mut v: ui.View<Msg>, style: cue.KeyStyle) {
+    let light = style.tone is .Light
+    let bg = if light { bone() } else if style.tone is .Ember { blood() } else { hue(0x412C32, 1.0) }
+    let fg = if light { ink() } else { bone() }
+    let q = ui.clamp01((s.elapsed.rem_euclid(1.8).to_f32()) * 5.0)
+    let size = (style.size * 0.55).clamp(12.0, 26.0)
+    let opacity = if style.motion is .Fade { q } else { 1.0 }
+    let dy = if style.motion is .Rise { 16.0 * (1.0 - q) } else { 0.0 }
+    let scale = if style.motion is .Pop { 1.0 - (1.0 - q) * 0.5 } else { 1.0 }
+    let st = ui.Style { bg: .Some(bg.with_alpha(if style.finish is .Glass { 0.55 } else if style.finish is .Outline { 0.0 } else { 1.0 })),
+        color: .Some(if style.finish is .Outline { bone() } else { fg }), radius: 8.0, opacity, pad: ui.Insets.xy(10.0, 6.0),
+        border_w: if style.finish is .Outline { 1.0 } else { 0.0 }, border: .Some(bone()), font: ui.Font.sized(size * scale, typeface.SEMIBOLD),
+        shadow_blur: if style.finish is .Keycap { 5.0 } else { 0.0 }, shadow_dy: 3.0, shadow_alpha: 0.5 }
+    v.row("sample", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets { top: dy } }) { v =>
+        if style.layout is .Joined { v.text("joined", "⌘  ⇧  K", v.style(st)) }
+        else { for key in ["⌘", "⇧", "K"] { v.text(key, key, v.style(st)) } }
+    }
+}
+
+fn keys_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let k = s.project.keys.style
+    if s.project.keys.capture is .Denied {
+        note(mut v, "Blood Studio couldn't read the keyboard")
+        pill(mut v, "monitor", "Open Input Monitoring…", true, .Host(.InputMonitoring))
+        return
+    }
+    if s.project.keys.capture is .Off { note(mut v, "No keystrokes in this recording"); return }
+    if s.project.keys.presses.is_empty() { note(mut v, "No keys were pressed") }
+    flip(mut v, "Show keystrokes", s.project.keys.visible, .Toggle(.Keys))
+    flip(mut v, "Shortcuts only", k.filter is .Shortcuts, .Toggle(.Shortcuts))
+    combination(s, mut v, k)
+    note(mut v, "Presets")
+    for p in cue.KEY_PRESET_ALL { pill(mut v, p.name(), p.name(), cue.KeyPreset.of(k) == .Some(p), .Preset(p)) }
+    note(mut v, "Finish")
+    for f in cue.FINISH_ALL { pill(mut v, f.label(), f.label(), k.finish == f, .KeyLook(.Finish(f))) }
+    note(mut v, "Color")
+    v.row("tones", ui.Box { gap: 4.0 }) { v =>
+        for tone in cue.TONE_ALL { pill(mut v, tone.label(), tone.label(), k.tone == tone, .KeyLook(.Tone(tone))) }
+    }
+    flip(mut v, "Joined", k.layout is .Joined, .Toggle(.Joined))
+    note(mut v, "Motion")
+    v.row("motion", ui.Box { gap: 4.0 }) { v =>
+        for motion in cue.KEY_MOTION_ALL { pill(mut v, motion.label(), motion.label(), k.motion == motion, .KeyLook(.Motion(motion))) }
+    }
+    sliders(s, mut v, [Param.KeySize, Param.KeyLinger], w)
+    note(mut v, "Position")
+    grid(s, mut v, .Keys, w)
+}

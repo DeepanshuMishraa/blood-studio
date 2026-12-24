@@ -87,7 +87,7 @@ fn Panel.title(p: Panel) -> str {
 }
 
 fn note(mut v: ui.View<Msg>, text: str) {
-    v.label_styled(text, type_of(mut v, dust(), 12.0, ui.FACE_MEDIUM))
+    v.label_styled(text, type_of(mut v, dust(), 12.0, typeface.MEDIUM))
 }
 
 fn zoom_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
@@ -103,6 +103,8 @@ fn zoom_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
             }
         }
         flip(mut v, "Follow the cursor", b.keyframe(s.side).focus is .None, .AutoFocus)
+        grid(s, mut v, .ZoomFocus, w)
+        hinge(s, mut v)
         note(mut v, "Easing")
         for e in cue.EASING_ALL { pill(mut v, e.label(), e.label(), b.easing == e, .Easing(e)) }
     } else {
@@ -114,7 +116,12 @@ fn zoom_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
         }
         if s.project.zoom.mode is .Auto { sliders(s, mut v, [Param.AutoZoomScale], w) }
     }
-    sliders(s, mut v, [Param.ZoomScale, Param.PosX, Param.PosY, Param.RotX, Param.RotY, Param.RotZ], w)
+    sliders(s, mut v, [Param.ZoomScale], w)
+    note(mut v, "Position")
+    grid(s, mut v, .ZoomPosition, w)
+    sliders(s, mut v, [Param.PosX, Param.PosY], w)
+    note(mut v, "Rotation")
+    sliders(s, mut v, [Param.RotX, Param.RotY, Param.RotZ], w)
 }
 
 fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
@@ -122,53 +129,124 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
     v.scroll(s.panel.title(), ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
         v.col("controls", ui.Box { w: .Fixed(width), h: .Hug, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
             if s.menu { clip_menu(s, mut v) }
-            v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, ui.FACE_BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
+            v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, typeface.BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
             match s.panel {
                 .Zoom => zoom_controls(s, mut v, w)
                 .Background => {
-                    sliders(s, mut v, [Param.Padding, Param.BgBlur, Param.BgNoise], w)
-                    if s.project.appearance.scene_shadow is .Some(_) { sliders(s, mut v, [Param.SceneShadowOpacity], w) }
+                    sliders(s, mut v, [Param.Padding], w)
+                    fill_controls(s, mut v, s.project.appearance.background.fill, false, w)
+                    sliders(s, mut v, [Param.BgBlur, Param.BgNoise], w)
+                    note(mut v, "Border")
+                    v.row("radii", ui.Box { gap: 5.0 }) { v =>
+                        for r in [0.0f32, 12.0, 30.0, 60.0] {
+                            pill(mut v, "${r}", "${r.to_u32()}", s.project.appearance.border.radius == r, .Set { param: .Radius, value: r, kind: .End })
+                        }
+                    }
+                    sliders(s, mut v, [Param.Radius, Param.BorderThickness], w)
+                    color_field(s, mut v, "Border color", .Border)
                 }
                 .Window => {
-                    note(mut v, "Border")
-                    sliders(s, mut v, [Param.Radius, Param.BorderThickness], w)
+                    device_controls(s, mut v)
                     note(mut v, "Shadow")
                     sliders(s, mut v, [Param.ShadowOpacity, Param.ShadowBlur], w)
+                    grid(s, mut v, .ShadowOffset, w)
                     note(mut v, "Browser frame")
                     for style in cue.BROWSER_CHROME_ALL {
-                        pill(mut v, "${style}", "${style}", s.project.appearance.browser.chrome == style, .Chrome(style))
+                        let label = match style {
+                            .None => "None", .Light => "Light", .Dark => "Dark", .Minimal => "Minimal",
+                            .Tabs => "Tabs", .Compact => "Compact", .Plain => "Plain", .Slate => "Slate"
+                        }
+                        pill(mut v, "chrome-${label}", label, s.project.appearance.browser.chrome == style, .Chrome(style))
                     }
                     sliders(s, mut v, [Param.BrowserSize], w)
+                    v.field("url", "URL", s.project.appearance.browser.url, ui.FieldSpec { style: field_style(mut v) }) { move value => .BrowserField { tab: false, value: move value } }
+                    v.field("tab", "Tab", s.project.appearance.browser.tab, ui.FieldSpec { style: field_style(mut v) }) { move value => .BrowserField { tab: true, value: move value } }
+                    shadow_controls(s, mut v, w)
                 }
                 .Cursor => {
                     flip(mut v, "Show cursor", s.project.cursor.visible, .Toggle(.Cursor))
                     sliders(s, mut v, [Param.CursorSize, Param.CursorRotate], w)
-                    flip(mut v, "Always use pointer", s.project.cursor.always_pointer, .Toggle(.Pointer))
-                    flip(mut v, "Hide when idle", s.project.cursor.hide_idle, .Toggle(.Idle))
+                    v.row("style", ui.Box { gap: 4.0 }) { v =>
+                        for shape in [cue.CursorShape.Pointer, cue.CursorShape.Circle, cue.CursorShape.Wedge] {
+                            let label = match shape { .Pointer => "Pointer", .Circle => "Circle", .Wedge => "Wedge" }
+                            pill(mut v, label, label, s.project.cursor.style == shape, .Look(.Cursor(shape)))
+                        }
+                    }
+                    flip(mut v, "Always use pointer cursor", s.project.cursor.always_pointer, .Toggle(.Pointer))
+                    flip(mut v, "Hide if not moving", s.project.cursor.hide_idle, .Toggle(.Idle))
                     flip(mut v, "Click ripple", s.project.cursor.click_ripple, .Toggle(.Ripple))
                     flip(mut v, "Click sound", s.project.cursor.click_sound is .Some(_), .Toggle(.Click))
-                    if s.project.cursor.click_sound is .Some(_) { sliders(s, mut v, [Param.ClickVolume], w) }
+                    if s.project.cursor.click_sound is .Some(click) {
+                        for sound in [cue.ClickSound.Mx, cue.ClickSound.Magic, cue.ClickSound.Plain] {
+                            let label = match sound { .Mx => "MX Master 4", .Magic => "Magic Mouse", .Plain => "Trackpad" }
+                            pill(mut v, label, label, click.sound == sound, .Look(.Click(sound)))
+                        }
+                        sliders(s, mut v, [Param.ClickVolume], w)
+                    }
                     flip(mut v, "Motion blur", s.project.cursor.motion_blur, .Toggle(.MotionBlur))
                     if s.project.cursor.motion_blur { sliders(s, mut v, [Param.MotionBlur], w) }
                     note(mut v, "Movement")
+                    movement(s, mut v, w)
                     sliders(s, mut v, [Param.Tilt, Param.Snappiness, Param.Drag, Param.Weight], w)
+                    pill(mut v, "reset", "Reset", false, .Look(.ResetMotion))
                 }
                 .Camera => {
                     let layout = s.project.camera.layout
+                    let variant = s.project.camera.layout_variant
                     let look = s.project.camera.look()
                     if s.layer() is .Some(i) {
                         layout = s.project.camera.clips[i].layout
+                        variant = s.project.camera.clips[i].variant
                         look = s.project.camera.clips[i].look ?? look
+                        note(mut v, "This layer only")
+                        pill(mut v, "match-video", "Match video", false, .Clip(.Match))
                     }
                     flip(mut v, "Show camera", look.visible, .Toggle(.Camera))
                     flip(mut v, "Mirror", look.mirror, .Toggle(.Mirror))
-                    for l in cue.CAMERA_LAYOUT_ALL { pill(mut v, "${l}", "${l}", layout == l, .Layout(l)) }
+                    for l in cue.CAMERA_LAYOUT_ALL {
+                        let name = match l {
+                            .Default => "Default"
+                            .Fullscreen => "Fullscreen"
+                            .Presenter => "Presenter"
+                            .ShortForm => "Short-form"
+                            .SplitScreen => "Split Screen"
+                        }
+                        pill(mut v, name, name, layout == l, .Layout(l))
+                    }
+                    let variants = layout.variants()
+                    for i in 0..variants.len() {
+                        pill(mut v, variants[i], variants[i], i == variant.to_u64(), .Look(.Variant(i.to_u8())))
+                    }
+                    note(mut v, "Shape")
+                    v.row("shapes", ui.Box { gap: 4.0 }) { v =>
+                        for shape in [cue.CameraShape.Square, cue.CameraShape.Wide, cue.CameraShape.Tall] {
+                            let label = match shape { .Square => "Square", .Wide => "Wide", .Tall => "Tall" }
+                            pill(mut v, label, label, look.shape == shape, .Look(.Shape(shape)))
+                        }
+                    }
                     sliders(s, mut v, [Param.CamSize, Param.CamPadding, Param.Roundness], w)
+                    grid(s, mut v, .CameraAnchor, w)
                     flip(mut v, "Hide during silence", s.project.camera.hide_during_silence, .Toggle(.Silence))
                     flip(mut v, "Shrink during zoom", s.project.camera.shrink_during_zoom is .Some(_), .Toggle(.Shrink))
                     if s.project.camera.shrink_during_zoom is .Some(_) { sliders(s, mut v, [Param.ShrinkSize], w) }
-                    if s.project.camera.border is .Some(_) { sliders(s, mut v, [Param.CamBorderThickness], w) }
-                    sliders(s, mut v, [Param.PopOut, Param.CamBgBlur, Param.EdgeSoftness, Param.EdgeInset], w)
+                    note(mut v, "Border")
+                    let names: [str; 4] = ["None", "Solid", "Retro", "Shimmer"]
+                    let preset: u8 = if s.project.camera.border is .Some(b) { b.preset } else { 0 }
+                    for i in 0..4 { pill(mut v, names[i], names[i], preset == i.to_u8(), .Look(.CameraBorder(i.to_u8()))) }
+                    if s.project.camera.border is .Some(_) {
+                        sliders(s, mut v, [Param.CamBorderThickness], w)
+                        color_field(s, mut v, "Border color", .CameraBorder)
+                    }
+                    note(mut v, "Style settings")
+                    for style in [cue.CameraStyle.Background, cue.CameraStyle.Cutout] {
+                        let label = if style is .Background { "Background" } else { "Cutout" }
+                        pill(mut v, label, label, s.project.camera.style == style, .Look(.CameraStyle(style)))
+                    }
+                    if s.project.camera.style is .Background {
+                        fill_controls(s, mut v, s.project.camera.removal.replacement, true, w)
+                        sliders(s, mut v, [Param.PopOut, Param.CamBgBlur], w)
+                    }
+                    sliders(s, mut v, [Param.EdgeSoftness, Param.EdgeInset], w)
                 }
                 .Sound => {
                     flip(mut v, "Master", s.project.audio.master.on, .Toggle(.Master))
@@ -189,34 +267,10 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     }
                     pill(mut v, "choose", "Choose music…", false, .Host(.PickMusic))
                 }
-                .Captions => {
-                    flip(mut v, "Show captions", s.project.captions.visible, .Toggle(.Captions))
-                    for t in cue.TEMPLATE_ALL { pill(mut v, t.name(), t.name(), s.project.captions.style == t.style(), .Template(t)) }
-                    sliders(s, mut v, [Param.CaptionSize, Param.CaptionRest, Param.CaptionShadow], w)
-                    flip(mut v, "Stroke", s.project.captions.style.stroke is .Some(_), .Toggle(.Stroke))
-                    if s.project.captions.style.stroke is .Some(_) { sliders(s, mut v, [Param.CaptionStroke], w) }
-                    flip(mut v, "Backdrop", s.project.captions.style.backdrop is .Some(_), .Toggle(.Backdrop))
-                    if s.project.captions.style.backdrop is .Some(_) { sliders(s, mut v, [Param.CaptionBg], w) }
-                }
-                .Keys => {
-                    flip(mut v, "Show keystrokes", s.project.keys.visible, .Toggle(.Keys))
-                    for p in cue.KEY_PRESET_ALL { pill(mut v, p.name(), p.name(), cue.KeyPreset.of(s.project.keys.style) == .Some(p), .Preset(p)) }
-                    flip(mut v, "Shortcuts only", s.project.keys.style.filter is .Shortcuts, .Toggle(.Shortcuts))
-                    flip(mut v, "Joined", s.project.keys.style.layout is .Joined, .Toggle(.Joined))
-                    sliders(s, mut v, [Param.KeySize, Param.KeyLinger], w)
-                }
-                .Pair => {
-                    if s.project.pair is .Some(p) {
-                        note(mut v, p.capture)
-                        sliders(s, mut v, [Param.PairGap, Param.PairMargin, Param.PairBalance, Param.PairSize, Param.PairX, Param.PairY], w)
-                    } else { note(mut v, "No paired capture") }
-                }
-                .Layout => {
-                    for preset in cue.ASPECT_PRESETS {
-                        let a = cue.AspectRatio { w: preset.w, h: preset.h }
-                        pill(mut v, "${preset.group}-${preset.label}", preset.label, s.project.appearance.aspect == a, .Aspect(a))
-                    }
-                }
+                .Captions => captions_panel(s, mut v, w)
+                .Keys => keys_panel(s, mut v, w)
+                .Pair => pair_panel(s, mut v, w)
+                .Layout => layout_panel(s, mut v, w)
             }
         }
     }
