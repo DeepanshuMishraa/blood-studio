@@ -1,0 +1,8 @@
+Package {
+    name: "speech"
+    ffi: Ffi {
+        symbols: ["dlopen", "dlsym", "dlclose", "LoadLibraryExW", "GetProcAddress", "FreeLibrary", "@indirect"]
+        linux: Link { libs: ["dl"] }
+        windows: Link { libs: ["kernel32"] }
+    }
+}

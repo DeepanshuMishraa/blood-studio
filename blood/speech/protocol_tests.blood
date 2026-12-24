@@ -1,0 +1,54 @@
+namespace speech
+
+test "Vosk utterances produce helper words in absolute seconds" {
+    let words: Vec<Word> = []
+    append_words(mut words, r#"{"text":"hello","result":[{"word":"hello","start":0.1,"end":0.36,"conf":0.7}]}"#)?
+    append_words(mut words, r#"{"text":""}"#)?
+    append_words(mut words, r#"{"text":"world","result":[{"word":"world","start":1.4,"end":1.8}]}"#)?
+    let data = transcript("en-US", words)
+    let root = std.json.Cursor.new(data)
+    assert root.field("event")?.as_str()? == "transcript"
+    assert root.field("locale")?.as_str()? == "en-US"
+    assert words.len() == 2 && words[1].start == 1.4 && words[1].end == 1.8
+    assert data.contains("\"text\":\"hello\"")
+    assert (try append_words(mut words, r#"{"text":"no timestamps"}"#)).is_err()
+    assert (try append_words(mut words, r#"{"result":[{"word":"test","start":3,"end":2}]}"#)).is_err()
+}
+
+test "partial words replace the current guess, finals settle it" {
+    let previous = ""
+    let partial = r#"{"partial":"hello"}"#
+    assert heard(mut previous, partial, false)? == .Some(r#"{"event":"heard","text":"hello","final":false}"#)
+    assert heard(mut previous, partial, false)?.is_none()
+    let final = heard(mut previous, r#"{"text":"hello [unk]"}"#, true)?
+    assert final == .Some(r#"{"event":"heard","text":"hello","final":true}"#)
+    assert previous.is_empty()
+    assert heard(mut previous, partial, false)?.is_some()
+    assert heard(mut previous, r#"{"partial":""}"#, false)?.is_some()
+    assert (try heard(mut previous, "bad", true)).is_err()
+}
+
+test "loading a relative speech DLL is refused" {
+    provide { std.Unsafe } {
+        provide { Native } {
+            assert (try load_library("local/libvosk.dll")).is_err()
+        }
+    }
+}
+
+@tag("integration")
+test "Vosk reports a missing model before starting capture" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Native } {
+            let .Some(library) = std.sys.Env.var("BLOOD_VOSK_LIBRARY") else { return }
+            let dir = std.r#test.TempDir.with_prefix("empty-model")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let message = try {
+                let decoder = open_decoder(dir.path(), library, .None)?
+                close_decoder(move decoder)
+                ""
+            } catch { e => e.message }
+            assert message.contains("BLOOD_VOSK_MODEL")
+        }
+    }
+}
