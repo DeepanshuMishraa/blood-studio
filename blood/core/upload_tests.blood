@@ -1,0 +1,87 @@
+namespace core
+
+test "kind follows the extension whatever its case" {
+    assert Upload.of("a/Shot.PNG") == .Some(.Image)
+    assert Upload.of("clip.MOV") == .Some(.Video)
+    assert Upload.of("notes.txt").is_none()
+    assert Upload.of("no-extension").is_none()
+}
+
+test "unsupported files are refused and named" {
+    provide { std.sys.Host } {
+        let .Err(e) = try Upload.import("/tmp/notes.txt") else { assert false; return }
+        assert e is .Unsupported(_)
+        assert e.message().contains("notes.txt")
+    }
+}
+
+priv fn solid(w: u32, h: u32, red: u8, blue: u8) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..w.to_u64() * h.to_u64() {
+        pixels.push(red)
+        pixels.push(40)
+        pixels.push(blue)
+        pixels.push(255)
+    }
+    image.Image { w, h, pixels }
+}
+
+test "uploads become projects" {
+    provide { std.sys.Host } {
+        if (try media.output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let tmp = std.r#test.TempDir.with_prefix("upload")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let patch = std.sys.EnvPatch.new().set("BLOOD_STUDIO_LIBRARY", tmp.join("library")?)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let jpg = tmp.join("Home screen.jpg")?
+            std.sys.Fs.write(jpg, image.jpeg_encode(solid(64, 48, 200, 40), 85)?)?
+            let dir = Upload.import(jpg)?
+            let p = load(dir)?
+            assert p.name == "Home screen"
+            assert p.source.kind is .Screenshot && p.source.width == 64 && p.source.height == 48
+            assert std.sys.Fs.exists(screenshot_file(dir))?
+            assert p.appearance.device.is_none()
+            delete(dir)?
+            let shot = tmp.join("Phone.png")?
+            std.sys.Fs.write(shot, image.png_encode(solid(393, 852, 40, 200))?)?
+            let phone = Upload.import(shot)?
+            assert load(phone)?.appearance.device is .Some(.IPhone18ProMax)
+            delete(phone)?
+            let mov = tmp.join("demo.mov")?
+            let encoder = if std.os.target() is .MacOs { "h264_videotoolbox" } else { "libx264" }
+            let cmd = media.command("ffmpeg", [
+                "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1",
+                "-f", "lavfi", "-i", "anullsrc=d=1", "-c:v", encoder, "-c:a", "aac", mov.clone(),
+            ])
+            assert media.output(cmd)?.status is .Code(0)
+            let video = Upload.import(mov)?
+            let clip = load(video)?
+            assert clip.name == "demo"
+            assert clip.source.kind is .Recording
+            assert clip.source.width == 320 && clip.source.height == 240
+            assert clip.source.has_system_audio && !clip.source.has_mic
+            assert clip.zoom.mode is .Manual
+            assert clip.zoom.blocks.is_empty()
+            assert !std.sys.Fs.exists(cursor_file(video))?
+            delete(video)?
+        }
+    }
+}
+
+test "failed imports never remove a simultaneous capture or the original" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Fixed } {
+        let tmp = std.r#test.TempDir.with_prefix("collision")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let patch = std.sys.EnvPatch.new().set("BLOOD_STUDIO_LIBRARY", tmp.join("library")?)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let dir = new_capture_dir(.Screenshot)?
+            let p = import_screenshot(dir, 800, 600, .Bare)?
+            let damaged = tmp.join("bad.png")?
+            std.sys.write_text(damaged, "bad")?
+            assert (try Upload.import(damaged)) is .Err(.Unreadable { .. })
+            assert load(dir)? == p
+            assert std.sys.Fs.read_text(damaged)? == "bad"
+            assert std.sys.Fs.list(root())?.len() == 1
+        }
+    }
+}

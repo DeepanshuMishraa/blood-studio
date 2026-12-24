@@ -1,0 +1,52 @@
+namespace core
+
+priv const PHONE_LOG: str = r#"{"meta":{"points_w":400.0,"points_h":800.0,"has_system_audio":true},"events":[],"activity":[{"t":2.0,"a":0.02,"x":0.5,"y":0.25,"w":0.1,"h":0.1}]}"#
+
+test "phone activity becomes pointer events" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("phone")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = cursor_file(dir.path())
+        std.sys.write_text(path, PHONE_LOG)?
+        let audio = write_phone_touches(dir.path())?
+        assert audio == PhoneAudio { device: true, mic: false }
+        let bytes = std.sys.Fs.read(path)?
+        let log = std.json.decode_bytes<cue.CursorLog>(bytes)?
+        let down = log.events.find { e => e.k is .Down }
+        assert down is .Some(e) && e.x == 200.0 && e.y == 200.0
+        assert std.json.decode_bytes<PhoneLog>(bytes)?.activity.len() == 1
+    }
+}
+
+test "a malformed pointer track leaves keys and recording metadata readable" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("rec")?
+        std.sys.write_text(cursor_file("rec"), r#"{"meta":{"points_w":800,"points_h":640,"has_camera":true,"camera_offset":0.2},"events":"bad","keys":[{"k":"down","t":0.25,"code":5,"key":"v"}]}"#)?
+        let log = recording_log("rec")
+        assert log.meta is .Some(meta) && meta.points_w == 800.0 && meta.has_camera
+        assert log.events.is_empty()
+        assert log.keys is .Some(keys) && keys.len() == 1
+    }
+}
+
+test "recording import probes real media and preserves click and key tracks" {
+    provide { std.sys.Host } {
+        if (try media.output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let tmp = std.r#test.TempDir.with_prefix("recording")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let cmd = media.command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=s=320x240:d=4:r=30", "-c:v", "mpeg4", screen_video(dir)])
+        assert media.output(cmd)?.status is .Code(0)
+        std.sys.write_text(cursor_file(dir), r#"{"meta":{"points_w":320,"points_h":240,"camera_offset":0.3,"has_camera":true},"events":[{"k":"down","t":2.0,"x":80,"y":40}],"keys":[{"k":"down","t":0.5,"code":5,"key":"v"}]}"#)?
+        let p = import_recording(dir, false, false, .Bare)?
+        assert p.source.width == 320 && p.source.height == 240 && p.source.duration == 4.0
+        assert !p.source.has_camera && p.source.camera_offset == 0.3
+        assert !p.zoom.blocks.is_empty() && p.keys.presses.len() == 1 && p.keys.capture is .Recorded
+        assert load(dir)? == p
+        std.sys.write_text(cursor_file(dir), PHONE_LOG)?
+        let phone = import_phone_recording(dir)?
+        assert !phone.cursor.visible && phone.cursor.style is .Circle
+        assert !phone.source.has_system_audio && !phone.source.has_mic
+        assert !phone.zoom.blocks.is_empty() && load(dir)? == phone
+    }
+}
