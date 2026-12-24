@@ -36,19 +36,55 @@ test "loading a relative speech DLL is refused" {
     }
 }
 
-@tag("integration")
-test "Vosk reports a missing model before starting capture" {
+test "Vosk reports a missing library or model before starting capture" {
     provide { std.Unsafe } {
         provide { std.sys.Host, Native } {
-            let .Some(library) = std.sys.Env.var("BLOOD_VOSK_LIBRARY") else { return }
             let dir = std.r#test.TempDir.with_prefix("empty-model")?
             defer std.r#test.TempDir.close_quiet(move dir)
+            let installed = std.sys.Env.var("BLOOD_VOSK_LIBRARY")
+            let library = installed ?? std.path.join(dir.path(), "missing-libvosk.dll")
             let message = try {
                 let decoder = open_decoder(dir.path(), library, .None)?
                 close_decoder(move decoder)
                 ""
             } catch { e => e.message }
-            assert message.contains("BLOOD_VOSK_MODEL")
+            let expected = if installed.is_some() { "BLOOD_VOSK_MODEL" } else { "BLOOD_VOSK_LIBRARY" }
+            assert message.contains(expected)
         }
     }
+}
+
+test "FFmpeg uses explicit mic IDs and restricts transcription to local files" {
+    let linux = ffmpeg(false, .Some("alsa_input.usb-test.analog-stereo"), "")?
+    assert linux.args.contains("pulse") && linux.args.contains("alsa_input.usb-test.analog-stereo")
+    let windows = ffmpeg(true, .Some("Studio Mic (USB Audio)"), "")?
+    assert windows.args.contains("dshow") && windows.args.contains("audio=Studio Mic (USB Audio)")
+    assert (try ffmpeg(true, .Some("mic:video=camera"), "")).is_err()
+    assert (try ffmpeg(false, .Some("speaker.monitor"), "")).is_err()
+    let local = ffmpeg(false, .None, "example input.wav")?
+    assert local.args.contains("-protocol_whitelist") && local.args.contains("file")
+    assert local.args.contains("file:example input.wav")
+    assert local.args.contains("16000") && local.args.contains("s16le")
+}
+
+test "missing microphone and a closed listener never launch a capture" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Native } {
+            assert (try listen(.None, .None, .None, { => false })).is_err()
+            listen(.Some("fixture"), .None, .None, { => true })?
+            let dir = std.r#test.TempDir.with_prefix("speech-input")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            assert (try transcribe(dir.path(), .None)).is_err()
+        }
+    }
+}
+
+test "transcription progress is a bounded helper event" {
+    let data = progress(0.35)
+    let event = std.json.Cursor.new(data)
+    assert event.field("event")?.as_str()? == "progress"
+    assert event.field("stage")?.as_str()? == "transcribe"
+    assert event.field("fraction")?.as_f64()? == 0.35
+    assert progress(-1.0) == progress(0.0)
+    assert progress(1.5) == progress(1.0)
 }
