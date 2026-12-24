@@ -38,7 +38,7 @@ pub fn click_sound_files(sound: cue.ClickSound) -> (str, str) {
 
 priv fn decode_sound(assets: gfx.Resources, name: str) -> Vec<f32> needs { std.sys.Process } fails { ExportError } {
     let cmd = media.command("ffmpeg", ["-v", "error", "-i", assets.path("sounds/$name"), "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])
-    let out = std.sys.run_bytes(cmd, 16777216) catch { e => fail ExportError.Media(.Spawn { tool: "ffmpeg", source: e }) }
+    let out = media.output_bytes(cmd, 16777216) catch { e => fail ExportError.Media(e) }
     if out.status != .Code(0) || out.stdout.is_empty() || out.truncated {
         fail ExportError.Encoder("Could not decode the click sound $name. Check the app's sound files or turn off click sounds.")
     }

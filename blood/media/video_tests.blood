@@ -1,5 +1,22 @@
 namespace media
 
+test "Finder-launched media tools try Homebrew before PATH without rerunning a failed process" {
+    let cmd = command("ffprobe", ["-i", "capture name.mp4"])
+    let attempts: Vec<str> = []
+    let status = launch<i32>(cmd, true, { c =>
+        attempts.push(c.program.clone())
+        if c.program == "/usr/local/bin/ffprobe" && c.args == cmd.args { .Ok(1) }
+        else { .Err(std.sys.io(.NotFound, c.program)) }
+    })?
+    assert status == 1 && attempts.len() == 2
+    assert attempts[0] == "/opt/homebrew/bin/ffprobe" && attempts[1] == "/usr/local/bin/ffprobe"
+    let missing = try launch<i32>(cmd, true, { c => .Err(std.sys.io(.NotFound, c.program)) })
+    assert missing is .Err(.FfmpegMissing)
+    let other = command("cue-helper", ["list"])
+    let helper = try launch<i32>(other, true, { c => .Err(std.sys.io(.NotFound, c.program)) })
+    assert helper is .Err(.HelperMissing("cue-helper"))
+}
+
 test "colorimetry mirrors ffmpeg defaults" {
     assert Colorimetry.from_stream("yuv420p", "bt709", "tv") == .Some(.Bt709)
     assert Colorimetry.from_stream("yuv420p", "unknown", "tv") == .Some(.Bt601)

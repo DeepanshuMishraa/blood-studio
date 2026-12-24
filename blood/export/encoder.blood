@@ -62,10 +62,7 @@ pub fn Encoder.start(dir: str, p: cue.Project, settings: VideoSettings, out: str
     let pixels = w.to_u64() * h.to_u64()
     if pixels > 0x3fffffffu64 { fail ExportError.Compose("invalid canvas size") }
     let expected = if settings.format is .Mp4 { pixels + pixels / 2 } else { pixels * 4 }
-    let child = std.sys.spawn_io(cmd, opts) catch { e => {
-        if e.kind is .NotFound { fail ExportError.Media(.FfmpegMissing) }
-        fail ExportError.Media(.Spawn { tool: "ffmpeg", source: e })
-    } }
+    let child = media.spawn_with(cmd, opts) catch { e => fail ExportError.Media(e) }
     Encoder { child: move child, expected, diagnostic: std.bytes.Bytes.new(), temp, dest: out.clone() }
 }
 
