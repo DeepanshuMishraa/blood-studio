@@ -1,0 +1,51 @@
+namespace render
+
+priv fn stretch(base: gfx.Pixmap, over: gfx.Pixmap) -> gfx.Transform {
+    gfx.Transform { sx: base.w.to_f32() / over.w.to_f32(), sy: base.h.to_f32() / over.h.to_f32() }
+}
+
+/// Cross-dissolve two decoded images, stretching the second to the first if needed.
+pub fn dissolve(base: gfx.Pixmap, over: gfx.Pixmap, opacity: f32) -> gfx.Pixmap {
+    let out = base.clone()
+    if base.w == over.w && base.h == over.h {
+        stamp(mut out, over, 0, 0, opacity, .None)
+    } else {
+        out.draw_pixmap(0, 0, over, gfx.PixmapPaint { opacity, quality: .Bilinear }, stretch(base, over), .None)
+    }
+    out
+}
+
+// Match the rounded fixed-point source-over used for integral, unscaled overlays.
+@inline
+priv fn div255(n: u32) -> u32 { (n + 255) >> 8 }
+
+priv fn stamp(mut dst: gfx.Pixmap, src: gfx.Pixmap, x: i32, y: i32, opacity: f32, mask: Option<view gfx.Mask>) {
+    let dw = dst.w.to_u64()
+    let sw = src.w.to_u64()
+    let a = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32()
+    if a == 0 { return }
+    let left = std.num.max(x.to_i64(), 0).to_u64()
+    let top = std.num.max(y.to_i64(), 0).to_u64()
+    let right = std.num.min(dst.w.to_i64(), x.to_i64() + src.w.to_i64())
+    let bottom = std.num.min(dst.h.to_i64(), y.to_i64() + src.h.to_i64())
+    if right <= left.to_i64() || bottom <= top.to_i64() { return }
+    let off_x = (left.to_i64() - x.to_i64()).to_u64()
+    let d = dst.px.view_of_mut()
+    let s = src.px.view_of()
+    for yy in top..bottom.to_u64() {
+        let row = (yy.to_i64() - y.to_i64()).to_u64() * sw + off_x
+        for xx in left..right.to_u64() {
+            let si = (row + xx - left) * 4
+            let di = yy * dw + xx
+            if s[si + 3] == 0 { continue }
+            let m: u32 = if mask is .Some(clip) { clip.px[di].to_u32() } else { 255 }
+            if m == 0 { continue }
+            let inv = 255 - div255(div255(s[si + 3].to_u32() * a) * m)
+            for c in 0..4 {
+                let v = div255(div255(s[si + c].to_u32() * a) * m)
+                let j = di * 4 + c
+                d[j] = std.num.min(v + div255(d[j].to_u32() * inv), 255).to_u8()
+            }
+        }
+    }
+}
