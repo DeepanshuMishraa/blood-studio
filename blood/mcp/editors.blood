@@ -117,7 +117,9 @@ pub fn capture_delete<A: Editors + ?Discard>(mut app: A, mut index: core.Index, 
     }
     let dir = required_dir(command)?
     let captures = index.scan(app.library())
-    if captures.find_index({ c => c.dir == dir }).is_none() {
+    if captures.find_index({ c => c.dir == dir }).is_none() ||
+        !((try std.sys.Fs.lstat(dir)) is .Ok(meta) && meta.kind is .Dir) ||
+        !((try std.sys.Fs.lstat(core.project_path(dir))) is .Ok(file) && file.kind is .File) {
         fail error("Could not delete the capture: not a capture folder in the library.")
     }
     core.delete(dir) catch { e => fail error("Could not delete the capture: $e") }

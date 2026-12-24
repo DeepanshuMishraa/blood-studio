@@ -1,8 +1,10 @@
 namespace mcp
 
 pub fn bind(port: u16 = DEFAULT_PORT) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    http.listen(port) catch {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) catch {
         e => {
+            // An existing SO_EXCLUSIVEADDRUSE bind can also report WSAEACCES.
+            if std.os.target() is .Windows && e.kind is .Denied { return http.listen(0)? }
             if e.kind is .Other { code } {
                 if code == std.os.EADDRINUSE { return http.listen(0)? }
             }

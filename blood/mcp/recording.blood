@@ -1,0 +1,131 @@
+namespace mcp
+
+priv struct ActiveRecording {
+    id: str
+    dir: str
+    target: str
+    started: u64
+    paused: bool = false
+    system_audio: bool
+    mic: bool
+    framing: cue.Framing
+    recording: media.Recording
+}
+
+pub struct Recorder {
+    priv active: Option<ActiveRecording> = .None
+}
+
+pub fn Recorder.new() -> Recorder { Recorder {} }
+
+priv fn put(mut slot: Recorder, move active: ActiveRecording)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let previous = std.mem.replace(mut slot.active, .Some(move active))
+    Recorder.close(Recorder { active: move previous })
+}
+
+priv fn unique_id() -> str needs { std.sys.Random } fails { Error } {
+    let id = std.Uuid.v4() catch { e => fail error(e.message()) }
+    id.text().replace("-", "")
+}
+
+pub fn Recorder.start(mut slot: Recorder, args: std.json.Value) -> Output
+    needs { core.Desktop, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Unix, std.sys.Fs }
+    fails { Error } {
+    if slot.active.is_some() { fail error("A recording is already running. Stop it before starting another.") }
+    let target = resolve_target(args)?
+    let opts = media.RecordOptions {
+        camera: field(args, "camera").as_str(), mic: field(args, "mic").as_str(), system_audio: boolean(args, "system_audio"),
+        keys: boolean(args, "keys"), fps: integer(args, "fps", 60).to_u32()
+    }
+    let id = unique_id()?
+    let dir = core.new_capture_dir(.Recording) catch { e => fail error("Could not create the recording folder: $e") }
+    let recording = media.Recording.start(target, dir, opts) catch { e => fail error(e.message()) }
+    let active = ActiveRecording {
+        id: id.clone(), dir: dir.clone(), target: target.spec(), started: std.sys.Clock.now(),
+        system_audio: opts.system_audio, mic: opts.mic.is_some(), framing: target.framing(), recording: move recording
+    }
+    put(mut slot, move active)
+    let out = std.json.object()
+    out.push("dir", json(dir)?)
+    out.push("ok", json(true)?)
+    out.push("recording_id", json(id)?)
+    Output { value: out.finish() }
+}
+
+priv fn details(slot: Recorder, include_flag: bool) -> std.json.Value needs { std.sys.Clock } fails { Error } {
+    let out = std.json.object()
+    if include_flag { out.push("recording", json(slot.active.is_some())?) }
+    if slot.active is .Some(active) {
+        let elapsed = (std.sys.Clock.now() - active.started).to_f64() / 1_000_000_000.0
+        out.push("dir", json(active.dir)?)
+        out.push("elapsed_secs", json(elapsed)?)
+        out.push("id", json(active.id)?)
+        out.push("paused", json(active.paused)?)
+        out.push("target", json(active.target)?)
+    } else if !include_flag { return .Null }
+    out.finish()
+}
+
+pub fn Recorder.status(slot: Recorder) -> Output needs { std.sys.Clock } fails { Error } {
+    Output { value: details(slot, true)? }
+}
+
+pub fn Recorder.pause(mut slot: Recorder, paused: bool) -> Output
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Error } {
+    let .Some(active) = move std.mem.replace(mut slot.active, .None) else { fail error("No recording is running.") }
+    let change = if paused { try active.recording.pause() } else { try active.recording.resume() }
+    if change.is_ok() { active.paused = paused }
+    put(mut slot, move active)
+    if change is .Err(e) { fail error(e.message()) }
+    let out = std.json.object()
+    out.push("ok", json(true)?)
+    out.push("paused", json(paused)?)
+    Output { value: out.finish() }
+}
+
+priv fn finish_recording(move active: ActiveRecording) -> cue.Project
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Error } {
+    let dir = media.Recording.stop(move active.recording) catch { e => fail error(e.message()) }
+    try {
+        if active.framing is .Phone { core.import_phone_recording(dir)? }
+        else { core.import_recording(dir, active.system_audio, active.mic, active.framing)? }
+    } catch {
+        media.MediaError.Io(e) => fail error("${e}"),
+        e => fail error(e.message())
+    }
+}
+
+pub fn Recorder.stop<A: Editors + ?Discard>(mut slot: Recorder, mut app: A, args: std.json.Value) -> Output
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Error } {
+    let .Some(active) = move std.mem.replace(mut slot.active, .None) else { fail error("No recording is running.") }
+    let dir = active.dir.clone()
+    let project = finish_recording(move active)?
+    let out = std.json.object()
+    out.push("dir", json(dir)?)
+    out.push("ok", json(true)?)
+    out.push("project", json(project)?)
+    if boolean(args, "open_editor", true) { app.open(dir, move project) }
+    Output { value: out.finish() }
+}
+
+pub fn Recorder.close(move slot: Recorder) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    match move slot.active {
+        .Some(active) => { let _ = (try finish_recording(move active)).ok() },
+        .None => ()
+    }
+}
+
+pub fn app_status<A: Editors + ?Discard>(app: A, slot: Recorder, port: u16, jobs_running: u64) -> Output
+    needs { std.sys.Clock } fails { Error } {
+    let out = std.json.object()
+    out.push("active_editor", json(app.active())?)
+    out.push("editor_count", json(app.editor_count())?)
+    out.push("jobs_running", json(jobs_running)?)
+    out.push("library_root", json(app.library())?)
+    out.push("pid", json(std.os.current_pid())?)
+    out.push("port", json(port)?)
+    out.push("recording", details(slot, false)?)
+    out.push("version", json(VERSION)?)
+    Output { value: out.finish() }
+}
