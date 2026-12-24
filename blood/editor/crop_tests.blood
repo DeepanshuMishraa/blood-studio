@@ -1,0 +1,52 @@
+namespace editorui
+
+priv fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.0001 }
+priv fn inside(r: cue.CropRect) -> bool {
+    r.x >= -0.0001 && r.y >= -0.0001 && r.x + r.w <= 1.0001 && r.y + r.h <= 1.0001
+}
+
+test "corner drag keeps ratio and opposite corner" {
+    let old = cue.CropRect { x: 0.2, y: 0.2, w: 0.4, h: 0.4 }
+    let dragged = cue.CropRect { x: 0.2, y: 0.2, w: 0.5, h: 0.3 }
+    let r = lock_aspect(dragged, .SE, 1.0, old)
+    assert close(r.w / r.h, 1.0)
+    assert close(r.x, 0.2) && close(r.y, 0.2)
+    assert inside(r)
+}
+
+test "north west drag stays anchored bottom right" {
+    let old = cue.CropRect { x: 0.3, y: 0.3, w: 0.4, h: 0.4 }
+    let dragged = cue.CropRect { x: 0.0, y: 0.25, w: 0.7, h: 0.45 }
+    let r = lock_aspect(dragged, .NW, 2.0, old)
+    assert close(r.w / r.h, 2.0)
+    assert close(r.x + r.w, 0.7) && close(r.y + r.h, 0.7)
+    assert inside(r)
+}
+
+test "locked rect never leaves the image" {
+    let ratios: [f32; 4] = [0.5, 1.0, 1.7, 3.0]
+    let old = cue.CropRect { x: 0.1, y: 0.15, w: 0.6, h: 0.5 }
+    for handle in [CropHandle.N, CropHandle.S, CropHandle.E, CropHandle.W, CropHandle.NE, CropHandle.NW, CropHandle.SE, CropHandle.SW] {
+        for k in ratios {
+            let r = lock_aspect(FULL_CROP, handle, k, old)
+            assert inside(r)
+            assert close(r.w / r.h, k)
+        }
+    }
+}
+
+test "crop cancel is non-destructive and applying a crop is one undo" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Crop, mut cmds)
+    on(mut s, .CropAspect(.Square), mut cmds)
+    on(mut s, .Crop, mut cmds)
+    assert !s.history.can_undo() && s.project.appearance.crop is .None
+    on(mut s, .Crop, mut cmds)
+    on(mut s, .CropAspect(.Square), mut cmds)
+    on(mut s, .CropSave, mut cmds)
+    let .Some(crop) = s.project.appearance.crop else { assert false; return }
+    assert close(crop.w, 1080.0 / 1920.0) && close(crop.h, 1.0)
+    on(mut s, .Undo, mut cmds)
+    assert s.project.appearance.crop is .None
+}

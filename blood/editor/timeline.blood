@@ -13,6 +13,7 @@ pub struct TrackEvent {
     end: f64
 }
 
+@derive(Copy)
 pub struct Track {
     pub scroll: f32 = 0.0
     pub pps: f32 = 0.0
