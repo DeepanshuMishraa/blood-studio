@@ -6,6 +6,37 @@ priv linear struct Output {
     priv path: str
 }
 
+priv linear struct Files {
+    priv screen: Output
+    priv camera: Option<Output>
+}
+
+priv fn stage_files(path: str, camera: bool) -> Files needs { Native } fails { Error } {
+    let screen = stage(path)?
+    errdefer discard(move screen)
+    let second: Option<Output> = if camera {
+        let sibling = std.path.join(std.path.parent(path) ?? "", "camera.mp4")
+        if path == sibling { fail Error { message: "Use a separate screen.mp4 path for the screen recording." } }
+        .Some(stage(sibling)?)
+    } else { .None }
+    Files { screen: move screen, camera: move second }
+}
+
+priv fn discard_files(move files: Files) needs { Native } {
+    let Files { screen, camera } = move files
+    discard(move screen)
+    if move camera is .Some(file) { discard(move file) }
+}
+
+priv fn publish_files(move files: Files) needs { Native } fails { Error } {
+    let Files { screen, camera } = move files
+    if move camera is .Some(file) {
+        errdefer discard(move screen)
+        publish(move file)?
+    }
+    publish(move screen)?
+}
+
 priv fn stage(path: str) -> Output needs { Native } fails { Error } {
     if path.is_empty() || path.contains("\0") { fail Error { message: "Invalid output filename." } }
     let name = std.bytes.of_str("$path.XXXXXX\0")
