@@ -92,3 +92,42 @@ test "caption shadow follows alpha and preserves original text colors" {
     let before = reveal_words(.Single, 3, 0)
     assert before.first == 0 && before.end == 1 && before.active.is_none()
 }
+
+priv fn key_group() -> cue.Shown {
+    cue.Shown { caps: ["⌘", "⇧", "K"], start: 0.0, end: 2.0, enter: 0.0, held: 0.5 }
+}
+
+test "every_preset_draws_caps_where_it_is_placed" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        for preset in cue.KEY_PRESET_ALL {
+            let pm = solid(640, 360, 0x5a78a0)?
+            let before = pm.clone()
+            draw_shown(mut pm, fonts, preset.style(), key_group(), 0.6)
+            let low: u64 = 250 * 640 * 4
+            let high: u64 = 120 * 640 * 4
+            assert pm.px[low..pm.px.len()] != before.px[low..before.px.len()]
+            assert pm.px[0..high] == before.px[0..high]
+        }
+    }
+}
+
+test "nothing_before_it_enters_and_after_it_leaves" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        let style = cue.KeyPreset.Keycap.style()
+        let group = key_group()
+        group.end = 0.5 + style.linger.to_f64()
+        let pm = gfx.Pixmap.new(320, 180).get()?
+        draw_shown(mut pm, fonts, style, group, group.end)
+        for b in pm.px { assert b == 0 }
+    }
+}
+
+test "symbols_have_a_face" {
+    provide { std.sys.Host } {
+        let fonts = gfx.Fonts.load()
+        let .Some(main) = regular(fonts) else { fail NotFound {} }
+        for ch in "⌘⇧⌥⌃⏎⌫".chars() { assert fonts.face_for(main, ch).lookup_glyph_index(ch) != 0 }
+    }
+}
