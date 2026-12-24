@@ -1,0 +1,146 @@
+namespace preview
+
+pub fn Gathered.with_inputs<R>(g: Gathered, draw: render.Inputs -> R) -> R {
+    g.screen.with { screen =>
+        if g.camera is .Some(cam) {
+            cam.with { camera =>
+                if g.mask is .Some(m) {
+                    m.with { mask => draw(render.Inputs { screen: .Some(screen), camera: .Some(camera), mask: .Some(mask) }) }
+                } else {
+                    draw(render.Inputs { screen: .Some(screen), camera: .Some(camera) })
+                }
+            }
+        } else {
+            draw(render.Inputs { screen: .Some(screen) })
+        }
+    }
+}
+
+pub struct PairState {
+    pub snapshot: Snapshot
+    priv session: Session
+    priv stamp: std.time.Timestamp
+    priv decode_max_w: u32
+}
+
+pub fn PairState.load(dir: str, name: str, decode_max_w: u32) -> PairState needs { std.sys.Fs, std.sys.Process } fails { core.PairError } {
+    let meta = std.sys.Fs.stat(core.project_path(dir)) catch { _ => fail core.PairError.Missing(name.clone()) }
+    let p = core.load(dir) catch { e => fail core.PairError.Unreadable(e.message.clone()) }
+    p.pair = .None
+    p.sanitize()
+    let snapshot = Snapshot.new(p)
+    let session = Session.new(dir, p.source, decode_max_w, 0)
+    session.prepare(snapshot, 0)
+    PairState { snapshot, session: move session, stamp: meta.modified, decode_max_w }
+}
+
+pub fn PairState.close(move state: PairState) needs { std.sys.Fs, std.sys.Process } {
+    Session.close(move state.session)
+}
+
+pub fn close_pair(move paired: Option<PairState>) needs { std.sys.Fs, std.sys.Process } {
+    match move paired { .Some(state) => PairState.close(move state), .None => () }
+}
+
+pub fn PairState.gather(mut state: PairState, renderer: render.Renderer, pair: cue.Pair, t: f64) -> Gathered needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { core.PairError } {
+    let pt = cue.Pair.time_in(pair, t, state.snapshot.project.out_duration())
+    state.session.gather(renderer, state.snapshot, pt) catch { e => fail core.PairError.Unreadable(e.message.clone()) }
+}
+
+pub struct State {
+    priv root: str
+    priv host: Option<Session> = .None
+    priv pair: Option<PairState> = .None
+    priv project: Option<cue.Project> = .None
+    priv size: (u32, u32)
+    priv reuse: render.FrameReuse
+}
+
+pub fn State.at(root: str) -> State { State { root: root.clone(), reuse: render.FrameReuse.new(), size: (0, 0) } }
+pub fn State.new() -> State needs { std.sys.Env } { State.at(core.root()) }
+
+pub fn State.close(move state: State) needs { std.sys.Fs, std.sys.Process } {
+    close_session(move state.host)
+    close_pair(move state.pair)
+}
+
+pub fn State.click_times(state: State) -> Option<Vec<f64>> {
+    if state.host is .Some(session) && session.tracks.cursor is .Some(cursor) {
+        return .Some([click.t for click in cursor.clicks])
+    }
+    .None
+}
+
+priv fn gather_host(mut state: State, renderer: render.Renderer, req: Request) -> Gathered needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { PreviewError } {
+    let source = req.snapshot.project.source
+    let width = std.num.max(std.num.min(source.width, req.decode_max_w), 2)
+    let fresh = state.host is .Some(s) && s.dir == req.dir && s.source == source && s.decode_width == width
+    if !fresh {
+        close_session(std.mem.replace(mut state.host, .None))
+        state.project = .None
+    }
+    let host = match move std.mem.replace(mut state.host, .None) {
+        .Some(session) => move session
+        .None => Session.new(req.dir, source, req.decode_max_w, 0)
+    }
+    if !(state.project is .Some(last) && last == req.snapshot.project) {
+        state.project = .Some(req.snapshot.project.clone())
+        state.reuse = render.FrameReuse.new()
+    }
+    if state.size != req.size {
+        state.size = req.size
+        state.reuse = render.FrameReuse.new()
+    }
+    host.prepare(req.snapshot, req.mask_rev)
+    let result = try host.gather(renderer, req.snapshot, req.t)
+    close_session(std.mem.replace(mut state.host, .Some(move host)))
+    match move result {
+        .Ok(g) => move g
+        .Err(e) => { state.reuse = render.FrameReuse.new(); fail e }
+    }
+}
+
+priv fn gather_other(mut state: State, renderer: render.Renderer, req: Request) -> Option<Gathered> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(pair) = req.snapshot.project.pair else {
+        close_pair(std.mem.replace(mut state.pair, .None))
+        return .None
+    }
+    let dir = std.path.join_in(std.path.host_flavor(), state.root, pair.capture)
+    let stamp = (try std.sys.Fs.stat(core.project_path(dir))).ok()?.modified
+    let fresh = state.pair is .Some(side) && side.session.dir == dir && side.stamp == stamp && side.decode_max_w == req.decode_max_w
+    if !fresh { close_pair(std.mem.replace(mut state.pair, .None)) }
+    let side = match move std.mem.replace(mut state.pair, .None) {
+        .Some(old) => move old
+        .None => match move (try PairState.load(dir, pair.capture, req.decode_max_w)) {
+            .Ok(new) => move new
+            .Err(_) => return .None
+        }
+    }
+    let other = match move (try side.gather(renderer, pair, req.t)) {
+        .Ok(g) => Option.Some(move g)
+        .Err(_) => Option<Gathered>.None
+    }
+    close_pair(std.mem.replace(mut state.pair, .Some(move side)))
+    move other
+}
+
+pub fn State.draw(mut state: State, renderer: render.Renderer, req: Request, compose: (cue.Project, (u32, u32), Gathered, Option<PairState>, Option<Gathered>) -> Option<gfx.Pixmap>) -> Update needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { PreviewError } {
+    let host = gather_host(mut state, renderer, req)?
+    defer Gathered.release(move host)
+    let p: view cue.Project = req.snapshot.project
+    if state.reuse.repeated(p, host.screen_id, host.scene) { return .Unchanged }
+    let other = gather_other(mut state, renderer, req)
+    defer release_gathered(move other)
+    let .Some(pm) = compose(p, req.size, host, state.pair, other) else {
+        state.reuse = render.FrameReuse.new()
+        fail PreviewError { message: "Could not allocate the preview canvas." }
+    }
+    let i = 0u64
+    while i < pm.px.len() {
+        let r = pm.px[i]
+        pm.px[i] = pm.px[i + 2]
+        pm.px[i + 2] = r
+        i += 4
+    }
+    .Draw(Frame { w: pm.w, h: pm.h, bgra: move pm.px })
+}
