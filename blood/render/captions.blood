@@ -1,0 +1,153 @@
+namespace render
+
+priv fn regular(fonts: gfx.Fonts) -> Option<view gfx.Font> {
+    if fonts.regular is .Some(f) { return .Some(f) }
+    .None
+}
+
+pub fn caption_face(fonts: gfx.Fonts, face: cue.CaptionFont) -> Option<view gfx.Font> {
+    match face {
+        .Simple => {},
+        .Bold => if fonts.bold is .Some(f) { return .Some(f) },
+        .Mono => if fonts.mono is .Some(f) { return .Some(f) },
+        .Serif => if fonts.serif is .Some(f) { return .Some(f) },
+        .Hand => if fonts.hand is .Some(f) { return .Some(f) },
+    }
+    regular(fonts)
+}
+
+pub fn text_font(fonts: gfx.Fonts, face: cue.TextFace) -> Option<view gfx.Font> {
+    match face {
+        .Simple => {},
+        .Bold => if fonts.bold is .Some(f) { return .Some(f) },
+        .Mono => if fonts.mono is .Some(f) { return .Some(f) },
+        .Rounded => if fonts.rounded is .Some(f) { return .Some(f) },
+    }
+    regular(fonts)
+}
+
+pub fn Renderer.text_box_norm(r: Renderer, face: cue.TextFace, backdrop: cue.TextBackdrop, text: str,
+    size: f32, aspect: f32) -> Option<(f32, f32)> {
+    r.fonts.with { fonts =>
+        let .Some(f) = text_font(fonts, face) else { return .None }
+        let b = gfx.TextBox.measure(f, text, size, backdrop)
+        let nw: f32 = if aspect >= 1.0 { 1.0 / aspect } else { 1.0 }
+        let nh: f32 = if aspect >= 1.0 { 1.0 } else { aspect }
+        .Some((b.w / 1080.0 * nw, b.h / 1080.0 * nh))
+    }
+}
+
+priv struct CaptionLayer {
+    size: (u32, u32)
+    style: cue.CaptionStyle
+    line: cue.Line
+    active: Option<u64>
+    bounds: gfx.R
+    origin: (i32, i32)
+    shadow: Option<(gfx.Pixmap, i32)>
+    text: gfx.Pixmap
+}
+
+priv fn stroke_text(mut pm: gfx.Pixmap, font: gfx.Font, text: str, x: f32, y: f32, px: f32, width: f32, c: cue.Rgb, alpha: f32) {
+    for k in 0..16 {
+        let a: f32 = k.to_f32() / 16.0 * 6.283185307179586
+        gfx.draw_text(mut pm, font, text, x + a.cos() * width, y + a.sin() * width, px, c, alpha)
+    }
+}
+
+priv fn render_caption(size: (u32, u32), font: gfx.Font, style: cue.CaptionStyle, line: cue.Line, show: Words) -> Option<CaptionLayer> {
+    let (cw, ch) = (size.0.to_f32(), size.1.to_f32())
+    let scale = cw.min(ch) / 1080.0
+    let px = (style.size * scale).max(6.0)
+    let texts: Vec<str> = []
+    let widths: Vec<f32> = []
+    let starts: Vec<f32> = []
+    let total: f32 = 0.0
+    if line.words.is_empty() { return .None }
+    for word in line.words {
+        let text = style.case.apply(word.text)
+        let width = gfx.text_width(font, text, px)
+        starts.push(total)
+        total += width
+        texts.push(move text)
+        widths.push(width)
+    }
+    let space = gfx.text_width(font, " ", px)
+    let (ascent, descent) = if font.horizontal_line_metrics(px) is .Some(m) { (m.ascent, m.descent) } else { (px * 0.8, -px * 0.2) }
+    let cx = style.position.x * cw
+    let lead = caption_span(widths, 0, show.first, space) + if show.first > 0 { space } else { 0.0 }
+    let shown_w = caption_span(widths, show.first, show.end, space)
+    let origin = if style.reveal == .Single || style.growth == .Centered {
+        cx - shown_w / 2.0 - lead
+    } else { cx - caption_span(widths, 0, texts.len(), space) / 2.0 }
+    let pad_y = px * 0.24
+    let text_h = ascent - descent
+    let left = origin + starts[show.first] + space * show.first.to_f32() - px * 0.42
+    let w = shown_w + px * 0.42 * 2.0
+    let h = text_h + pad_y * 2.0
+    let top = (style.position.y * ch - h / 2.0).clamp(0.0, (ch - h).max(0.0))
+    let shift = if left < 0.0 { -left } else if left + w > cw { cw - left - w } else { 0.0 }
+    let margin = (px * 0.5).ceil()
+    let layer = gfx.Pixmap.new((w + margin * 2.0).ceil().max(1.0).to_u32(), (h + margin * 2.0).ceil().max(1.0).to_u32())?
+    let (lx, ly) = (left + shift - margin, top - margin)
+    for i in show.first..show.end {
+        let x = origin + starts[i] + space * i.to_f32() + shift - lx
+        let y = top + pad_y + ascent - ly
+        let active = show.active == .Some(i)
+        let alpha = if active || style.reveal == .Single { 1.0 } else { style.rest_opacity / 100.0 }
+        let fill = style.fill
+        if active {
+            match style.active {
+                .Fill(c) => fill = c,
+                .Marker { swatch, text } => {
+                    let (mx, my) = (px * 0.12, px * 0.06)
+                    let rect = gfx.R.new(x - mx, y - ascent - my, widths[i] + mx * 2.0, text_h + my * 2.0)
+                    gfx.fill_rounded(mut layer, rect, px * 0.14, gfx.paint_color(gfx.color(swatch, 1.0)), .None)
+                    fill = text
+                },
+                .Plain => {},
+            }
+        }
+        if style.stroke is .Some(st) {
+            if st.width > 0.0 { stroke_text(mut layer, font, texts[i], x, y, px, st.width * scale, st.color, alpha) }
+        }
+        gfx.draw_text(mut layer, font, texts[i], x, y, px, fill, alpha)
+    }
+    let shadow: Option<(gfx.Pixmap, i32)> = if style.shadow > 0.0 {
+        let pm = caption_shadow(layer)
+        gfx.blur(mut pm, (px * 0.1).max(1.0))
+        .Some((pm, (ly + px * 0.05).round().to_i32()))
+    } else { .None }
+    .Some(CaptionLayer {
+        size, style, line: line.clone(), active: show.active, bounds: gfx.R.new(left + shift, top, w, h),
+        origin: (lx.round().to_i32(), ly.round().to_i32()), shadow, text: layer,
+    })
+}
+
+priv fn caption_layer(mut slot: Option<Shared<CaptionLayer>>, size: (u32, u32), font: gfx.Font,
+    style: cue.CaptionStyle, line: cue.Line, show: Words) -> Option<Shared<CaptionLayer>> {
+    if slot is .Some(last) {
+        let hit = last.with { layer =>
+            layer.size == size && layer.style == style && layer.active == show.active && layer.line == line
+        }
+        if hit { return .Some(last.share()) }
+    }
+    let layer = Shared.new(render_caption(size, font, style, line, show)?)
+    if std.mem.replace(mut slot, .Some(layer.share())) is .Some(old) { Shared.release(move old) }
+    .Some(layer)
+}
+
+priv fn draw_caption(r: Renderer, mut canvas: gfx.Pixmap, font: gfx.Font, style: cue.CaptionStyle, line: cue.Line, time: f64) {
+    let show = shown(style, line, time)
+    let cached = Shared.with_mutex(r.captions) { mut slot => caption_layer(mut slot, (canvas.w, canvas.h), font, style, line, show) }
+    let .Some(entry) = move cached else { return }
+    defer Shared.release(move entry)
+    entry.with { layer =>
+        if style.backdrop is .Some(b) {
+            gfx.fill_rounded(mut canvas, layer.bounds, layer.bounds.h * 0.24, gfx.paint_color(gfx.color(b.color, b.opacity / 100.0)), .None)
+        }
+        let (x, y) = layer.origin
+        if layer.shadow is .Some(sh) { stamp(mut canvas, sh.0, x, sh.1, (style.shadow / 100.0).clamp(0.0, 1.0), .None) }
+        stamp(mut canvas, layer.text, x, y, 1.0, .None)
+    }
+}
