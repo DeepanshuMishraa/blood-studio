@@ -1,0 +1,189 @@
+namespace device
+
+/// Visible part of the video in source pixels.
+@derive(Copy, Eq)
+pub struct Crop { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+priv fn silhouette_shadow(body: gfx.Pixmap, screen: [Vec<ScreenPx>], s: ShadowSpec, x0: i32, y0: i32) -> Option<Shadow> {
+    let q = SHADOW_Q
+    let w = body.w.to_u64()
+    let h = body.h.to_u64()
+    let pad = (s.blur * 2.0 / q.to_f32()).ceil().to_u32().to_u64() + 2
+    let qw = w / q + pad * 2 + 1
+    let qh = h / q + pad * 2 + 1
+    if qw > std.u32.MAX || qh > std.u32.MAX { return .None }
+    let pm = gfx.Pixmap.new(qw.to_u32(), qh.to_u32())?
+    let acc = Vec.filled<u32>(qw, 0)
+    for qy in 0..((h + q - 1) / q) {
+        for y in (qy * q)..std.num.min(h, (qy + 1) * q) {
+            for x in 0..w { acc[x / q + pad] += body.px[(y * w + x) * 4 + 3].to_u32() }
+            for p in screen[y] { acc[p.x.to_u64() / q + pad] += (p.cov * 255.0).to_u32() }
+        }
+        for x in 0..qw {
+            let a = acc[x] / (q * q).to_u32()
+            pm.px[((qy + pad) * qw + x) * 4 + 3] = std.num.min(a, 255).to_u8()
+            acc[x] = 0
+        }
+    }
+    gfx.blur_passes(mut pm, s.blur / q.to_f32(), 2)
+    let x = x0 + s.offset.0.round().to_i32() - (pad * q).to_i32()
+    let y = y0 + s.offset.1.round().to_i32() - (pad * q).to_i32()
+    .Some(Shadow { x, y, opacity: s.opacity, pm })
+}
+
+priv struct Tap { first: u64, weights: Vec<f32> }
+
+priv fn taps(origin: f32, n: u64, limit: u64, k: f32) -> Vec<Tap> {
+    let out = Vec.with_capacity<Tap>(n)
+    for i in 0..n {
+        let a = origin + i.to_f32() * k
+        let b = (a + k).min(limit.to_f32())
+        let first = std.num.min(a.floor().to_u64(), limit - 1)
+        let weights: Vec<f32> = []
+        let sum: f32 = 0.0
+        let j = first
+        while j.to_f32() < b && j < limit {
+            let weight = (b.min(j.to_f32() + 1.0) - a.max(j.to_f32())).max(0.0)
+            sum += weight
+            weights.push(weight)
+            j += 1
+        }
+        for w in mut weights { w /= sum.max(1e-6) }
+        out.push(Tap { first, weights })
+    }
+    out
+}
+
+priv fn filter_row(src: gfx.Pixmap, xs: [Tap], ys: Tap, mut row: [u8]) {
+    for x in 0..xs.len() {
+        let tap = xs[x]
+        let rgb = math.Vec3.ZERO
+        for dy in 0..ys.weights.len() {
+            let start = ((ys.first + dy) * src.w.to_u64() + tap.first) * 4
+            let c = math.Vec3.ZERO
+            for dx in 0..tap.weights.len() {
+                let o = start + dx * 4
+                let weight = tap.weights[dx]
+                c.x += src.px[o].to_f32() * weight
+                c.y += src.px[o + 1].to_f32() * weight
+                c.z += src.px[o + 2].to_f32() * weight
+            }
+            rgb = rgb.add(c.scale(ys.weights[dy]))
+        }
+        row[x * 4] = rgb.x.round().to_u8()
+        row[x * 4 + 1] = rgb.y.round().to_u8()
+        row[x * 4 + 2] = rgb.z.round().to_u8()
+        row[x * 4 + 3] = 255
+    }
+}
+
+// Every source pixel contributes when shrinking; bilinear alone skips text strokes.
+priv fn area_down(pm: gfx.Pixmap, crop: Crop, k: f32) -> Option<(gfx.Pixmap, Crop)> needs { std.tasks.Tasks } {
+    let cx = crop.x.max(0.0)
+    let cy = crop.y.max(0.0)
+    let cw = crop.w.min(pm.w.to_f32() - cx).max(1.0)
+    let ch = crop.h.min(pm.h.to_f32() - cy).max(1.0)
+    let ow = (cw / k).ceil().to_u32()
+    let oh = (ch / k).ceil().to_u32()
+    let out = gfx.Pixmap.new(ow, oh)?
+    let xt = taps(cx, ow.to_u64(), pm.w.to_u64(), k)
+    let yt = taps(cy, oh.to_u64(), pm.h.to_u64(), k)
+    let bytes = out.px.view_of_mut()
+    std.tasks.par_for_chunks_mut<u8>(mut bytes, ow.to_u64() * 4) { i, mut row =>
+        filter_row(pm, xt, yt[i], mut row)
+    }
+    .Some((out, Crop { x: 0.0, y: 0.0, w: cw / k, h: ch / k }))
+}
+
+priv fn bilerp(pm: gfx.Pixmap, x: f32, y: f32) -> [u32; 3] {
+    let w = pm.w.to_u64()
+    let h = pm.h.to_u64()
+    let fx = (x - 0.5).clamp(0.0, (w - 1).to_f32())
+    let fy = (y - 0.5).clamp(0.0, (h - 1).to_f32())
+    let x0 = fx.to_u64()
+    let y0 = fy.to_u64()
+    let x1 = std.num.min(x0 + 1, w - 1)
+    let y1 = std.num.min(y0 + 1, h - 1)
+    let tx = ((fx - x0.to_f32()) * 256.0).to_u32()
+    let ty = ((fy - y0.to_f32()) * 256.0).to_u32()
+    let a = (y0 * w + x0) * 4
+    let b = (y0 * w + x1) * 4
+    let c = (y1 * w + x0) * 4
+    let e = (y1 * w + x1) * 4
+    let o: [u32; 3] = [0; 3]
+    for k in 0u64..3 {
+        let top = pm.px[a + k].to_u32() * (256 - tx) + pm.px[b + k].to_u32() * tx
+        let bot = pm.px[c + k].to_u32() * (256 - tx) + pm.px[e + k].to_u32() * tx
+        o[k] = (top * (256 - ty) + bot * ty) >> 16
+    }
+    o
+}
+
+priv fn video_sample(s: Shot, video: Option<view gfx.Pixmap>, crop: Crop, p: ScreenPx) -> [u32; 3] {
+    let .Some(pm) = video else { return [8, 8, 10] }
+    let sa: f32 = if p.slot < s.slots.len() { s.slots[p.slot.to_u64()].0 } else { 1.0 }
+    let va = crop.w / crop.h.max(1.0)
+    let u = if va > sa { 0.5 + (p.st.x - 0.5) * sa / va } else { p.st.x }
+    let v = if va > sa { p.st.y } else { 0.5 + (p.st.y - 0.5) * va / sa }
+    bilerp(pm, crop.x + u * crop.w, crop.y + v * crop.h)
+}
+
+priv fn composite_row(s: Shot, video: Option<view gfx.Pixmap>, crop: Crop, sy: u64, mut row: [u8]) {
+    let bw = s.body.w.to_u64()
+    let x0 = s.x0.to_u64()
+    if x0 >= row.len() / 4 { return }
+    let scr = s.screen[sy]
+    let si: u64 = 0
+    for bx in 0..std.num.min(bw, row.len() / 4 - x0) {
+        let o = (sy * bw + bx) * 4
+        let src: [u32; 4] = [s.body.px[o].to_u32(), s.body.px[o + 1].to_u32(),
+            s.body.px[o + 2].to_u32(), s.body.px[o + 3].to_u32()]
+        // Screen and body samples are disjoint, so add before blending over the canvas.
+        if si < scr.len() && scr[si].x == bx {
+            let p = scr[si]
+            si += 1
+            let c = video_sample(s, video, crop, p)
+            let k = (p.cov * 256.0).to_u32()
+            for j in 0u64..3 { src[j] += (c[j] * k) >> 8 }
+            src[3] += (255 * k) >> 8
+        }
+        if src[3] == 0 { continue }
+        let d = (x0 + bx) * 4
+        let k = 255 - std.num.min(src[3], 255)
+        for c in 0u64..4 {
+            let pixel = src[c] + (row[d + c].to_u32() * k + 127) / 255
+            row[d + c] = std.num.min(pixel, 255).to_u8()
+        }
+    }
+}
+
+priv fn draw_rows(s: Shot, mut canvas: gfx.Pixmap, video: Option<view gfx.Pixmap>, crop: Crop) needs { std.tasks.Tasks } {
+    let y0 = s.y0.to_u64()
+    let end = std.num.min(y0 + s.body.h.to_u64(), canvas.h.to_u64())
+    if end <= y0 { return }
+    let stride = canvas.w.to_u64() * 4
+    let span = canvas.px.slice_mut(y0 * stride, end * stride)
+    std.tasks.par_for_chunks_mut<u8>(mut span, stride) { i, mut row =>
+        composite_row(s, video, crop, i, mut row)
+    }
+}
+
+pub fn Shot.composite(s: Shot, mut canvas: gfx.Pixmap, video: Option<view gfx.Pixmap>, crop: Crop) needs { std.tasks.Tasks } {
+    if s.shadow is .Some(sh) {
+        let q = SHADOW_Q.to_f32()
+        let tr = gfx.Transform.from_row(q, 0.0, 0.0, q, sh.x.to_f32(), sh.y.to_f32())
+        canvas.draw_pixmap(0, 0, sh.pm, gfx.PixmapPaint { opacity: sh.opacity, quality: .Bilinear }, tr, .None)
+    }
+    if video is .Some(pm) {
+        let h: f32 = 1.0
+        for slot in s.slots { h = h.max(slot.1) }
+        let k = crop.h / h
+        if k > 1.05 {
+            if area_down(pm, crop, k) is .Some(small) {
+                draw_rows(s, mut canvas, .Some(small.0), small.1)
+                return
+            }
+        }
+    }
+    draw_rows(s, mut canvas, video, crop)
+}

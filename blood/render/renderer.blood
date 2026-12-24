@@ -2,21 +2,41 @@ namespace render
 
 pub linear struct Renderer {
     pub assets: gfx.Resources
+    pub fonts: Shared<gfx.Fonts>
+    priv captions: Shared<Mutex<Option<Shared<CaptionLayer>>>>
     priv rigs: Shared<Mutex<Vec<CachedRig>>>
+    priv backgrounds: Shared<Mutex<Vec<Background>>>
+    priv flat: Shared<Mutex<Option<Shared<FlatBase>>>>
+    priv shot: Shared<Mutex<Option<Shared<CachedShot>>>>
 }
 
-pub fn Renderer.new(move assets: gfx.Resources) -> Renderer {
-    Renderer { assets, rigs: Shared.new_mutex(Vec.new_linear<CachedRig>()) }
+pub fn Renderer.new(move assets: gfx.Resources) -> Renderer needs { std.sys.Fs, std.sys.Env } {
+    Renderer {
+        assets, rigs: Shared.new_mutex(Vec.new_linear<CachedRig>()),
+        fonts: Shared.new(gfx.Fonts.load()), captions: Shared.new_mutex(Option<Shared<CaptionLayer>>.None),
+        backgrounds: Shared.new_mutex(Vec.new_linear<Background>()),
+        flat: Shared.new_mutex(Option<Shared<FlatBase>>.None),
+        shot: Shared.new_mutex(Option<Shared<CachedShot>>.None),
+    }
 }
 
 pub fn Renderer.share(r: Renderer) -> Renderer {
-    Renderer { assets: r.assets.share(), rigs: r.rigs.share() }
+    Renderer {
+        assets: r.assets.share(), rigs: r.rigs.share(), backgrounds: r.backgrounds.share(),
+        fonts: r.fonts.share(), captions: r.captions.share(),
+        flat: r.flat.share(), shot: r.shot.share(),
+    }
 }
 
 pub fn Renderer.release(move r: Renderer) {
-    let Renderer { assets, rigs } = r
+    let Renderer { assets, fonts, captions, rigs, backgrounds, flat, shot } = r
     gfx.Resources.release(move assets)
+    Shared.release(move fonts)
+    Shared.release_mutex_with(move captions) { move slot => if move slot is .Some(layer) { Shared.release(move layer) } }
     Shared.release_mutex_with(move rigs) { move list => Vec.drain_with(move list, release_rig) }
+    Shared.release_mutex_with(move backgrounds) { move list => Vec.drain_with(move list, release_background) }
+    Shared.release_mutex_with(move flat) { move slot => if move slot is .Some(base) { Shared.release(move base) } }
+    Shared.release_mutex_with(move shot) { move slot => if move slot is .Some(last) { Shared.release(move last) } }
 }
 
 priv fn rig_for(r: Renderer, model: Option<cue.Device>) -> Option<Shared<device.Rig>> needs { std.sys.Fs } {
