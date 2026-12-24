@@ -45,7 +45,14 @@ Package {
             "assetReaderTrackOutputWithTrack:outputSettings:", "startReading", "copyNextSampleBuffer",
             "nominalFrameRate", "naturalSize", "setQualityLevel:", "setOutputPixelFormat:",
             "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString",
-            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:"]
+            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:", "URLWithString:",
+            "finishLaunching", "setMediaTypesRequiringUserActionForPlayback:", "userContentController",
+            "initWithSource:injectionTime:forMainFrameOnly:", "addUserScript:", "initWithFrame:configuration:",
+            "mainScreen", "initWithContentRect:styleMask:backing:defer:", "setAlphaValue:",
+            "setIgnoresMouseEvents:", "setLevel:", "setSharingType:", "setHasShadow:", "setCollectionBehavior:",
+            "appearanceNamed:", "setAppearance:", "respondsToSelector:", "_setWindowOcclusionDetectionEnabled:",
+            "setContentView:", "orderFrontRegardless", "numberWithDouble:", "doubleValue", "bounds",
+            "setRect:", "setAfterScreenUpdates:", "size", "CGImageForProposedRect:context:hints:"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]

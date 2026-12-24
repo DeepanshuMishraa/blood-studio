@@ -1,6 +1,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 
 // Blood 0.0.22 cannot use objc's external ClassBuilder (requires std.Unsafe).
 // Keep block lifetimes and the main run loop here; return +0 objects, +1 CG images.
@@ -213,3 +214,39 @@ BOOL cue_preview_submit(CuePreview *pump, CVPixelBufferRef pixel) {
 }
 
 void cue_preview_drain(CuePreview *pump) { dispatch_sync(pump.queue, ^{}); }
+
+@interface CueNavigation : CueReply <WKNavigationDelegate>
+@end
+@implementation CueNavigation
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    [self finish:@YES error:nil];
+}
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self finish:nil error:error];
+}
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self finish:nil error:error];
+}
+@end
+
+CueReply *cue_navigate(WKWebView *web, NSURL *url) {
+    CueNavigation *navigation = [CueNavigation new];
+    web.navigationDelegate = navigation;
+    [web loadRequest:[NSURLRequest requestWithURL:url]];
+    return navigation;
+}
+
+CueReply *cue_js(WKWebView *web, NSString *script, NSDictionary *args) {
+    CueReply *reply = [CueReply new];
+    [web callAsyncJavaScript:script arguments:args inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) { [reply finish:result error:error]; }];
+    return reply;
+}
+
+CueReply *cue_snapshot(WKWebView *web, WKSnapshotConfiguration *config) {
+    CueReply *reply = [CueReply new];
+    [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+        [reply finish:image error:error];
+    }];
+    return reply;
+}
