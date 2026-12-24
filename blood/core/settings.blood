@@ -188,9 +188,11 @@ pub struct Settings {
 }
 
 pub struct AppSettings {
-    pub settings: Settings = Settings {}
+    pub settings: Settings = Settings.fresh()
     pub problem: Option<str> = .None
 }
+
+pub fn Settings.fresh() -> Settings { Settings { record_keys: false } }
 
 pub fn Settings.editor_shortcut(s: Settings, c: EditorCommand) -> Option<Shortcut> { s.editor.get(c) }
 
@@ -234,7 +236,7 @@ pub fn Settings.load() -> (Settings, Option<str>) needs { std.sys.Env, std.sys.F
 
 priv fn load_settings(path: str) -> (Settings, Option<str>) needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return (Settings {}, .None)
+        std.sys.IoError { kind: .NotFound, .. } => return (Settings.fresh(), .None)
         e => return (Settings {}, .Some("Could not read $path: $e. Using default settings."))
     }
     let s = std.json.decode_bytes<Settings>(bytes) catch {
