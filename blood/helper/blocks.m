@@ -2,6 +2,16 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <Speech/Speech.h>
+
+#define CUE_INFO "<plist version=\"1.0\"><dict>" \
+    "<key>CFBundleName</key><string>Blood Studio</string>" \
+    "<key>NSCameraUsageDescription</key><string>Capture your chosen camera or connected iPhone screen.</string>" \
+    "<key>NSMicrophoneUsageDescription</key><string>Record the selected microphone or follow your voice in the teleprompter.</string>" \
+    "<key>NSSpeechRecognitionUsageDescription</key><string>Recognize speech on this Mac for captions and the teleprompter.</string>" \
+    "</dict></plist>"
+__attribute__((used, section("__TEXT,__info_plist")))
+static const char cue_info[sizeof(CUE_INFO) - 1] = CUE_INFO;
 
 // Blood 0.0.22 cannot use objc's external ClassBuilder (requires std.Unsafe).
 // Keep block lifetimes and the main run loop here; return +0 objects, +1 CG images.
@@ -107,6 +117,7 @@ typedef void (*SampleHandler)(void *, CMSampleBufferRef, NSInteger, double);
 @property(nonatomic, weak) AVCaptureOutput *phoneAudio;
 @property(nonatomic, weak) AVCaptureOutput *microphone;
 @property(nonatomic) BOOL previewWhilePaused;
+@property(atomic, strong) SFSpeechAudioBufferRecognitionRequest *request;
 @end
 
 @implementation CueOutput
@@ -249,4 +260,20 @@ CueReply *cue_snapshot(WKWebView *web, WKSnapshotConfiguration *config) {
         [reply finish:image error:error];
     }];
     return reply;
+}
+
+NSInteger cue_speech_authorization(void) {
+    CueReply *reply = [CueReply new];
+    [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
+        [reply finish:@(status) error:nil];
+    }];
+    return [[reply wait:NULL] integerValue];
+}
+
+CueReply *cue_reply(void) { return [CueReply new]; }
+
+SFSpeechRecognitionTask *cue_recognize(SFSpeechRecognizer *recognizer, SFSpeechRecognitionRequest *request, CueReply *reply) {
+    return [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
+        [reply finish:result error:error];
+    }];
 }

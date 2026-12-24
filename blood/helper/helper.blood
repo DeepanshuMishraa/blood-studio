@@ -108,13 +108,15 @@ priv fn failure(id: str, msg: str) -> str {
     "{$id\"event\":\"error\",\"message\":${std.json.encode(msg)}}"
 }
 
-priv fn run(args: Vec<str>) needs { Native, Segment, Web, std.sys.Env } fails { Error } {
+priv fn run(args: Vec<str>) needs { Native, Segment, Web, Speech, std.sys.Env } fails { Error } {
     let cmd = args.get(0) ?? ""
     match cmd {
         "list" => run_list()?
         "record" => run_record(args)?
         "phone-watch" => phone_watch()
         "webshot" => webshot(args)?
+        "transcribe" => transcribe(args)?
+        "listen" => listen(args)?
         "camera-preview" => run_camera(args, false)?
         "camera-stream" => run_camera(args, true)?
         "segment" => segment(args)?
@@ -137,7 +139,7 @@ priv fn run(args: Vec<str>) needs { Native, Segment, Web, std.sys.Env } fails { 
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, Phone, Segment, Web, std.Unsafe } {
+        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, Phone, Segment, Web, Speech, std.Unsafe } {
             let pool = Mac.pool()
             defer Mac.pop(pool)
             let _ = Mac.policy(Mac.shared(Mac.app()), 2)
