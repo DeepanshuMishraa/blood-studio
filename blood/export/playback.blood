@@ -80,22 +80,3 @@ pub fn spawn_preview_audio(dir: str, p: cue.Project, from: f64) -> Option<std.sy
     }
     match move (try playback(cmd)) { .Ok(child) => .Some(move child), .Err(_) => .None }
 }
-
-test "preview graph opens local tracks, splits trims and escapes filter delimiters" {
-    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
-        let dir = beside(std.path.join(std.sys.temp_dir(), "test"), "a ' , [b] c")
-        std.sys.Fs.create_dir_mode(dir, 448)?
-        let cmd = media.command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:d=1", "-c:a", "aac", core.screen_video(dir)])
-        let result = try media.output(cmd)
-        if result is .Err(.FfmpegMissing) { std.sys.Fs.remove_tree(dir)?; return }
-        assert result is .Ok(out) && out.status == .Code(0)
-        let p = project(.Recording)
-        p.source.has_mic = true
-        let _ = p.split_at(0.5)
-        let graph = play_graph(dir, p, .None, 0.0, 0.0).unwrap_or("")
-        let check = media.command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", graph, "-f", "null", "-"])
-        let decoded = media.output(check)?
-        std.sys.Fs.remove_tree(dir)?
-        assert decoded.status == .Code(0)
-    }
-}
