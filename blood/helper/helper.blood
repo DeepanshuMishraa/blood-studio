@@ -1,0 +1,138 @@
+namespace helper
+
+@derive(Copy, Eq)
+@repr(transparent)
+priv struct Obj { priv raw: u64 }
+
+priv extern service Mac {
+    @objc_class("NSApplication") fn app() -> Obj
+    @objc("sharedApplication") fn shared(cls: Obj) -> Obj
+    @objc("setActivationPolicy:") fn policy(app: Obj, value: i64) -> u8
+    @objc_class("NSString") fn string() -> Obj
+    @objc("stringWithUTF8String:") fn utf8(cls: Obj, text: std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn text(obj: Obj) -> Option<str>
+    @objc("localizedDescription") fn description(error: Obj) -> Obj
+    @objc_class("NSURL") fn url() -> Obj
+    @objc("fileURLWithPath:") fn file(cls: Obj, path: Obj) -> Obj
+    @objc_class("NSMutableArray") fn list() -> Obj
+    @objc("array") fn array(cls: Obj) -> Obj
+    @objc("addObject:") fn add(array: Obj, element: Obj)
+    @objc("count") fn count(array: Obj) -> u64
+    @objc("objectAtIndex:") fn at(array: Obj, index: u64) -> Obj
+    @objc("objectForKey:") fn get(dict: Obj, key: Obj) -> Option<Obj>
+    @objc("unsignedIntValue") fn uint(obj: Obj) -> u32
+    @objc_class("NSNumber") fn number() -> Obj
+    @objc("numberWithLongLong:") fn integer(cls: Obj, n: i64) -> Obj
+    @objc("numberWithBool:") fn boolean(cls: Obj, b: u8) -> Obj
+    @objc_class("NSMutableDictionary") fn dictionary() -> Obj
+    @objc("dictionary") fn dict(cls: Obj) -> Obj
+    @objc("setObject:forKey:") fn set(dict: Obj, value: Obj, key: Obj)
+    @objc_class("NSProcessInfo") fn info() -> Obj
+    @objc("processInfo") fn process(cls: Obj) -> Obj
+    @objc("systemUptime") fn uptime(process: Obj) -> f64
+    @objc_class("NSFileManager") fn file_manager() -> Obj
+    @objc("defaultManager") fn manager(cls: Obj) -> Obj
+    @objc("removeItemAtURL:error:") fn remove(manager: Obj, url: Obj, mut err: Option<Obj>) -> u8
+    fn read() -> Obj = "cue_read"
+    @objc("done") fn done(reply: Obj) -> u8
+    @c_symbol("kCFRunLoopDefaultMode") fn mode() -> std.ffi.Ptr<Obj>
+    fn spin(mode: Obj, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
+    fn interrupt() = "cue_interrupt"
+    @objc("alloc") fn alloc(cls: Obj) -> Obj
+    @objc("new") fn new(cls: Obj) -> Obj
+    @objc("autorelease") fn auto(obj: Obj) -> Obj
+    fn retain(obj: Obj) -> Obj = "objc_retain"
+    fn release(obj: Obj) = "objc_release"
+    fn pool() -> Obj = "objc_autoreleasePoolPush"
+    fn pop(pool: Obj) = "objc_autoreleasePoolPop"
+}
+
+priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+
+priv fn spin(seconds: f64) needs { Mac, std.Unsafe } { let _ = Mac.spin(Mac.mode().read(), seconds, 1) }
+
+priv fn line(reply: Obj) -> Option<str> needs { Screen, Mac } {
+    let err: Option<Obj> = .None
+    let .Some(s) = Screen.wait(reply, mut err) else { return .None }
+    .Some(text(s))
+}
+
+priv fn now() -> f64 needs { Mac } { Mac.uptime(Mac.process(Mac.info())) }
+priv fn dict() -> Obj needs { Mac } { Mac.dict(Mac.dictionary()) }
+priv fn number(n: i64) -> Obj needs { Mac } { Mac.integer(Mac.number(), n) }
+priv fn boolean(b: bool) -> Obj needs { Mac } { Mac.boolean(Mac.number(), if b { 1 } else { 0 }) }
+
+priv fn remove_file(url: Obj) needs { Mac } {
+    let err: Option<Obj> = .None
+    let _ = Mac.remove(Mac.manager(Mac.file_manager()), url, mut err)
+}
+
+priv fn ns(text: str) -> Obj needs { Mac } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(text) ?? std.ffi.cstr_static("")
+        Mac.utf8(Mac.string(), c)
+    }
+}
+
+priv fn text(value: Obj) -> str needs { Mac } { Mac.text(value) ?? "" }
+
+priv fn file_url(path: str) -> Obj needs { Mac } { Mac.file(Mac.url(), ns(path)) }
+
+priv fn message(error: Option<Obj>) -> str needs { Mac } {
+    if error is .Some(e) { text(Mac.description(e)) } else { "unknown error" }
+}
+
+priv struct Error { message: str }
+
+priv fn error(move message: str) -> Error { Error { message } }
+
+priv fn arg(args: [str], name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn emit(line: str) needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out("$line\n")) is .Err(e) {
+        std.sys.Stdio.eprintln("cue-helper: $e")
+    }
+}
+
+priv fn failure(id: str, msg: str) -> str {
+    "{$id\"event\":\"error\",\"message\":${std.json.encode(msg)}}"
+}
+
+priv fn run(args: Vec<str>) needs { Native } fails { Error } {
+    let cmd = args.get(0) ?? ""
+    match cmd {
+        "list" => run_list()?
+        "record" => run_record(args)?
+        "screenshot" => {
+            let .Some(spec) = arg(args, "--target") else { fail error("screenshot needs --target and --out") }
+            let .Some(out) = arg(args, "--out") else { fail error("screenshot needs --target and --out") }
+            let target = resolve(spec, false)?
+            shoot(target, out, "")?
+        }
+        _ => fail error("Usage: cue-helper list|screenshot|record|segment|camera-preview")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        provide { Mac, Screen, Devices, Writer, Stream, Input, std.Unsafe } {
+            let pool = Mac.pool()
+            defer Mac.pop(pool)
+            let _ = Mac.policy(Mac.shared(Mac.app()), 2)
+            try {
+                run(std.os.args())?
+                0
+            } catch {
+                Error { message } => { emit(failure("", message)); 1 }
+            }
+        }
+    } else {
+        emit(failure("", "The macOS capture helper requires macOS 15 or later."))
+        1
+    }
+}

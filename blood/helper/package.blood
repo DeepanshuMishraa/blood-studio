@@ -1,0 +1,34 @@
+Package {
+    name: "helper"
+    entry: "helper.main"
+    ffi: Ffi {
+        symbols: ["NS*", "AV*", "SC*", "CG*", "CF*", "CM*", "CV*", "VN*", "WK*", "CI*",
+            "objc_*", "cue_*", "kCG*", "kCV*", "getppid", "alloc", "new", "autorelease",
+            "sharedApplication", "setActivationPolicy:", "stringWithUTF8String:", "UTF8String",
+            "array", "addObject:", "count", "objectAtIndex:", "objectForKey:", "unsignedIntValue",
+            "localizedDescription", "fileURLWithPath:", "displays", "applications", "windows",
+            "width", "height", "frame", "displayID", "windowID", "screens", "deviceDescription",
+            "backingScaleFactor", "runningApplicationWithProcessIdentifier:", "bundleIdentifier",
+            "processID", "initWithDesktopIndependentWindow:", "initWithDisplay:*", "setWidth:",
+            "setHeight:", "setSourceRect:", "setShowsCursor:", "setMinimumFrameInterval:",
+            "setPixelFormat:", "setQueueDepth:", "setColorMatrix:", "setColorSpaceName:",
+            "discoverySessionWithDeviceTypes:mediaType:position:", "devices", "uniqueID", "localizedName",
+            "numberWithLongLong:", "numberWithBool:", "dictionary", "setObject:forKey:", "processInfo",
+            "systemUptime", "defaultManager", "removeItemAtURL:error:", "queue", "assetWriterWithURL:fileType:error:",
+            "assetWriterInputWithMediaType:outputSettings:", "setExpectsMediaDataInRealTime:", "addInput:",
+            "startWriting", "status", "error", "startSessionAtSourceTime:", "endSessionAtSourceTime:",
+            "markAsFinished", "isReadyForMoreMediaData", "appendSampleBuffer:", "kVT*",
+            "initWithFilter:configuration:delegate:", "addStreamOutput:type:sampleHandlerQueue:error:",
+            "setCapturesAudio:", "setSampleRate:", "setChannelCount:", "setCaptureMicrophone:",
+            "setMicrophoneCaptureDeviceID:", "TIS*", "LMGetKbdType", "UCKeyTranslate",
+            "IsSecureEventInputEnabled", "kTIS*", "kCF*", "dataWithLength:", "mutableBytes",
+            "data", "appendBytes:length:", "length", "offset", "paused", "done"]
+        macos: Link {
+            c_sources: ["blocks.m"]
+            c_flags: ["-fobjc-arc", "-Os"]
+            frameworks: ["Foundation", "AppKit", "ScreenCaptureKit", "AVFoundation", "CoreMedia",
+                "CoreMediaIO", "CoreVideo", "CoreImage", "CoreGraphics", "ImageIO",
+                "VideoToolbox", "Vision", "Carbon", "WebKit", "Speech"]
+        }
+    }
+}

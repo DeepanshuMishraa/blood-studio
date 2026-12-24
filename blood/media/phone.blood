@@ -1,0 +1,117 @@
+namespace media
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Activity {
+    pub t: f64
+    pub a: f32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tap { pub t: f64, pub x: f32, pub y: f32 }
+
+priv fn local(s: Activity) -> bool { s.a <= 0.2 && s.w * s.h <= 0.3 }
+
+pub fn Activity.taps(samples: [Activity]) -> Vec<Tap> {
+    let taps: Vec<Tap> = []
+    let last_change = -1.0f64
+    let i = 0u64
+    while i < samples.len() {
+        let s = samples[i]
+        i += 1
+        if s.a < 0.002 { continue }
+        let fresh = s.t - last_change >= 0.35
+        last_change = s.t
+        if !fresh || !local(s) { continue }
+        let x = s.x * s.a
+        let y = s.y * s.a
+        let weight = s.a
+        while i < samples.len() && samples[i].t - s.t <= 0.1 {
+            let n = samples[i]
+            if n.a >= 0.002 {
+                if !local(n) { break }
+                x += n.x * n.a
+                y += n.y * n.a
+                weight += n.a
+                last_change = n.t
+            }
+            i += 1
+        }
+        taps.push(Tap { t: (s.t - 0.05).max(0.0), x: x / weight, y: y / weight })
+    }
+    taps
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct PointerEvent {
+    pub t: f64
+    pub x: f32
+    pub y: f32
+    pub k: cue.EventKind
+    pub b: u32 = 0
+}
+
+priv fn pointer(t: f64, at: Tap, k: cue.EventKind, w: f32, h: f32) -> PointerEvent {
+    PointerEvent { t, x: at.x * w, y: at.y * h, k }
+}
+
+pub fn Tap.pointer_events(taps: [Tap], points_w: f32, points_h: f32) -> Vec<PointerEvent> {
+    let out: Vec<PointerEvent> = []
+    for i in 0..taps.len() {
+        let tap = taps[i]
+        if i == 0 {
+            out.push(pointer(0.0, tap, .Move, points_w, points_h))
+        } else {
+            let prev = taps[i - 1]
+            let leave = tap.t - 0.3
+            if leave > prev.t + 0.12 { out.push(pointer(leave, prev, .Move, points_w, points_h)) }
+        }
+        out.push(pointer(tap.t, tap, .Down, points_w, points_h))
+        out.push(pointer(tap.t + 0.12, tap, .Up, points_w, points_h))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Phones { event: str, devices: Vec<DeviceInfo> }
+
+priv fn parse_phones(line: str) -> Option<Vec<DeviceInfo>> {
+    let p = (try std.json.decode<Phones>(line)).ok()?
+    if p.event == "phones" { .Some(move p.devices) } else { .None }
+}
+
+pub struct PhoneWatch { priv reader: Lines }
+
+pub fn PhoneWatch.start() -> PhoneWatch needs { std.sys.Env, std.sys.Process } fails { MediaError } {
+    PhoneWatch { reader: start_lines(helper_path(), ["phone-watch"])? }
+}
+
+pub fn PhoneWatch.close(move w: PhoneWatch) needs { std.sys.Process } {
+    std.sys.IoChild.abort(move w.reader.child)
+}
+
+priv fn phones(mut w: PhoneWatch, deadline: u64) -> Option<Vec<DeviceInfo>> needs { std.sys.Clock } {
+    let fresh: Option<Vec<DeviceInfo>> = .None
+    for _ in 0..256 {
+        let until = if fresh.is_some() { 0u64 } else { deadline }
+        let line = next_line(mut w.reader, until) ?? Option.None
+        if line is .Some(text) {
+            if parse_phones(text) is .Some(list) { fresh = .Some(list.clone()) }
+        } else { break }
+    }
+    fresh
+}
+
+pub fn PhoneWatch.take(mut w: PhoneWatch) -> Option<Vec<DeviceInfo>> needs { std.sys.Clock } { phones(mut w, 0) }
+
+pub fn connected() -> Vec<DeviceInfo> needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let w = PhoneWatch.start()?
+    defer PhoneWatch.close(move w)
+    match move phones(mut w, std.sys.Clock.now() + 4 * SECOND) {
+        .Some(list) => move list
+        .None => fail MediaError.Helper("The device watcher did not report connected iPhones within 4 seconds. Try again; if it keeps failing, reconnect the cable.")
+    }
+}
