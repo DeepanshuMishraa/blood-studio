@@ -59,7 +59,7 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
             d.rendered = .Some(key)
             s.rendering = .Some(d.id)
             worker.request(preview.Request { id: d.id, dir: d.dir.clone(), snapshot: preview.Snapshot.new(d.model.project),
-                size: key.size, t: key.t, decode_max_w: preview.PREVIEW_DECODE_MAX_W })
+                size: key.size, t: key.t, force_draw: d.model.image.is_none(), decode_max_w: preview.PREVIEW_DECODE_MAX_W })
             r.wake_now()
         }
         if d.model.crop.is_some() && d.model.crop_image.is_none() {
