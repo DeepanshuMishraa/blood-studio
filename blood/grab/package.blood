@@ -1,0 +1,9 @@
+Package {
+    name: "grab"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "webcapture" }
+        Dep { name: "desktop", allow_ffi: true }
+        Dep { name: "portal", allow_ffi: true }
+    ]
+}

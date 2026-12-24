@@ -1,0 +1,29 @@
+namespace webcapture
+
+pub struct CaptureError {
+    pub message: str
+}
+
+priv fn tool(override_var: str, names: Vec<str>, windows: Vec<str>, mac: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var(override_var) is .Some(path) {
+        return std.sys.which(path, .BinaryOnly)
+    }
+    for name in names {
+        if std.sys.which(name, .BinaryOnly) is .Some(exe) { return .Some(exe) }
+    }
+    if std.os.target() is .Windows {
+        for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if std.sys.Env.var(root) is .Some(base) {
+                for name in windows {
+                    if std.sys.which(std.path.join(base, name), .BinaryOnly) is .Some(exe) { return .Some(exe) }
+                }
+            }
+        }
+    }
+    if std.os.target() is .MacOs {
+        for name in mac {
+            if std.sys.which(name, .BinaryOnly) is .Some(exe) { return .Some(exe) }
+        }
+    }
+    .None
+}

@@ -1,0 +1,104 @@
+namespace webcapture
+
+priv const MAX_HEIGHT: u32 = 15000
+
+priv struct Page {
+    url: str
+    width: u32
+    height: u32
+    full: bool
+    dark: bool
+    hide_chat: bool
+    hide_cookies: bool
+}
+
+priv fn chromium() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    tool("BLOOD_CHROMIUM", ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "chrome", "msedge"], [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"Chromium\Application\chrome.exe"
+    ], [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+    ])
+}
+
+priv fn endpoint(profile: str) -> Option<(u16, str)> needs { std.sys.Fs } {
+    let file = std.path.join(profile, "DevToolsActivePort")
+    let data = std.sys.Fs.read_regular_bounded(file, 1024) ?? return .None
+    let text = data.to_str() ?? return .None
+    let lines = text.lines()
+    if lines.len() != 2 || !lines[1].starts_with("/devtools/browser/") { return .None }
+    for c in lines[1].chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '/' || c == '-') { return .None }
+    }
+    let port = std.num.parse_u64(lines[0]) ?? return .None
+    if port == 0 || port > 65535 { return .None }
+    .Some((port.to_u16(), lines[1].clone()))
+}
+
+priv fn stop(move child: std.sys.IoChild) needs { std.sys.Process } fails { std.sys.IoError } {
+    defer std.sys.IoChild.abort(move child)
+    let _ = child.wait_within(2_000_000_000)?
+}
+
+priv fn render(page: Page) -> Vec<u8> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, CaptureError } {
+    let .Some(exe) = chromium() else {
+        fail CaptureError { message: "Install Chrome, Chromium or Edge, or set BLOOD_CHROMIUM to the browser executable." }
+    }
+    let dir = std.r#test.TempDir.with_prefix("studio-chrome")?
+    defer std.r#test.TempDir.close(move dir)?
+    let profile = dir.path()
+    let cmd = std.sys.command(exe)
+    cmd.args = [
+        "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+        "--disable-background-networking", "--disable-extensions", "--disable-default-apps",
+        "--mute-audio", "--hide-scrollbars", "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0", "--user-data-dir=$profile", "about:blank"
+    ]
+    cmd.timeout_ns = if page.full { 120_000_000_000 } else { 60_000_000_000 }
+    let now = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    defer stop(move child)?
+    let (port, path) = loop {
+        if child.try_wait()?.is_some() {
+            fail CaptureError { message: "Chromium exited before starting DevTools. Check the browser and its sandbox." }
+        }
+        if endpoint(profile) is .Some(address) { break address }
+        if std.sys.Clock.now() - now > 15_000_000_000 {
+            fail CaptureError { message: "Chromium did not start within 15 seconds." }
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let browser = connect(port, path, now + cmd.timeout_ns)?
+    defer close_browser(move browser)?
+    capture(mut browser, page)?
+}
+
+pub fn webshot(url: str, out: str, width: u32, height: u32, full: bool, dark: bool, hide_chat: bool, hide_cookies: bool) -> (u32, u32) needs { std.sys.Host } fails { CaptureError } {
+    let parsed = std.url.parse(url) catch {
+        _ => fail CaptureError { message: "Enter a valid website address." }
+    }
+    if parsed.scheme != "https" && parsed.scheme != "http" || parsed.host.is_empty() {
+        fail CaptureError { message: "Web capture requires an HTTP or HTTPS address." }
+    }
+    if out.is_empty() || width == 0 || width > 8192 || height == 0 || height > MAX_HEIGHT {
+        fail CaptureError { message: "Choose a PNG destination and viewport between 1×1 and 8192×15000." }
+    }
+    let page = Page { url: parsed.text, width, height, full, dark, hide_chat, hide_cookies }
+    let png = render(page) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail CaptureError { message: "Page capture timed out. Try again or turn off Scroll." },
+        std.sys.IoError { kind, .. } => fail CaptureError { message: "Chromium capture failed ($kind)." },
+        std.json.Bad { .. } => fail CaptureError { message: "Unexpected Chromium DevTools response." },
+        e => fail e
+    }
+    let w = std.bytes.load_u32_be(png, 16)
+    let h = std.bytes.load_u32_be(png, 20)
+    std.sys.Fs.write_atomic(out, png) catch {
+        e => fail CaptureError { message: "Cannot save the web screenshot (${e.kind})." }
+    }
+    (w, h)
+}

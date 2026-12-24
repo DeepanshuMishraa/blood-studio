@@ -1,0 +1,52 @@
+namespace grab
+
+fn wayland() -> bool needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return false }
+    let session = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
+    session == "wayland" || (session != "x11" && std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some())
+}
+
+fn screenshot(spec: str, out: str) -> Dimensions
+    needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+    if !wayland() { return shot(desktop_source(spec)?, out)? }
+    if out == "" { fail invalid("Screenshot needs an output path.") }
+    if std.sys.Fs.exists(out) ?? true { fail invalid("Choose a new screenshot filename.") }
+    let size = portal.screenshot(spec, out) catch { e => fail invalid(e.message) }
+    Dimensions { width: size.width, height: size.height }
+}
+
+fn portal_controls(mut session: portal.Recording)
+    needs { portal.Native, std.sys.Stdio } fails { CaptureError } {
+    emit("{\"event\":\"started\",\"width\":${session.size.width},\"height\":${session.size.height}}")?
+    let input = std.bytes.Bytes.new()
+    loop {
+        match line(mut input)? ?? "stop" {
+            "pause" => {
+                session.pause() catch { e => fail invalid(e.message) }
+                emit("{\"event\":\"paused\"}")?
+            }
+            "resume" => {
+                session.resume() catch { e => fail invalid(e.message) }
+                emit("{\"event\":\"resumed\"}")?
+            }
+            "stop" => return
+            _ => {}
+        }
+    }
+}
+
+fn record_portal(spec: str, out: str, opts: Options)
+    needs { std.sys.Host, portal.Native } fails { CaptureError, std.sys.IoError } {
+    check_folder(out)?
+    if opts.system || opts.mic.is_some() || opts.camera.is_some() {
+        fail invalid("This Wayland recorder requires screen-only capture.")
+    }
+    let session = portal.start(spec, "$out/screen.mp4", opts.fps) catch { e => fail invalid(e.message) }
+    let size = session.size
+    let result = try portal_controls(mut session)
+    portal.Recording.stop(move session) catch { e => fail invalid(e.message) }
+    if result is .Err(e) { fail e }
+    let log = "{\"meta\":{\"points_w\":${size.width},\"points_h\":${size.height},\"camera_offset\":0,\"has_camera\":false},\"events\":[]}"
+    std.sys.Fs.write_atomic("$out/cursor.json", log)?
+    emit("{\"event\":\"stopped\",\"dir\":${std.json.encode(out)},\"events\":0}")?
+}

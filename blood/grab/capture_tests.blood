@@ -1,0 +1,81 @@
+namespace grab
+
+test "display, area and window selectors preserve their target" {
+    assert parse_target("display:3")? == .Display(3)
+    assert parse_target("window:4294967295")? == .Window(4294967295)
+    assert parse_target("area:2:19.7:30:50:77.125")? == .Area { display: 2, rect: Rect { x: 20, y: 30, w: 50, h: 77 } }
+    for bad in ["", "window:0", "display:-1", "display:0:0", "phone:1", "area:2:0:0:0:5",
+                "area:0:-1:0:10:10", "area:0:0:0:65535:65535", "area:0:NaN:0:2:3"] {
+        assert (try parse_target(bad)) is .Err
+    }
+}
+
+test "X11 and GDI select specific windows or regions without a shell" {
+    let src = Source { windows: false, server: ":77.0", window: .Some(1005) }
+    let xc = src.command(60, false)
+    assert flag(xc.args, "-window_id") == .Some("1005")
+    assert flag(xc.args, "-i") == .Some(":77.0")
+    src.window = .None
+    src.area = .Some(Rect { x: 24, y: 10, w: 101, h: 205 })
+    let area = src.command(30, true)
+    assert flag(area.args, "-i") == .Some(":77.0+24,10")
+    assert flag(area.args, "-video_size") == .Some("101x205")
+    src.windows = true
+    src.area = .Some(Rect { x: -1550, y: 120, w: 400, h: 300 })
+    let gdi = src.command(30, false)
+    assert flag(gdi.args, "-i") == .Some("desktop")
+    assert flag(gdi.args, "-offset_x") == .Some("-1550")
+    src.window = .Some(42)
+    assert flag(src.command(60, false).args, "-i") == .Some("hwnd=42")
+}
+
+test "areas are local points, not global pixels on a scaled secondary display" {
+    let a = desktop.Display { id: 2, width: 1280.0, height: 800.0, scale: 1.0, x: 0.0, y: 0.0 }
+    let b = desktop.Display { id: 7, width: 3200.0, height: 1800.0, scale: 2.0, x: -3200.0, y: -600.0 }
+    let area = Rect { x: 80, y: 40, w: 1000, h: 640 }
+    let d = select_monitor([a, b], 7, .Some(area))?
+    assert d.width == 2000.0 && d.height == 1280.0 && d.x == -3040.0 && d.y == -520.0
+    assert select_monitor([a, b], 0, .None)?.id == 2
+    assert (try select_monitor([a, b], 3, .None)) is .Err
+    assert (try select_monitor([a, b], 7, .Some(Rect { y: 400, ..area }))) is .Err
+}
+
+test "audio mapping keeps system sound before mic and camera in its own file" {
+    let o = options(["record", "--system-audio", "--mic", "Microphone 1", "--camera", "Web cam", "--fps", "24"])?
+    let cmd = segment_command(Source { windows: true, server: "" }, o, "out x", 1, false)
+    let joined = std.text.join(cmd.args, "|")
+    assert joined.contains("audio=virtual-audio-capturer|")
+    assert joined.contains("audio=Microphone 1|")
+    assert joined.contains("video=Web cam|")
+    assert joined.contains("-map|0:v:0|-map|1:a:0|-map|2:a:0")
+    assert joined.contains("file:out x/screen-1.mp4|-map|3:v:0")
+    assert joined.ends_with("file:out x/camera-1.mp4")
+    assert (try options(["record", "--fps", "0"])) is .Err
+}
+
+test "pause manifests contain only relative generated filenames" {
+    assert manifest("screen", 2) == "ffconcat version 1.0\nfile screen-0.mp4\nfile screen-1.mp4\n"
+}
+
+test "device enumeration skips monitor loopback and alternative DirectShow names" {
+    let data = "[{\"name\":\"out.monitor\"},{\"name\":\"mic0\",\"description\":\"Studio mic\"}]"
+    assert pulse_inputs(data) == [Device { id: "mic0", name: "Studio mic" }]
+    let win = directshow_inputs("dev \"Front camera\" (video)\nAlternative name \"abc\"\n dev \"Line in\" (audio)\r\n")
+    assert win.mics == [Device { id: "Line in", name: "Line in" }]
+    assert win.cameras == [Device { id: "Front camera", name: "Front camera" }]
+}
+
+test "record never replaces an existing capture" {
+    provide { std.sys.Host, desktop.Native } {
+        let dir = std.r#test.TempDir.with_prefix("studio-preserve")?
+        defer { dir.close_quiet() }
+        let path = dir.join("screen.mp4")?
+        std.sys.write_text(path, "existing")?
+        let ok = try {
+            record(Source { windows: false, server: ":invalid" }, options([])?, dir.path())?
+            true
+        } catch { CaptureError { .. } => false, _ => ? }
+        assert !ok
+        assert std.sys.Fs.read_text(path)? == "existing"
+    }
+}
