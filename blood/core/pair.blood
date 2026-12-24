@@ -84,7 +84,7 @@ pub fn content_aspect(p: cue.Project) -> f32 {
     (w / h).clamp(0.1, 10.0)
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 pub fn Rect.contains(r: Rect, p: (f32, f32)) -> bool {

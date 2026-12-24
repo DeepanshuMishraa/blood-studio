@@ -118,6 +118,8 @@ pub struct Hearing {
     priv guess: Vec<str> = []
 }
 
+pub fn Hearing.new() -> Hearing { Hearing {} }
+
 pub fn Hearing.apply(mut h: Hearing, text: str, settled: bool) {
     h.guess.clear()
     for word in text.split_whitespace() {
@@ -211,6 +213,8 @@ pub struct Pace {
     priv shown: u64 = 0
     priv led_at: Option<u64> = .None
 }
+
+pub fn Pace.new() -> Pace { Pace {} }
 
 priv fn lead(moves: [Advance]) -> u64 {
     let first = moves[0]

@@ -58,6 +58,22 @@ test "area down averages every covered pixel" {
     }
 }
 
+test "shadow clips at the canvas and blends over translucent pixels" {
+    provide { std.tasks.PoolTasks } {
+        let .Some(pm) = gfx.Pixmap.new(4, 4) else { fail device.glb.GlbError.Corrupt("canvas") }
+        pm.fill(gfx.Color.from_rgba8(128, 64, 32, 128))
+        let mask = gfx.Pixmap { w: 1, h: 1, px: [0, 0, 0, 128] }
+        draw_shadow(Shadow { x: -2, y: 2, opacity: 0.5, pm: mask }, mut pm)
+        for y in 0u32..4 {
+            for x in 0u32..4 {
+                let .Some(c) = pm.pixel(x, y) else { fail device.glb.GlbError.Corrupt("pixel") }
+                if x < 2 && y >= 2 { assert c == gfx.Color.from_rgba8(48, 24, 12, 160) }
+                else { assert c == gfx.Color.from_rgba8(64, 32, 16, 128) }
+            }
+        }
+    }
+}
+
 test "video fills the screen inside the body" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let c = Case { kind: .IPhone18ProMax }
@@ -90,6 +106,38 @@ priv fn render_cases() -> Vec<(str, Case)> {
         ("macbook-mid", Case { kind: laptop, fold: 0.72, tilt: (-18.0, 32.0, 0.0) }),
         ("macbook-tilt", Case { kind: laptop, tilt: (8.0, -22.0, 0.0) }),
     ]
+}
+
+test "composited poses match the Rust reference" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(sheet) = gfx.Pixmap.open("blood/device/poses.png") else {
+            fail device.glb.GlbError.Corrupt("missing pose reference")
+        }
+        let side: u64 = 192
+        assert sheet.w == 768 && sheet.h == 384
+        let video = checker(1280, 800)
+        let cases = render_cases()
+        let indices: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 9]
+        for k in KINDS {
+            let rig = Rig.load("assets", k)?
+            for tile in 0..indices.len() {
+                let c = cases[indices[tile]].1
+                if c.kind != k { continue }
+                let .Some(pm) = render_case(rig, c, (side.to_u32(), side.to_u32()), video) else {
+                    fail device.glb.GlbError.Corrupt(cases[indices[tile]].0.clone())
+                }
+                let delta: u64 = 0
+                for y in 0..side {
+                    let row = ((tile / 4 * side + y) * sheet.w.to_u64() + tile % 4 * side) * 4
+                    for x in 0..(side * 4) {
+                        let actual = pm.px[y * side * 4 + x].to_i32()
+                        delta += (actual - sheet.px[row + x].to_i32()).abs().to_u64()
+                    }
+                }
+                assert delta < 256
+            }
+        }
+    }
 }
 
 test "render PNGs" {

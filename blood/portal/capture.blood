@@ -5,38 +5,37 @@ pub linear struct Recording {
     pub size: Size
     priv session: Session
     priv pipeline: Pipeline
-    priv file: Output
+    priv files: Files
     priv paused: bool
 }
 
-priv fn open(target: str, path: str, fps: u32) -> Recording needs { Native } fails { Error } {
+priv fn open(target: str, path: str, fps: u32, tracks: Tracks) -> Recording needs { Native } fails { Error } {
     let selection = parse_target(target)?
-    let file = stage(path)?
-    errdefer discard(move file)
+    let files = stage_files(path, tracks.camera.is_some())?
+    errdefer discard_files(move files)
     let session = authorize(selection, fps != 0)?
     errdefer close_session(move session)
     let source = "pipewiresrc fd=${session.fd} path=${session.node} always-copy=true do-timestamp=true keepalive-time=200"
-    let p = pipeline(description(source, selection, fps, file.fd))?
+    let camera: Option<i32> = if files.camera is .Some(out) { .Some(out.fd) } else { .None }
+    let p = pipeline(description(source, selection, fps, files.screen.fd, tracks, camera), tracks)?
     errdefer dispose(move p)
     change(p, PLAYING)?
     let size = dimensions(p)?
-    Recording { size, session: move session, pipeline: move p, file: move file, paused: false }
+    Recording { size, session: move session, pipeline: move p, files: move files, paused: false }
 }
 
-priv fn complete(move p: Pipeline, move file: Output, video: bool, paused: bool) needs { Native } fails { Error } {
+priv fn complete(move p: Pipeline, move files: Files, video: bool, paused: bool) needs { Native } fails { Error } {
     if std.os.target() is .Linux {
-        try { finish(p, video, paused)? } catch {
-            Error { message } => {
-                dispose(move p)
-                discard(move file)
-                fail Error { message }
-            }
-        }
+        let result = try finish(p, video, paused)
         dispose(move p)
-        publish(move file)?
+        if result is .Err(e) {
+            discard_files(move files)
+            fail e
+        }
+        publish_files(move files)?
     } else {
         dispose(move p)
-        discard(move file)
+        discard_files(move files)
         fail Error { message: "Wayland capture is only available on Linux." }
     }
 }
@@ -44,9 +43,9 @@ priv fn complete(move p: Pipeline, move file: Output, video: bool, paused: bool)
 /// Save one PNG from the source selected in the desktop chooser. Areas use source pixels.
 pub fn screenshot(target: str, path: str) -> Size needs { Native } fails { Error } {
     if std.os.target() is .Linux {
-        let Recording { size, session, pipeline, file, .. } = open(target, path, 0)?
+        let Recording { size, session, pipeline, files, .. } = open(target, path, 0, Tracks {})?
         defer close_session(move session)
-        complete(move pipeline, move file, false, false)?
+        complete(move pipeline, move files, false, false)?
         return size
     }
     fail Error { message: "Wayland capture is only available on Linux." }
@@ -54,8 +53,17 @@ pub fn screenshot(target: str, path: str) -> Size needs { Native } fails { Error
 
 /// Start a video-only H.264 MP4. Wayland's chooser, not a caller-supplied ID, chooses the source.
 pub fn start(target: str, path: str, fps: u32) -> Recording needs { Native } fails { Error } {
+    start_with(target, path, fps, .None, false, .None)?
+}
+
+/// Optional PulseAudio sources share the screen MP4 (system first). A V4L2 camera writes
+/// `camera.mp4` next to it. One pipeline clocks, pauses and finalizes all requested streams.
+pub fn start_with(target: str, path: str, fps: u32, mic: Option<str>, system: bool, camera: Option<str>) -> Recording needs { Native } fails { Error } {
     if fps == 0 || fps > 240 { fail Error { message: "Choose a frame rate from 1 to 240." } }
-    if std.os.target() is .Linux { return open(target, path, fps)? }
+    let tracks = Tracks { system }
+    if mic is .Some(source) { tracks.mic = .Some(microphone(source)?) }
+    if camera is .Some(device) { tracks.camera = .Some(camera_device(device)?) }
+    if std.os.target() is .Linux { return open(target, path, fps, tracks)? }
     fail Error { message: "Wayland capture is only available on Linux." }
 }
 
@@ -79,7 +87,7 @@ pub fn Recording.resume(mut r: Recording) needs { Native } fails { Error } {
 
 /// Finalize the MP4 and relinquish the portal grant, including on error.
 pub fn Recording.stop(move r: Recording) needs { Native } fails { Error } {
-    let Recording { session, pipeline, file, paused, .. } = move r
+    let Recording { session, pipeline, files, paused, .. } = move r
     defer close_session(move session)
-    complete(move pipeline, move file, true, paused)?
+    complete(move pipeline, move files, true, paused)?
 }

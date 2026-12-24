@@ -121,6 +121,7 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
     let w = width - 40.0
     v.scroll(s.panel.title(), ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
         v.col("controls", ui.Box { w: .Fixed(width), h: .Hug, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
+            if s.menu { clip_menu(s, mut v) }
             v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, ui.FACE_BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
             match s.panel {
                 .Zoom => zoom_controls(s, mut v, w)
@@ -184,7 +185,9 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     if s.project.audio.music is .Some(m) {
                         flip(mut v, "Background music", m.level.on, .Toggle(.Music))
                         sliders(s, mut v, [Param.MusicVolume], w)
+                        song_view(s, mut v, m, w)
                     }
+                    pill(mut v, "choose", "Choose music…", false, .Host(.PickMusic))
                 }
                 .Captions => {
                     flip(mut v, "Show captions", s.project.captions.visible, .Toggle(.Captions))

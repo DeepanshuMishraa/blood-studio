@@ -54,18 +54,40 @@ priv fn transport(s: Model, mut v: ui.View<Msg>, width: f32) {
         pill(mut v, "play", if s.playing { "Pause" } else { "Play" }, true, .Play)
         v.text("time", "${fmt_time(s.playhead)}  /  ${fmt_time(s.duration())}", type_of(mut v, bone(), 12.0, ui.FACE_TABULAR_MONO))
         v.spacer("gap", .Fill, .Fixed(1.0))
-        if s.project.source.kind is .Recording { pill(mut v, "split", "Split", false, .Split) }
+        if s.project.source.kind is .Recording {
+            pill(mut v, "cut", "Cut", s.cutting, .Cut)
+            pill(mut v, "split", "Split", false, .Split)
+        } else {
+            let t = s.duration()
+            pill(mut v, "shorter", "−1s", false, .Length(t - 1.0))
+            pill(mut v, "longer", "+1s", false, .Length(t + 1.0))
+        }
         pill(mut v, "zoom", "+ Zoom", false, .AddZoom)
+        pill(mut v, "text", "+ Text", false, .AddText)
         if s.project.source.has_camera { pill(mut v, "camera", "+ Camera", false, .AddCamera) }
-        if s.sel is .Some(_) { pill(mut v, "del", "Delete", false, .Delete) }
+        if s.sel is .Some(_) {
+            pill(mut v, "menu", "Edit layer", s.menu, .Menu)
+            pill(mut v, "del", "Delete", false, .Delete)
+        }
         v.spacer("gap2", .Fill, .Fixed(1.0))
         pill(mut v, "less", "−", false, .Scale { factor: 0.7, width })
         pill(mut v, "fit", "Fit", false, .Fit)
         pill(mut v, "more", "+", false, .Scale { factor: 1.4, width })
+        pill(mut v, "tracks", if s.tracks_open { "Hide tracks" } else { "Show tracks" }, false, .ShowTracks)
     }
 }
 
 priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
+    if s.menu {
+        v.key(.Escape, ui.Mods {}, .Cancel)
+        if s.sel is .Some(.Segment(_)) || s.sel is .Some(.Music(_)) { v.key(.Enter, ui.Mods {}, .Clip(.Custom)) }
+        return
+    }
+    if s.editing is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .FinishText)
+        v.key(.Enter, ui.Mods {}, .FinishText)
+        return
+    }
     for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
         v.key(.Char('z'), mods, .Undo)
         v.key(.Char('z'), ui.Mods { shift: true, ..mods }, .Redo)
@@ -73,9 +95,23 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
         v.key(.Char('='), mods, .ZoomStep(0.25))
         v.key(.Char('-'), mods, .ZoomStep(-0.25))
         v.key(.Char('c'), ui.Mods { shift: true, ..mods }, .Copy)
+        if s.effect() is .Some(_) {
+            v.key(.Char('c'), mods, .Clip(.Copy))
+            v.key(.Char('v'), mods, .Clip(.Paste))
+        }
         v.key(.Char('\\'), mods, .Panel(s.panel))
     }
     v.key(.Char('r'), ui.Mods {}, .Crop)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char('v'), ui.Mods {}, .Tool(.Select))
+    if !s.has_timeline() {
+        v.key(.Char('s'), ui.Mods {}, .Tool(.Shape(s.last_shape)))
+        v.key(.Char('t'), ui.Mods {}, .Tool(.Text))
+        v.key(.Char('b'), ui.Mods {}, .Tool(.Pixelate))
+        v.key(.Char('f'), ui.Mods {}, .Tool(.Spotlight))
+        v.key(.Char('p'), ui.Mods {}, .Tool(.Pen))
+        v.key(.Char('h'), ui.Mods {}, .Tool(.Highlighter))
+    }
     v.key(.Backspace, ui.Mods {}, .Delete)
     v.key(.Delete, ui.Mods {}, .Delete)
     if s.has_timeline() {
@@ -88,6 +124,7 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let vp = v.vp()
+    if s.confirm is .Some(c) { confirm_view(s, mut v, c); return }
     if s.crop is .Some(c) {
         v.key(.Escape, ui.Mods {}, .Crop)
         v.key(.Enter, ui.Mods {}, .CropSave)
@@ -96,7 +133,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
     }
     shortcuts(s, mut v)
     let w = (vp.w - 32.0).max(1.0)
-    let deck: f32 = if s.has_timeline() { s.track_height() + 48.0 } else { 0.0 }
+    let deck: f32 = if s.has_timeline() && s.tracks_open { s.track_height() + 48.0 } else { 46.0 }
     let h = (vp.h - deck - 88.0).max(1.0)
     let side = (w * 0.31).clamp(230.0, 304.0)
     let open = ui.clamp01(v.spring("drawer", if s.drawer { 1.0 } else { 0.0 }, ui.motion.MORPH))
@@ -120,11 +157,17 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
                     if !s.image.is_none() {
                         v.image("preview", ui.Size { w: pw, h: ph }, s.image)
                     }
-                    if s.has_timeline() { bare(mut v, "tap", "Play or pause", 9.0, .Play) }
+                    annotation_surface(s, mut v, pw, ph)
+                }
+                if !s.notice.is_empty() {
+                    at(mut v, "notice", 14.0, h - 52.0, available - 28.0, 38.0, v.style(ui.Style { bg: .Some(plate()), radius: 16.0, pad: ui.Insets.xy(12.0, 10.0), animate: true, fade_enter: true, fade_exit: true })) { v =>
+                        note(mut v, s.notice)
+                    }
                 }
                 v.row("tools", ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 2.0), align: .Center, gap: 6.0 }) { v =>
                     v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, ui.FACE_SEMIBOLD))
                     pill(mut v, "crop", "Crop", false, .Crop)
+                    pill(mut v, "remove", "Delete capture", false, .Confirm(.Delete))
                     if s.project.source.kind is .Screenshot {
                         pill(mut v, "static", "Static", s.project.mode is .Static, .Mode(.Static))
                         pill(mut v, "motion", "Motion", s.project.mode is .Motion, .Mode(.Motion))
@@ -136,13 +179,14 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             if open > 0.001 {
                 let slide = ease_sheet(open)
                 at(mut v, "sheet", w - side * slide, 0.0, side, h, v.style(ui.Style { opacity: open })) { v =>
-                    inspector(s, mut v, side, h)
+                    if s.editing is .Some(id) { text_controls(s, mut v, id, side, h) }
+                    else { inspector(s, mut v, side, h) }
                 }
             }
         }
         if s.has_timeline() {
             transport(s, mut v, w)
-            timeline(s, mut v, w)
-        }
+            if s.tracks_open { timeline(s, mut v, w) }
+        } else { annotation_tools(s, mut v) }
     }
 }

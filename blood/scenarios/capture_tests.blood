@@ -63,5 +63,16 @@ test "isolated X11 screenshot and paused recording survive the real helper proto
         assert clicked && released
         let .Some(frame) = media.frame_at(core.screen_video(rec), 0.1, w, h) else { assert false; return }
         assert frame.len() == w.to_u64() * h.to_u64() * 4
+        let project = core.import_recording(rec, false, false, target.framing())?
+        assert project.source.width == w && project.source.height == h
+        assert project.source.duration == probe.duration
+        assert core.load(rec)? == project
+        let history = cue.History.new()
+        history.snapshot(project)
+        project.name = "Capture check"
+        assert history.undo(mut project) && project.name != "Capture check"
+        assert history.redo(mut project)
+        core.save(rec, project)?
+        assert core.load(rec)?.name == "Capture check"
     }
 }

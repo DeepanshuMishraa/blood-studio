@@ -1,19 +1,20 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Window { Library, Project(u64) }
+pub enum Window { Library, Project(u64), Settings, Capture }
 
 pub enum Msg {
     Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
+    Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
 }
 
 priv struct Document {
     id: u64
     dir: str
-    project: cue.Project
-    image: ui.ImageId = ui.ImageId.none()
+    model: editorui.Model
+    saved: u64 = 0
     checked: bool = false
 }
 
@@ -23,16 +24,12 @@ pub struct App {
     priv next_id: u64 = 1
     priv library_open: bool = true
     priv palette: Palette = DARK
+    priv settings: core.Settings = core.Settings {}
+    priv prefs: Preferences = Preferences {}
+    priv bar: CaptureBar = CaptureBar {}
     priv error: str = ""
     priv location: str = ""
     priv choosing: bool = false
-}
-
-priv fn default_library() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("BLOOD_STUDIO_LIBRARY") is .Some(root) { return root }
-    if std.sys.Env.var("CUE_LIBRARY") is .Some(root) { return root }
-    let videos = if std.os.target() is .MacOs { "Movies" } else { "Videos" }
-    std.path.join(std.path.join(std.sys.home_dir() ?? std.sys.temp_dir(), videos), "Blood Studio")
 }
 
 priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
@@ -43,16 +40,13 @@ priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
 
 priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
     for d in s.documents { if d.dir == dir { return } }
-    let project = load_project(dir) catch {
-        OpenError.Read(path) => { s.error = "Cannot read $path."; return }
-        OpenError.Invalid(path) => { s.error = "$path is not a valid project. The media files in that folder are untouched."; return }
-    }
-    s.documents.push(Document { id: s.next_id, dir: dir.clone(), project })
+    let project = core.load(dir) catch { e => { s.error = e.message; return } }
+    s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move project) })
     s.next_id += 1
 }
 
 priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
-    if std.sys.Fs.exists(std.path.join(path, "project.json")) ?? false {
+    if std.sys.Fs.exists(core.project_path(path)) ?? false {
         open_project(mut s, path)
     } else {
         let next = Library { root: path.clone(), today: s.lib.today }
@@ -70,29 +64,23 @@ priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
         sh.on_close(.Close(.Library))
         sh.every("library", std.time.millis(1200), .Refresh)
     }
+    if s.prefs.open {
+        sh.window(.Settings, "Settings", 680.0, 760.0)
+        sh.on_close(.Close(.Settings))
+    }
+    if s.bar.open { capture_shell(s.bar, mut sh) }
     for d in s.documents {
-        sh.window(.Project(d.id), d.project.name, 1280.0, 860.0)
+        sh.window_with(.Project(d.id), d.model.project.name, ui.app.WindowSpec { kind: .Standard {
+            initial_size: ui.app.Size.new(1280.0, 860.0), min: .Some(ui.app.Size.new(900.0, 560.0)), close: .Ask } })
         sh.on_close(.Close(.Project(d.id)))
     }
 }
 
-priv fn draw_document(d: Document, mut v: ui.View<Msg>, p: Palette) {
-    let src = d.project.source
-    let scale = ((v.width() - 96.0) / src.width.to_f32().max(1.0)).min((v.height() - 200.0) / src.height.to_f32().max(1.0)).max(0.0)
-    v.col("project", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(32.0), gap: 22.0, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
-        v.row("bar", ui.Box { align: .Center, gap: 16.0 }) { v =>
-            button(mut v, p, "back", "Back to captures", .Close(.Project(d.id)))
-            v.text_box("name", d.project.name, .Fill, .Fixed(28.0), type_of(mut v, p.text, 20.0, ui.FACE_BOLD))
-            button(mut v, p, "reveal", "Show in folder", .Reveal(d.dir.clone()))
-        }
-        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hue(p.stage)), radius: 22.0 }) }) { v =>
-            if !d.image.is_none() {
-                v.image("source", ui.Size { w: scale * src.width.to_f32(), h: scale * src.height.to_f32() }, d.image)
-            } else { v.text("path", d.dir, type_of(mut v, p.muted, 15.0)) }
-        }
-        let kind = if src.kind is .Recording { "Recording   ${clock(d.project.out_duration())}" } else { "Screenshot" }
-        v.text("details", "$kind    ${src.width} × ${src.height}    ${d.project.annotations.len()} annotations", type_of(mut v, p.muted, 13.0, ui.FACE_TABULAR_MONO))
-    }
+priv fn save_document(mut d: Document) -> bool needs { std.sys.Fs } {
+    if d.saved == d.model.revision { return true }
+    if (try core.save(d.dir, d.model.project)).is_err() { return false }
+    d.saved = d.model.revision
+    true
 }
 
 priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
@@ -159,6 +147,8 @@ priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
 priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
     v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
     v.key(.Char('w'), ui.Mods { cmd: true }, .Close(id))
+    v.key(.Char(','), ui.Mods { cmd: true }, .Settings)
+    v.key(.Char('n'), ui.Mods { cmd: true }, .Capture)
     v.stack("root", ui.Box { h: .Fill }) { v =>
         match id {
             .Library => {
@@ -167,7 +157,14 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
                     draw_dialog(s, mut v, s.palette)
                 }
             }
-            .Project(ix) => for d in s.documents { if d.id == ix { draw_document(d, mut v, s.palette) } }
+            .Settings => draw_preferences(s, mut v)
+            .Capture => draw_capture(s, mut v)
+            .Project(ix) => for d in s.documents {
+                if d.id == ix {
+                    v.scope("ed", |move child: editorui.Msg| -> Msg { .Edit(ix, move child) }) { child => editorui.draw(d.model, mut child) }
+                    if !s.error.is_empty() { draw_dialog(s, mut v, s.palette) }
+                }
+            }
         }
     }
 }
@@ -180,10 +177,36 @@ priv fn dismiss(mut s: App) {
     s.error = ""
 }
 
-priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host, std.sys.Process } {
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host, std.sys.Process, std.sys.Env } {
     let dialog = ui.key("root").child("modal").child("wrap").child("dialog")
     match move msg {
-        .Quit => cmds.quit()
+        .Quit => {
+            for d in mut s.documents {
+                if !save_document(mut d) { s.error = "Could not save ${d.model.project.name}. Check the project folder and try again."; return }
+            }
+            cmds.quit()
+        }
+        .Settings => s.prefs.open = true
+        .Pref(pref) => change_preference(mut s, move pref)
+        .Capture => open_bar(mut s.bar)
+        .Bar(action) => on_bar(mut s, move action, mut cmds)
+        .Save(ix, revision) => for d in mut s.documents {
+            if d.id == ix && revision == d.model.revision && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}." }
+        }
+        .Edit(ix, event) => for d in mut s.documents {
+            if d.id != ix { continue }
+            let revision = d.model.revision
+            let child = ui.Cmds.new<editorui.Msg>()
+            editorui.on(mut d.model, move event, mut child)
+            child.drain { move effect => cmds.push(effect.map(|move sub: editorui.Msg| -> Msg { .Edit(ix, move sub) })) }
+            if d.model.revision != revision { cmds.after(std.time.millis(350), .Save(ix, d.model.revision)) }
+            if d.model.request is .Some(.Back) {
+                d.model.request = .None
+                s.library_open = true
+                cmds.send(.Close(.Project(ix)))
+            }
+            break
+        }
         .Refresh => refresh(mut s)
         .Sort => s.lib.oldest = !s.lib.oldest
         .Kind(i) => s.lib.kind = i
@@ -201,7 +224,14 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Open(dir) => { dismiss(mut s); open_project(mut s, dir) }
         .Close(id) => match id {
             .Library => s.library_open = false
-            .Project(ix) => s.documents.retain { d => d.id != ix }
+            .Settings => { s.prefs.open = false; s.prefs.recording = .None }
+            .Capture => s.bar.open = false
+            .Project(ix) => {
+                for d in mut s.documents {
+                    if d.id == ix && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}."; return }
+                }
+                s.documents.retain { d => d.id != ix }
+            }
         }
         .Dismiss => dismiss(mut s)
         .Search => {
@@ -242,8 +272,9 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
                 let valid = false
                 for c in s.lib.cards { if c.dir == dir { valid = true } }
                 dismiss(mut s)
-                if valid && (try std.sys.Fs.remove_tree(dir)).is_err() {
-                    s.error = "Couldn't delete that capture. It's still in your library."
+                if valid {
+                    if (try core.delete(dir)).is_err() { s.error = "Couldn't delete that capture. It's still in your library." }
+                    else { s.documents.retain { d => d.dir != dir } }
                 }
                 refresh(mut s)
             }
@@ -254,11 +285,19 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
-        let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { default_library() }
+        core.migrate()
+        let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { core.root() }
         if args.len() != 2 && (try std.sys.Fs.make_dir_all(root)) is .Err(e) { std.sys.Stdio.eprintln("Cannot create $root: $e") }
-        let s = App { lib: Library { root, today: local_time(std.time.Timestamp { ns: std.time.wall_ns() }).date } }
+        let (settings, warning) = core.Settings.load()
+        let prefs = Preferences { path: core.Settings.path(), notice: warning ?? "", system_light: system_light() }
+        let s = App { lib: Library { root, today: local_time(std.sys.Clock.wall()).date }, settings, prefs }
+        apply_theme(mut s)
         refresh(mut s)
-        if args.len() == 1 { browse(mut s, args[0]) }
+        if args.len() == 1 {
+            if args[0] == "--settings" { s.prefs.open = true }
+            else if args[0] == "--capture-bar" { open_bar(mut s.bar) }
+            else { browse(mut s, args[0]) }
+        }
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
