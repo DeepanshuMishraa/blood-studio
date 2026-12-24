@@ -47,9 +47,14 @@ priv extern service Mac {
     fn pop(pool: Obj) = "objc_autoreleasePoolPop"
 }
 
-priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, Vision, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, Phone, std.Unsafe, std.sys.Stdio, std.sys.Fs }
 
 priv fn spin(seconds: f64) needs { Mac, std.Unsafe } { let _ = Mac.spin(Mac.mode().read(), seconds, 1) }
+
+priv fn delay(seconds: f64) needs { Mac, std.Unsafe } {
+    let deadline = now() + seconds
+    while now() < deadline { spin((deadline - now()).max(0.0)) }
+}
 
 priv fn line(reply: Obj) -> Option<str> needs { Screen, Mac } {
     let err: Option<Obj> = .None
@@ -103,11 +108,15 @@ priv fn failure(id: str, msg: str) -> str {
     "{$id\"event\":\"error\",\"message\":${std.json.encode(msg)}}"
 }
 
-priv fn run(args: Vec<str>) needs { Native } fails { Error } {
+priv fn run(args: Vec<str>) needs { Native, Segment } fails { Error } {
     let cmd = args.get(0) ?? ""
     match cmd {
         "list" => run_list()?
         "record" => run_record(args)?
+        "phone-watch" => phone_watch()
+        "camera-preview" => run_camera(args, false)?
+        "camera-stream" => run_camera(args, true)?
+        "segment" => segment(args)?
         "serve" => serve()
         "warm-vision" => warm_vision()
         "ocr" => {
@@ -117,6 +126,7 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
         "screenshot" => {
             let .Some(spec) = arg(args, "--target") else { fail error("screenshot needs --target and --out") }
             let .Some(out) = arg(args, "--out") else { fail error("screenshot needs --target and --out") }
+            if spec.starts_with("phone:") { return phone_screenshot(spec[6..], out, args)? }
             let target = resolve(spec, false)?
             shoot(target, out, "")?
         }
@@ -126,7 +136,7 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, std.Unsafe } {
+        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, Phone, Segment, std.Unsafe } {
             let pool = Mac.pool()
             defer Mac.pop(pool)
             let _ = Mac.policy(Mac.shared(Mac.app()), 2)

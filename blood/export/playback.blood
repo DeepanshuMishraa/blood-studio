@@ -1,0 +1,82 @@
+namespace export
+
+pub fn copy_png_to_clipboard(png: str) needs { core.Desktop, std.sys.Fs } fails { ExportError } {
+    core.copy_png(png) catch { e => fail ExportError.Clipboard(e.message()) }
+}
+
+pub fn copy_file_to_clipboard(path: str) needs { core.Desktop, std.sys.Fs } fails { ExportError } {
+    core.copy_file(path) catch { e => fail ExportError.Clipboard(e.message()) }
+}
+
+priv fn playback(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { ExportError } {
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = .Null
+    opts.stderr = .Null
+    std.sys.spawn_io(cmd, opts) catch { e => fail ExportError.Media(.Spawn { tool: cmd.program.clone(), source: e }) }
+}
+
+pub fn spawn_music_preview(path: str, range: Option<cue.SongRange>, gain: f32) -> std.sys.IoChild needs { std.sys.Process } fails { ExportError } {
+    let native = std.os.target() is .MacOs
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error"]
+    if native { args.push("-nostdin") } else { args.append_cloned(["-nodisp", "-autoexit"]) }
+    if range is .Some(r) {
+        args.append_cloned(["-ss", std.text.fmt_f64_fixed(r.start, 3), "-t", std.text.fmt_f64_fixed(r.len(), 3)])
+    }
+    args.append_cloned(["-i", path.clone(), "-af", "volume=${std.text.fmt_f32_fixed(gain, 3)}"])
+    if native { args.append_cloned(["-f", "audiotoolbox", "-"]) }
+    playback(media.command(if native { "ffmpeg" } else { "ffplay" }, move args))?
+}
+
+priv fn filter_path(path: str) -> str {
+    let escaped = std.text.replace(std.text.replace(std.text.replace(path, "\\", "\\\\"), ":", "\\:"), "'", "\\'")
+    let quoted = std.text.replace(escaped, "'", "'\\''")
+    "'$quoted'"
+}
+
+priv fn play_graph(dir: str, p: cue.Project, music: Option<str>, from: f64, seek: f64) -> Option<str> {
+    let tracks = audioexport.recorded_tracks(p)
+    let inputs = audioexport.AudioInputs {}
+    if !tracks.is_empty() { inputs.screen = .Some(0) }
+    if music.is_some() { inputs.music = .Some(1) }
+    let body = audioexport.audio_graph_from(p, inputs, from, seek)?
+    let prefix = ""
+    for track in tracks {
+        let parts = std.text.split(body, "[0:a:${track.stream}]")
+        let n = parts.len() - 1
+        if n == 0 { continue }
+        let file = filter_path(core.screen_video(dir))
+        prefix.push("amovie=filename=$file:streams='a\\:${track.stream}':seek_point=${std.text.fmt_f64_fixed(seek, 4)},asetpts=PTS-${std.text.fmt_f64_fixed(seek, 4)}/TB")
+        if n > 1 { prefix.push(",asplit=$n") }
+        let next = parts[0].clone()
+        for i in 1..parts.len() {
+            let label = "[src${track.stream}_$i]"
+            prefix.push(label)
+            next.push(label)
+            next.push(parts[i])
+        }
+        prefix.push(";")
+        body = move next
+    }
+    if music is .Some(path) && body.contains("[1:a]") {
+        prefix.push("amovie=filename=${filter_path(path)}:loop=0,asetpts=N/SR/TB[music];")
+        body = std.text.replace(body, "[1:a]", "[music]")
+    }
+    prefix.push(std.text.replace(body, "[aout]", "[out0]"))
+    .Some(move prefix)
+}
+
+pub fn spawn_preview_audio(dir: str, p: cue.Project, from: f64) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
+    let music = music_source(dir, p) ?? Option.None
+    let seek = audioexport.audio_seek(p, from)
+    let cmd = if std.os.target() is .MacOs {
+        let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
+        if !soundtrack(mut args, dir, p, .None, music, 0, from, seek) { return .None }
+        args.append_cloned(["-f", "audiotoolbox", "-"])
+        media.command("ffmpeg", move args)
+    } else {
+        let graph = play_graph(dir, p, music, from, seek)?
+        media.command("ffplay", ["-hide_banner", "-loglevel", "error", "-nodisp", "-autoexit", "-f", "lavfi", graph])
+    }
+    match move (try playback(cmd)) { .Ok(child) => .Some(move child), .Err(_) => .None }
+}

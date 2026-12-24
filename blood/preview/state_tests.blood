@@ -1,0 +1,51 @@
+namespace preview
+
+priv fn draw_test(p: cue.Project, size: (u32, u32), g: Gathered, side: Option<PairState>, other: Option<Gathered>) -> Option<gfx.Pixmap> {
+    let _ = p.name
+    let _ = side is .Some
+    let _ = other is .Some
+    g.with_inputs { inputs =>
+        if inputs.screen is .Some(pm) { gfx.scaled(pm, size.0, size.1) } else { Option<gfx.Pixmap>.None }
+    }
+}
+
+test "held preview redraws after resize edit or error" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.path.join(std.sys.temp_dir(), "studio-reuse-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let .Some(pm) = gfx.Pixmap.new(32, 18) else { fail PreviewError { message: "missing raster" } }
+        pm.fill(gfx.Color.WHITE)
+        assert pm.save_png(core.screenshot_file(dir))
+        let p = core.import_screenshot(dir, 32, 18, .Bare)?
+        let renderer = render.Renderer.new(gfx.Resources.at(""))
+        defer render.Renderer.release(move renderer)
+        let state = State.at(dir)
+        defer State.close(move state)
+        let req = Request { id: 0, dir: dir.clone(), snapshot: Snapshot.new(p), t: 0.0, size: (64, 36), decode_max_w: 64 }
+        assert state.draw(renderer, req, draw_test)? is .Draw
+        req.t = 0.1
+        assert state.draw(renderer, req, draw_test)? is .Unchanged
+        req.size = (96, 54)
+        assert state.draw(renderer, req, draw_test)? is .Draw
+        let edited = req.snapshot.project.clone()
+        edited.appearance.border.thickness = 3.0
+        assert req.snapshot.same_text_inputs(edited)
+        edited.keys.style.linger += 0.2
+        assert !req.snapshot.same_text_inputs(edited)
+        req.snapshot = Snapshot.new(edited)
+        assert state.draw(renderer, req, draw_test)? is .Draw
+        req.dir = std.path.join(dir, "missing")
+        assert (try state.draw(renderer, req, draw_test)) is .Err
+        req.dir = dir.clone()
+        assert state.draw(renderer, req, draw_test)? is .Draw
+        let worker = Previewer.new()
+        defer Previewer.release(move worker)
+        for i in 1..101 {
+            req.id = i
+            worker.request(req.clone())
+        }
+        assert worker.requests.len() == 1
+        assert worker.requests.try_recv() is .Ok(last) && last.id == 100
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
