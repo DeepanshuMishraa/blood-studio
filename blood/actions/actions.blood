@@ -43,19 +43,45 @@ priv fn build_menu(s: Session) needs { Native } {
     Native.publish(s.handle)
 }
 
-priv fn register(mut s: Session) needs { Native } {
-    s.failures.clear()
+@derive(Copy)
+priv struct Registration {
+    id: u32
+    action: core.GlobalAction
+    key: u32
+    mods: u32
+}
+
+priv fn registrations(bindings: core.GlobalBindings, os: std.os.Os, mut failures: Map<core.GlobalAction, str>) -> Vec<Registration> {
+    let result: Vec<Registration> = []
+    let used: Map<u64, core.GlobalAction> = Map.new()
     for i in 0..MENU.len() {
         let .Some(.Global(a)) = MENU[i] else { continue }
-        let .Some(sc) = s.global.get(a) else { continue }
-        let .Some(key) = key_code(std.os.target(), sc.key) else {
-            s.failures.insert(a, "${sc.display()} is not a valid shortcut")
+        let .Some(sc) = bindings.get(a) else { continue }
+        let .Some(key) = key_code(os, sc.key) else {
+            failures.insert(a, "${sc.display()} is not a valid shortcut")
             continue
         }
+        let mods = modifiers(os, sc)
+        let chord = (mods.to_u64() << 32) | key.to_u64()
+        if used.lookup(chord) is .Some(other) {
+            failures.insert(a, "${sc.display()} is already assigned to ${other.label()}")
+            continue
+        }
+        used.insert(chord, a)
+        result.push(Registration { id: i.to_u32() + 1, action: a, key, mods })
+    }
+    result
+}
+
+priv fn register(mut s: Session) needs { Native } {
+    s.failures.clear()
+    let shortcuts = registrations(s.global, std.os.target(), mut s.failures)
+    for binding in shortcuts {
         if s.handle == 0 {
-            s.failures.insert(a, "Global shortcuts are unavailable")
-        } else if Native.bind(s.handle, i.to_u32() + 1, key, modifiers(std.os.target(), sc)) == 0 {
-            s.failures.insert(a, "${sc.display()} is already in use or unavailable")
+            s.failures.insert(binding.action, "Global shortcuts are unavailable")
+        } else if Native.bind(s.handle, binding.id, binding.key, binding.mods) == 0 {
+            let .Some(sc) = s.global.get(binding.action) else { continue }
+            s.failures.insert(binding.action, "${sc.display()} is already in use or unavailable")
         }
     }
 }
