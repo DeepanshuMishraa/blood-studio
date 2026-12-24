@@ -78,6 +78,7 @@ fn Model.clip_action(mut s: Model, action: ClipAction) {
                         .Speed(value) => s.project.segments[i].speed = value.clamp(cue.SPEED_MIN, cue.SPEED_MAX)
                         _ => {}
                     }
+                    s.refresh_captions()
                 }
                 .Some(.Music(i)) => {
                     if action is .Speed(value) {
