@@ -4,6 +4,7 @@ Package {
         Dep { name: "cue" }
         Dep { name: "gfx" }
         Dep { name: "device" }
+        Dep { name: "core" }
         Dep { name: "math", source: .Blood }
     ]
 }
