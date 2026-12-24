@@ -5,29 +5,48 @@ pub linear struct Recording {
     pub size: Size
     priv session: Session
     priv pipeline: Pipeline
+    priv file: Output
     priv paused: bool
 }
 
 priv fn open(target: str, path: str, fps: u32) -> Recording needs { Native } fails { Error } {
-    if path.is_empty() || path.contains("\0") { fail Error { message: "Invalid output filename." } }
     let selection = parse_target(target)?
+    let file = stage(path)?
+    errdefer discard(move file)
     let session = authorize(selection, fps != 0)?
     errdefer close_session(move session)
     let source = "pipewiresrc fd=${session.fd} path=${session.node} always-copy=true do-timestamp=true keepalive-time=200"
-    let p = pipeline(description(source, selection, fps), path)?
+    let p = pipeline(description(source, selection, fps, file.fd))?
     errdefer dispose(move p)
     change(p, PLAYING)?
     let size = dimensions(p)?
-    Recording { size, session: move session, pipeline: move p, paused: false }
+    Recording { size, session: move session, pipeline: move p, file: move file, paused: false }
+}
+
+priv fn complete(move p: Pipeline, move file: Output, video: bool, paused: bool) needs { Native } fails { Error } {
+    if std.os.target() is .Linux {
+        try { finish(p, video, paused)? } catch {
+            Error { message } => {
+                dispose(move p)
+                discard(move file)
+                fail Error { message }
+            }
+        }
+        dispose(move p)
+        publish(move file)?
+    } else {
+        dispose(move p)
+        discard(move file)
+        fail Error { message: "Wayland capture is only available on Linux." }
+    }
 }
 
 /// Save one PNG from the source selected in the desktop chooser. Areas use source pixels.
 pub fn screenshot(target: str, path: str) -> Size needs { Native } fails { Error } {
     if std.os.target() is .Linux {
-        let Recording { size, session, pipeline, .. } = open(target, path, 0)?
+        let Recording { size, session, pipeline, file, .. } = open(target, path, 0)?
         defer close_session(move session)
-        defer dispose(move pipeline)
-        finish(pipeline, false)?
+        complete(move pipeline, move file, false, false)?
         return size
     }
     fail Error { message: "Wayland capture is only available on Linux." }
@@ -60,11 +79,7 @@ pub fn Recording.resume(mut r: Recording) needs { Native } fails { Error } {
 
 /// Finalize the MP4 and relinquish the portal grant, including on error.
 pub fn Recording.stop(move r: Recording) needs { Native } fails { Error } {
-    let Recording { session, pipeline, paused, .. } = move r
-    if std.os.target() is .Linux {
-        defer close_session(move session)
-        defer dispose(move pipeline)
-        if paused { change(pipeline, PLAYING)? }
-        finish(pipeline, true)?
-    }
+    let Recording { session, pipeline, file, paused, .. } = move r
+    defer close_session(move session)
+    complete(move pipeline, move file, true, paused)?
 }

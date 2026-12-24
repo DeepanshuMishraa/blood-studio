@@ -6,14 +6,14 @@ priv const PLAYING: u32 = 4
 priv const TIMEOUT_NS: u64 = 10000000000
 priv const EOS_OR_ERROR: u32 = 3
 
-priv struct Pipeline {
+priv linear struct Pipeline {
     priv lib: u64
     priv handle: u64
     priv unref: u64
     priv set_state: u64
 }
 
-priv fn description(source: str, target: Target, fps: u32) -> str {
+priv fn description(source: str, target: Target, fps: u32, output: i32) -> str {
     let plan = "$source ! videoconvert"
     if target is .Area { left, top, size } {
         plan.push(" ! videocrop left=$left top=$top right=-1 bottom=-1 ! video/x-raw,width=${size.width},height=${size.height} ! videoconvert")
@@ -23,14 +23,17 @@ priv fn description(source: str, target: Target, fps: u32) -> str {
     } else {
         plan.push(" ! videorate ! video/x-raw,format=Y444,framerate=$fps/1 ! x264enc name=encoder tune=zerolatency speed-preset=veryfast pass=qual quantizer=19 key-int-max=${fps * 2} ! mp4mux")
     }
-    plan.push(" ! filesink name=output sync=false")
+    plan.push(" ! fdsink fd=$output sync=false")
     plan
 }
 
 priv fn dispose(move p: Pipeline) needs { Native } {
-    let _ = Native.set_state(p.set_state, p.handle, NULL_STATE)
-    Native.release(p.unref, p.handle)
-    let _ = Native.unload(p.lib)
+    let Pipeline { lib, set_state, handle, unref } = move p
+    if std.os.target() is .Linux {
+        let _ = Native.set_state(set_state, handle, NULL_STATE)
+        Native.release(unref, handle)
+        let _ = Native.unload(lib)
+    }
 }
 
 priv fn change(p: Pipeline, state: u32) needs { Native } fails { Error } {
@@ -44,7 +47,7 @@ priv fn change(p: Pipeline, state: u32) needs { Native } fails { Error } {
     }
 }
 
-priv fn pipeline(plan: str, path: str) -> Pipeline needs { Native } fails { Error } {
+priv fn pipeline(plan: str) -> Pipeline needs { Native } fails { Error } {
     let lib = library(c"libgstreamer-1.0.so.0")?
     errdefer { let _ = Native.unload(lib) }
     let unref = symbol(lib, c"gst_object_unref")?
@@ -58,14 +61,6 @@ priv fn pipeline(plan: str, path: str) -> Pipeline needs { Native } fails { Erro
     }
     if handle == 0 {
         fail Error { message: "Could not build the Wayland pipeline. Install GStreamer’s PipeWire, base, good and ugly (x264) plugins." }
-    }
-    errdefer Native.release(unref, handle)
-    let output = Native.named(symbol(lib, c"gst_bin_get_by_name")?, handle, c"output")
-    if output == 0 { fail Error { message: "GStreamer has no file output." } }
-    defer Native.release(unref, output)
-    provide { std.mem.Arena } {
-        let filename = std.ffi.CStr.from_str(path) catch { _ => fail Error { message: "Invalid output filename." } }
-        Native.property(symbol(lib, c"gst_util_set_object_arg")?, output, c"location", filename)
     }
     Pipeline { lib, handle, unref, set_state }
 }
@@ -92,7 +87,7 @@ priv fn dimensions(p: Pipeline) -> Size needs { Native } fails { Error } {
     Size { width: width.to_u32(), height: height.to_u32() }
 }
 
-priv fn finish(p: Pipeline, video: bool) needs { Native } fails { Error } {
+priv fn finish(p: Pipeline, video: bool, paused: bool) needs { Native } fails { Error } {
     let bus = Native.get(symbol(p.lib, c"gst_element_get_bus")?, p.handle)
     if bus == 0 { fail Error { message: "No GStreamer event bus." } }
     defer Native.release(p.unref, bus)
@@ -102,6 +97,7 @@ priv fn finish(p: Pipeline, video: bool) needs { Native } fails { Error } {
         if Native.send(send, p.handle, eos) == 0 {
             fail Error { message: "Could not finish the recording." }
         }
+        if paused { change(p, PLAYING)? }
     }
     let release = symbol(p.lib, c"gst_message_unref")?
     let message = Native.pop(symbol(p.lib, c"gst_bus_timed_pop_filtered")?, bus, TIMEOUT_NS, EOS_OR_ERROR)

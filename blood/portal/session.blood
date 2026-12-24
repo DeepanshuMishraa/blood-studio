@@ -1,6 +1,6 @@
 namespace portal
 
-priv struct Session {
+priv linear struct Session {
     priv lib: u64
     priv context: u64
     priv session: u64
@@ -12,11 +12,14 @@ priv struct Session {
 }
 
 priv fn close_session(move s: Session) needs { Native } {
-    let _ = Native.close(s.fd)
-    Native.release(s.close_session, s.session)
-    Native.release(s.release, s.session)
-    Native.release(s.unref_context, s.context)
-    let _ = Native.unload(s.lib)
+    let Session { fd, close_session, session, release, unref_context, context, lib, .. } = move s
+    if std.os.target() is .Linux {
+        let _ = Native.close(fd)
+        Native.release(close_session, session)
+        Native.release(release, session)
+        Native.release(unref_context, context)
+        let _ = Native.unload(lib)
+    }
 }
 
 priv fn request(lib: u64, context: u64, object: u64, kind: u32, cursor: u32) -> u64 needs { Native } fails { Error } {
