@@ -196,10 +196,12 @@ pub fn CursorTrack.rebuild(mut c: CursorTrack, m: CursorMotion) {
     let g = aim
     // Pointer events arrive at the mouse's report rate and jitter by a point or two; a short
     // low-pass turns the stepped path into a continuous one before the spring sees it.
-    let pre: f32 = 1.0 - ((0.0 - dt) / PRE_TAU).exp()
+    // Round the exponential once to f32 before subtraction. A one-ulp error here
+    // accumulates in the spring and changes the cursor's velocity and lean.
+    let pre: f32 = 1.0 - ((0.0 - dt) / PRE_TAU).to_f64().exp().to_f32()
     // Camera follow: two low-pass stages in a row (critically damped), so a pan gathers pace
     // and settles instead of leaving at full speed.
-    let cam: f32 = 1.0 - ((0.0 - dt) / FOLLOW_TAU).exp()
+    let cam: f32 = 1.0 - ((0.0 - dt) / FOLLOW_TAU).to_f64().exp().to_f32()
     let h = dt / 2.0
     c.smooth.clear()
     c.follow.clear()
