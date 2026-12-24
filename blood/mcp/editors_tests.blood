@@ -1,0 +1,93 @@
+namespace mcp.editors_tests
+
+priv struct Editor {
+    root: str
+    dir: str = ""
+    front: bool = false
+    current: Option<cue.Project> = .None
+    previous: Option<cue.Project> = .None
+    next: Option<cue.Project> = .None
+    time: f64 = 0.0
+}
+
+impl mcp.Editors for Editor {
+    fn library(app: Self) -> str { app.root.clone() }
+    fn active(app: Self) -> Option<str> { if app.front { .Some(app.dir.clone()) } else { .None } }
+    fn editor_count(app: Self) -> u64 { if app.current.is_some() { 1 } else { 0 } }
+    fn read(app: Self, dir: str) -> Option<cue.Project> { if dir == app.dir { app.current.clone() } else { .None } }
+    fn open(mut app: Self, dir: str, move project: cue.Project) {
+        app.dir = dir.clone()
+        app.front = true
+        app.current = .Some(move project)
+    }
+    fn commit(mut app: Self, _dir: str, move project: cue.Project) {
+        app.previous = std.mem.replace(mut app.current, .Some(move project))
+        app.next = .None
+    }
+    fn deleted(mut app: Self, dir: str) {
+        if dir == app.dir { app.current = .None; app.front = false }
+    }
+    fn history(mut app: Self, _dir: str, redo: bool) {
+        if redo { app.next = std.mem.replace(mut app.current, app.next.clone()) }
+        else { app.next = std.mem.replace(mut app.current, app.previous.clone()) }
+    }
+    fn seek(mut app: Self, _dir: str, seconds: f64) { app.time = seconds }
+}
+
+priv fn cmd(tool: mcp.Tool, dir: str = "") -> mcp.Command {
+    let args = std.json.object()
+    if !dir.is_empty() { args.push("dir", .Str { value: dir.clone() }) }
+    args.push("padding", std.json.Value.from_u64(38))
+    args.push("t", std.json.Value.from_f64(2.5))
+    mcp.Command { tool, args: args.finish(), port: 47821 }
+}
+
+test "the front editor owns edits, otherwise explicit folders are loaded and saved" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mcp-editor")?
+        defer temp.close_quiet()
+        let dir = temp.join("shot")?
+        std.sys.Fs.make_dir_all(dir)?
+        let _ = core.import_screenshot(dir, 640, 480, .Framed)?
+        let app = Editor { root: temp.path().clone() }
+        assert (try mcp.editor_command(mut app, cmd(.Undo, dir))).is_err()
+        let disk = mcp.editor_command(mut app, cmd(.AppearanceSet, dir))?
+        assert disk.value.get("live")?.as_bool() == .Some(false)
+        assert core.load(dir)?.appearance.background.padding == 38.0
+        let _ = mcp.editor_command(mut app, cmd(.CaptureOpen, dir))?
+        let live = mcp.editor_command(mut app, cmd(.StillToMotion))?
+        assert live.value.get("live")?.as_bool() == .Some(true)
+        assert core.load(dir)?.mode is .Static
+        let _ = mcp.editor_command(mut app, cmd(.Undo))?
+        assert app.current is .Some(p) && p.mode is .Static
+        let _ = mcp.editor_command(mut app, cmd(.Redo))?
+        assert app.current is .Some(p) && p.mode is .Motion
+        let _ = mcp.editor_command(mut app, cmd(.PreviewSeek))?
+        assert app.time == 2.5
+        app.front = false
+        assert (try mcp.editor_command(mut app, cmd(.ProjectGet))).is_err()
+        assert mcp.editor_command(mut app, cmd(.ProjectGet, dir))?.value.get("live")?.as_bool() == .Some(true)
+    }
+}
+
+test "delete requires confirmation and a real capture in this library" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mcp-library")?
+        defer temp.close_quiet()
+        let dir = temp.join("shot")?
+        std.sys.Fs.make_dir_all(dir)?
+        let _ = core.import_screenshot(dir, 320, 240, .Bare)?
+        let app = Editor { root: temp.path().clone() }
+        let index = core.Index.new()
+        let result = mcp.captures_list(mut index, app.root, .Null)?
+        assert result.value.get("captures")?.len() == 1
+        assert (try mcp.capture_delete(mut app, mut index, cmd(.CaptureDelete, dir))).is_err()
+        assert std.sys.Fs.exists(dir)?
+        let args = std.json.object()
+        args.push("confirm", .Bool { value: true })
+        args.push("dir", .Str { value: dir.clone() })
+        let command = mcp.Command { tool: .CaptureDelete, args: args.finish(), port: 47821 }
+        let _ = mcp.capture_delete(mut app, mut index, command)?
+        assert !std.sys.Fs.exists(dir)?
+    }
+}

@@ -2,6 +2,8 @@ Package {
     name: "mcp"
     deps: [
         Dep { name: "cue" }
+        Dep { name: "core" }
+        Dep { name: "media" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
