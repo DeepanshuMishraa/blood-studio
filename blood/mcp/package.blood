@@ -4,6 +4,10 @@ Package {
         Dep { name: "cue" }
         Dep { name: "core" }
         Dep { name: "media" }
+        Dep { name: "gfx" }
+        Dep { name: "render" }
+        Dep { name: "preview" }
+        Dep { name: "export" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }

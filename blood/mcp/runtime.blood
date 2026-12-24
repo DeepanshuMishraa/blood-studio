@@ -1,0 +1,195 @@
+namespace mcp
+
+@derive(Copy, std.Json)
+priv struct Progress {
+    done: u64
+    total: u64
+    percent: f32
+    remaining_secs: f64
+}
+
+@derive(std.Json)
+priv struct JobStatus {
+    job_id: str
+    status: str = "running"
+    progress: Option<Progress> = .None
+    output: Option<str> = .None
+    error: Option<str> = .None
+}
+
+priv struct Job {
+    status: Shared<Mutex<JobStatus>>
+    cancel: Shared<std.sync.Atomic<bool>>
+}
+
+priv fn Job.release(move j: Job) {
+    Shared.release_mutex(move j.status)
+    Shared.release_atomic(move j.cancel)
+}
+
+priv fn Job.stop(j: Job) { j.cancel.with { flag => flag.store(true, .Relaxed) } }
+
+priv struct Video {
+    job: Job
+    root: str
+    dir: str
+    project: cue.Project
+    settings: export.VideoSettings
+    out: str
+}
+
+priv fn Video.release(move v: Video) { Job.release(move v.job) }
+
+pub struct Worker {
+    priv renderer: render.Renderer
+    priv helper: str
+    priv queue: std.sync.Receiver<Video>
+}
+
+priv fn job_progress(j: Job, pr: export.Progress) {
+    let percent = if pr.total == 0 { 0.0f32 } else { pr.done.to_f32() / pr.total.to_f32() * 100.0 }
+    Shared.with_mutex(j.status) { mut s =>
+        s.progress = .Some(Progress { done: pr.done, total: pr.total, percent, remaining_secs: pr.remaining_secs })
+    }
+}
+
+priv fn encode(w: Worker, v: Video, flag: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let result = try export.export_video_in(v.root, w.helper, w.renderer, v.dir, v.project, v.settings, v.out, flag, { pr =>
+        job_progress(v.job, pr)
+    })
+    Shared.with_mutex(v.job.status) { mut s =>
+        if result is .Err(e) {
+            s.status = if flag.load(.Relaxed) { "cancelled" } else { "failed" }
+            s.error = .Some(e.message())
+        } else {
+            s.status = "done"
+            s.output = .Some(v.out.clone())
+        }
+    }
+}
+
+pub fn Worker.run(w: Worker) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    while !w.queue.is_closed() {
+        let .Ok(v) = move (try w.queue.recv()) else { break }
+        v.job.cancel.with { flag => encode(w, v, flag) }
+        Video.release(move v)
+    }
+}
+
+pub fn Worker.close(move w: Worker) {
+    std.sync.Receiver.release(move w.queue)
+    render.Renderer.release(move w.renderer)
+}
+
+pub struct Runtime {
+    priv recorder: Recorder
+    priv index: core.Index
+    priv renderer: render.Renderer
+    priv jobs: Vec<Job>
+    priv queue: std.sync.Channel<Video>
+    priv cache: str
+}
+
+pub fn Runtime.with_renderer(move renderer: render.Renderer) -> Runtime needs { std.sys.Env } {
+    Runtime {
+        renderer, recorder: Recorder.new(), index: core.Index.new(), cache: cache_folder(),
+        jobs: Vec.new_linear<Job>(), queue: std.sync.Channel.new(16)
+    }
+}
+
+pub fn Runtime.new() -> Runtime needs { std.sys.Env, std.sys.Fs } {
+    Runtime.with_renderer(render.Renderer.new(gfx.Resources.new()))
+}
+
+pub fn Runtime.worker(rt: Runtime) -> Worker needs { std.sys.Env, std.sys.Process } {
+    let queue = rt.queue.with_receiver { r => r.share() }
+    Worker { renderer: rt.renderer.share(), helper: media.helper_path(), queue: move queue }
+}
+
+pub fn Runtime.close(move rt: Runtime) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    rt.queue.close()
+    Vec.drain_with(move rt.jobs) { move j => j.stop(); Job.release(move j) }
+    std.sync.Channel.close_drain(move rt.queue, Video.release)
+    render.Renderer.release(move rt.renderer)
+    Recorder.close(move rt.recorder)
+}
+
+priv fn running(rt: Runtime) -> u64 {
+    let n = 0u64
+    for j in rt.jobs.view_linear() {
+        if Shared.with_mutex(j.status, { s => s.status == "running" }) { n += 1 }
+    }
+    n
+}
+
+priv fn job_command(rt: Runtime, command: Command) -> Output fails { Error } {
+    let id = string(command.args, "job_id")
+    for j in rt.jobs.view_linear() {
+        let snapshot = Shared.with_mutex(j.status) { s => s.clone() }
+        if snapshot.job_id != id { continue }
+        if command.tool is .JobStatus { return structured(snapshot)? }
+        j.stop()
+        let out = std.json.object()
+        out.push("job_id", json(id)?)
+        out.push("ok", json(true)?)
+        out.push("status", json("cancelling")?)
+        return Output { value: out.finish() }
+    }
+    fail error("No export job with id $id.")
+}
+
+priv fn export_video(mut rt: Runtime, root: str, move v: ProjectView, args: std.json.Value) -> Output
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env } fails { Error } {
+    let format: export.VideoFormat = match std.text.ascii_lower_str(field(args, "format").as_str() ?? "mp4") {
+        "mp4" => .Mp4
+        "gif" => .Gif
+        other => fail error("Unknown video format `$other`. Use mp4 or gif.")
+    }
+    let out = destination(v.project, args, if format is .Mp4 { "mp4" } else { "gif" })?
+    let settings = export.VideoSettings {
+        format, fps: std.num.min(std.num.max(integer(args, "fps", 60), 1), 240).to_u32(),
+        scale: number(args, "scale", 1.0).clamp(1.0, 4.0)
+    }
+    let id = unique_id()?
+    let response = export_result(v, out, .Some(id.clone()))?
+    let j = Job { status: Shared.new_mutex(JobStatus { job_id: id }), cancel: Shared.new_atomic(false) }
+    let job = Job { status: j.status.share(), cancel: j.cancel.share() }
+    let video = Video { job: move job, root: root.clone(), dir: move v.dir, project: move v.project, settings, out }
+    match move rt.queue.try_send(move video) {
+        .Ok => rt.jobs.push_linear(move j)
+        .Err(.Full(item)) => { Video.release(move item); Job.release(move j); fail error("The export queue is full.") }
+        .Err(.Closed(item)) => { Video.release(move item); Job.release(move j); fail error("Blood Studio is shutting down.") }
+    }
+    response
+}
+
+pub fn dispatch<A: Editors + ?Discard>(mut app: A, mut rt: Runtime, command: Command) -> Output
+    needs { core.Desktop, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Unix, std.tasks.Tasks }
+    fails { Error } {
+    let args: view std.json.Value = command.args
+    validate(command.tool, args)?
+    match command.tool {
+        .AppStatus => app_status(app, rt.recorder, command.port, running(rt))?
+        .CapturesList => captures_list(mut rt.index, app.library(), args)?
+        .CaptureDelete => capture_delete(mut app, mut rt.index, command)?
+        .CaptureImport => capture_import(mut app, args)?
+        .DisplaysList => displays_list()?
+        .WindowsList => windows_list()?
+        .DevicesList => devices_list()?
+        .PhonesList => phones_list()?
+        .Screenshot => screenshot(mut app, command)?
+        .WebCapture => screenshot(mut app, command)?
+        .TextRecognize => text_recognize(args)?
+        .RecordingStart => rt.recorder.start(app.library(), args)?
+        .RecordingStatus => rt.recorder.status()?
+        .RecordingStop => rt.recorder.stop(mut app, args)?
+        .RecordingPause => rt.recorder.pause(true)?
+        .RecordingResume => rt.recorder.pause(false)?
+        .PreviewFrame => preview_frame(rt.renderer, app.library(), rt.cache, read_project(app, command)?, args)?
+        .ExportImage => export_image(rt.renderer, app.library(), read_project(app, command)?, args)?
+        .ExportVideo => export_video(mut rt, app.library(), read_project(app, command)?, args)?
+        .JobStatus => job_command(rt, command)?
+        .JobCancel => job_command(rt, command)?
+        _ => editor_command(mut app, command)?
+    }
+}
