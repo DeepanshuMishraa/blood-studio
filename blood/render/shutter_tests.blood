@@ -1,0 +1,23 @@
+namespace render
+
+priv fn streak(from: f32, to: f32) -> Vec<(f32, f32, f32)> {
+    let pts = Vec.with_capacity<(f32, f32, f32)>(32)
+    for i in 0..32 { pts.push(((from + (to - from) * i.to_f32() / 31.0) * 1000.0, 500.0, 0.0)) }
+    pts
+}
+
+test "blur_samples_keep_a_resting_cursor_sharp" {
+    assert blur_samples(streak(0.5, 0.5), 50.0).is_empty()
+    assert blur_samples(streak(0.5, 0.5005), 50.0).is_empty()
+}
+
+test "blur_samples_cover_the_whole_streak_without_gaps" {
+    let short = blur_samples(streak(0.5, 0.51), 50.0)
+    assert short.len() >= 10 && short.len() <= 12
+    assert short[0].0 == 500.0
+    assert (short[short.len() - 1].0 - 510.0).abs() < 0.001
+    let s = blur_samples(streak(0.2, 0.5), 50.0)
+    assert s.len() == MAX_BLUR_SAMPLES
+    assert (s[s.len() - 1].0 - 500.0).abs() < 0.001
+    assert ((s[1].0 - s[0].0) - (s[50].0 - s[49].0)).abs() < 0.001
+}
