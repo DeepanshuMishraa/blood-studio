@@ -1,0 +1,351 @@
+/// Captions: the transcript's paragraphs, edits and search, and how it is grouped into lines on
+/// the output timeline.
+namespace cue
+
+/// Words `start..end` of a transcript.
+@derive(Copy, Eq, Show)
+pub struct WordRange {
+    pub start: u64
+    pub end: u64
+}
+
+/// Pause after a sentence that starts a new transcript paragraph.
+priv const PARAGRAPH_PAUSE: f64 = 0.45
+
+priv fn ends_sentence(t: str) -> bool { t.ends_with(".") || t.ends_with("?") || t.ends_with("!") }
+
+/// The words as plain paragraphs: a new paragraph after a sentence end followed by a pause.
+pub fn Transcript.paragraphs(t: Transcript) -> Vec<WordRange> {
+    let out: Vec<WordRange> = []
+    let start: u64 = 0
+    let n = t.words.len()
+    for i in 0..n {
+        let last = i + 1 == n
+        if last || (ends_sentence(t.words[i].text) && t.words[i + 1].start - t.words[i].end > PARAGRAPH_PAUSE) {
+            out.push(WordRange { start, end: i + 1 })
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// Indices of words that contain `query` (case-insensitive). Empty for an empty query.
+pub fn Transcript.search(t: Transcript, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = cue.text.lower(cue.text.trim(query))
+    if q.is_empty() { return out }
+    for i in 0..t.words.len() {
+        if cue.text.lower(t.words[i].text).contains(q) { out.push(i) }
+    }
+    out
+}
+
+pub fn Transcript.text(t: Transcript) -> str {
+    let out = ""
+    for r in t.paragraphs() {
+        if r.start > 0 { out.push("\n\n") }
+        for i in r.start..r.end {
+            if i > r.start { out.push(" ") }
+            out.push(t.words[i].text)
+        }
+    }
+    out
+}
+
+/// Why an edited transcript can't replace the current one.
+@derive(Copy, Eq, Show)
+pub enum EditError {
+    /// The edited text has no words.
+    Empty
+    /// The current transcript has no timed words to line the edit up against.
+    Untimed
+}
+
+pub fn EditError.message(e: EditError) -> str {
+    match e {
+        .Empty => "The transcript is empty. Type some words, or use Delete transcript to remove it.",
+        .Untimed => "This transcript has no timed words to edit. Transcribe again, then edit it.",
+    }
+}
+
+/// The transcript rewritten as `text`, keeping each word where it was spoken.
+///
+/// The new words are lined up against the old ones. A word that survives (ignoring case and
+/// punctuation) keeps its exact timing. Replaced words share the time of the words they
+/// replace, and inserted words squeeze in beside their neighbours.
+pub fn Transcript.edited(t: Transcript, text: str) -> Transcript fails { EditError } {
+    let fresh = cue.text.words(text)
+    if fresh.is_empty() { fail .Empty }
+    if t.words.is_empty() { fail .Untimed }
+    let old = t.words.map { w => word_key(w.text) }
+    let keys = fresh.map { w => word_key(w) }
+    // Each match, then a sentinel past the end so the trailing gap is placed too.
+    let pairs = common(old, keys)
+    pairs.push(Match { a: old.len(), b: fresh.len() })
+    let out: Vec<Word> = Vec.with_capacity(fresh.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    for m in pairs {
+        let shared = place(mut out, t.words, i, m.a, fresh.view_of()[j..m.b])
+        if m.a < t.words.len() {
+            if shared {
+                // `place` already timed the matched word's slot; give it the edited spelling.
+                let last = out.len() - 1
+                out[last].text = fresh[m.b].clone()
+            } else {
+                out.push(Word { text: fresh[m.b].clone(), start: t.words[m.a].start, end: t.words[m.a].end })
+            }
+        }
+        i = m.a + 1
+        j = m.b + 1
+    }
+    Transcript { locale: t.locale.clone(), words: out }
+}
+
+/// How a word is compared when lining up an edit: case and punctuation don't count.
+priv fn word_key(w: str) -> str {
+    let k = ""
+    for c in w.chars() {
+        if cue.text.alphanumeric(c) { cue.text.push_lower(mut k, c) }
+    }
+    if k.is_empty() { w.clone() } else { k }
+}
+
+@derive(Copy)
+priv struct Match {
+    a: u64
+    b: u64
+}
+
+/// Above this many cells the middle of an edit is retimed as one block instead of diffed.
+priv const DIFF_CELLS: u64 = 4_000_000
+
+/// Index pairs of words common to `a` and `b`, in order: the shared prefix and suffix, and a
+/// longest common subsequence of what lies between.
+priv fn common(a: Vec<str>, b: Vec<str>) -> Vec<Match> {
+    let least = std.num.min(a.len(), b.len())
+    let pre: u64 = 0
+    while pre < least && a[pre] == b[pre] { pre += 1 }
+    let suf: u64 = 0
+    while suf < least - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] { suf += 1 }
+    let out: Vec<Match> = []
+    for k in 0..pre { out.push(Match { a: k, b: k }) }
+    let na = a.len() - suf - pre
+    let nb = b.len() - suf - pre
+    let cols = nb + 1
+    if na * nb <= DIFF_CELLS {
+        // lcs[i * cols + j]: longest common subsequence of the middles from i and from j on.
+        let lcs: Vec<u32> = Vec.filled((na + 1) * cols, 0)
+        for ri in 0..na {
+            let i = na - 1 - ri
+            for rj in 0..nb {
+                let j = nb - 1 - rj
+                lcs[i * cols + j] = if a[pre + i] == b[pre + j] {
+                    lcs[(i + 1) * cols + j + 1] + 1
+                } else {
+                    std.num.max(lcs[(i + 1) * cols + j], lcs[i * cols + j + 1])
+                }
+            }
+        }
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < na && j < nb {
+            if a[pre + i] == b[pre + j] {
+                out.push(Match { a: pre + i, b: pre + j })
+                i += 1
+                j += 1
+            } else if lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+    }
+    for k in 0..suf { out.push(Match { a: a.len() - suf + k, b: b.len() - suf + k }) }
+    out
+}
+
+/// Longest an inserted word is given when there is silence to put it in.
+priv const INSERT_WORD: f64 = 0.3
+/// Shortest slot an inserted word may get from silence before it shares a neighbour's.
+priv const MIN_INSERT: f64 = 0.08
+
+/// Time the words `fresh`, which stand where `words[from..to]` were, onto `out`. Returns true
+/// when there was no room and the slot of the word after the gap was shared with the inserted
+/// ones; it is then already the last word in `out`.
+priv fn place(mut out: Vec<Word>, words: Vec<Word>, from: u64, to: u64, fresh: [str]) -> bool {
+    if fresh.len() == 0 { return false }
+    if from < to {
+        spread(mut out, words[from].start, words[to - 1].end, fresh)
+        return false
+    }
+    let want = INSERT_WORD * fresh.len().to_f64()
+    let least = MIN_INSERT * fresh.len().to_f64()
+    if !out.is_empty() {
+        let lo = out[out.len() - 1].end
+        let hi = if to < words.len() { words[to].start.min(lo + want) } else { lo + want }
+        if hi - lo >= least {
+            spread(mut out, lo, hi, fresh)
+        } else if out.try_pop() is .Some(prev) {
+            // No silence here: the previous word shares its slot.
+            let texts: Vec<str> = [prev.text.clone()]
+            for w in fresh { texts.push(w.clone()) }
+            spread(mut out, prev.start, prev.end, texts)
+        }
+        return false
+    }
+    if to >= words.len() { return false }
+    let hi = words[to].start
+    let lo = (hi - want).max(0.0)
+    if hi - lo >= least {
+        spread(mut out, lo, hi, fresh)
+        return false
+    }
+    // The very start, with no lead-in: the first spoken word shares its slot.
+    let texts: Vec<str> = []
+    for w in fresh { texts.push(w.clone()) }
+    texts.push(words[to].text.clone())
+    spread(mut out, words[to].start, words[to].end, texts)
+    true
+}
+
+priv fn weight(t: str) -> f64 { std.text.char_count(t).to_f64() + 1.0 }
+
+/// Split `start..end` over `texts`, each word's share by its length.
+priv fn spread(mut out: Vec<Word>, start: f64, end: f64, texts: [str]) {
+    let total: f64 = 0.0
+    for t in texts { total += weight(t) }
+    let at = start
+    for k in 0..texts.len() {
+        // The last word ends exactly on `end`, so the next word's start isn't overrun.
+        let to = if k + 1 == texts.len() { end } else { at + (end - start) * weight(texts[k]) / total }
+        out.push(Word { text: texts[k].clone(), start: at, end: to })
+        at = to
+    }
+}
+
+pub fn LetterCase.apply(c: LetterCase, s: str) -> str {
+    match c {
+        .AsSpoken => s.clone(),
+        .Upper => cue.text.upper(s),
+        .Lower => cue.text.lower(s),
+        .Title => cue.text.title(s),
+    }
+}
+
+// ---------------------------------------------------------------- lines
+
+/// A word placed on the output timeline.
+@derive(Eq, Show)
+pub struct TimedWord {
+    pub text: str
+    pub start: f64
+    pub end: f64
+    /// Index into the transcript's words.
+    pub index: u64
+}
+
+/// A caption line: shown from its first word until the next line (or a short hold).
+@derive(Eq, Show)
+pub struct Line {
+    pub words: Vec<TimedWord>
+    pub start: f64
+    pub end: f64
+}
+
+/// Longest a caption line gets before it breaks, in characters.
+pub const LINE_CHARS: u64 = 32
+/// A silence this long ends a line.
+priv const LINE_PAUSE: f64 = 0.7
+/// How long a line stays up after its last word when nothing follows straight away.
+priv const LINE_HOLD: f64 = 0.6
+
+/// Group the transcript into caption lines along the output timeline. Words in cut-out spans
+/// are dropped; speed changes move the rest.
+pub fn cue.captions.lines(p: Project) -> Vec<Line> {
+    let words: Vec<TimedWord> = []
+    if p.captions.transcript is .Some(t) {
+        let times = p.out_times()
+        for index in 0..t.words.len() {
+            if times.at(p, t.words[index].start) is .Some(start) {
+                let end = (times.at(p, t.words[index].end) ?? start + 0.2).max(start + 0.05)
+                words.push(TimedWord { text: t.words[index].text.clone(), start, end, index })
+            }
+        }
+    }
+    group(move words)
+}
+
+priv fn group(move words: Vec<TimedWord>) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let cur: Vec<TimedWord> = []
+    let chars: u64 = 0
+    for w in move words {
+        let len = std.text.char_count(w.text)
+        let n = cur.len()
+        if n > 0 && (w.start - cur[n - 1].end > LINE_PAUSE || ends_sentence(cur[n - 1].text) || chars + 1 + len > LINE_CHARS) {
+            push_line(mut lines, std.mem.replace(mut cur, []))
+            chars = 0
+        }
+        chars += if chars > 0 { len + 1 } else { len }
+        cur.push(move w)
+    }
+    push_line(mut lines, move cur)
+    // Hold each line until the next one starts, but not for long through a silence.
+    for i in 0..lines.len() {
+        let held = lines[i].end + LINE_HOLD
+        lines[i].end = if i + 1 < lines.len() { lines[i + 1].start.min(held) } else { held }
+    }
+    lines
+}
+
+priv fn push_line(mut lines: Vec<Line>, move words: Vec<TimedWord>) {
+    if words.is_empty() { return }
+    let start = words[0].start
+    let end = words[words.len() - 1].end
+    lines.push(Line { words, start, end })
+}
+
+/// The line on screen at output time `t`.
+pub fn cue.captions.line_at(lines: Vec<Line>, t: f64) -> Option<view Line> {
+    for i in 0..lines.len() {
+        if t >= lines[i].start && t < lines[i].end { return lines.get_view(i) }
+    }
+    .None
+}
+
+@derive(Eq, Show)
+pub enum SpeechEvent {
+    Progress(f32)
+    Transcript(Transcript)
+    Error(str)
+}
+
+@derive(std.Json)
+priv struct EventTag { event: str }
+
+@derive(std.Json, Copy)
+priv struct Progress { fraction: f32 }
+
+@derive(std.Json)
+priv struct SpeechFailure { message: str }
+
+/// Each speech helper message is independently decodable. Ignore unrelated fields.
+pub fn cue.captions.parse_event(line: str) -> Option<SpeechEvent> {
+    let .Ok(tag) = try std.json.decode<EventTag>(line) else { return .None }
+    match tag.event {
+        "progress" => {
+            let .Ok(p) = try std.json.decode<Progress>(line) else { return .None }
+            .Some(.Progress(p.fraction.clamp(0.0, 1.0)))
+        }
+        "transcript" => {
+            let .Ok(t) = try std.json.decode<Transcript>(line) else { return .None }
+            .Some(.Transcript(move t))
+        }
+        "error" => {
+            let .Ok(e) = try std.json.decode<SpeechFailure>(line) else { return .None }
+            .Some(.Error(move e.message))
+        }
+        _ => .None,
+    }
+}

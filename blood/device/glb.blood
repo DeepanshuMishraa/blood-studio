@@ -1,0 +1,274 @@
+/// Binary glTF 2.0 subset used by the bundled models.
+namespace device.glb
+
+pub struct Node {
+    pub children: Vec<u64>
+    pub mesh: Option<u64>
+    pub skin: Option<u64>
+    pub local: Trs
+}
+
+pub struct Prim {
+    pub pos: Vec<math.Vec3>
+    pub nrm: Vec<math.Vec3>
+    pub uv: Vec<math.Vec2>
+    pub skin: Vec<[(u16, f32); 4]>
+    pub idx: Vec<u32>
+    pub material: Option<u64>
+}
+
+pub struct Mesh { pub prims: Vec<Prim> }
+@derive(Copy, Eq)
+pub enum Alpha { Opaque, Cutout }
+pub struct Material {
+    pub name: str
+    pub base: math.Vec4
+    pub texture: Option<u64>
+    pub metallic: f32
+    pub roughness: f32
+    pub clearcoat: f32
+    pub alpha: Alpha
+}
+pub struct Texture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
+pub struct Skin { pub joints: Vec<u64>, pub inverse_bind: Vec<math.Mat4> }
+pub enum Track { Translation(Vec<math.Vec3>), Rotation(Vec<math.Quat>), Scale(Vec<math.Vec3>) }
+pub struct Channel { pub node: u64, pub times: Vec<f32>, pub track: Track }
+pub struct Animation { pub channels: Vec<Channel>, pub duration: f32 }
+pub struct Model {
+    pub nodes: Vec<Node>
+    pub roots: Vec<u64>
+    pub meshes: Vec<Mesh>
+    pub materials: Vec<Material>
+    pub textures: Vec<Texture>
+    pub skins: Vec<Skin>
+    pub animation: Option<Animation>
+}
+
+priv fn chunks(b: [u8]) -> ([u8], [u8]) fails { GlbError } {
+    if b.len() < 4 || b.load_u32_le(0) != 0x46546c67 { fail .NotGlb }
+    let at: u64 = 12
+    let json: Option<[u8]> = .None
+    let bin: [u8] = b[..0]
+    while at + 8 <= b.len() {
+        let n = b.load_u32_le(at).to_u64()
+        let kind = b.load_u32_le(at + 4)
+        at += 8
+        if n > b.len() - at { fail .Corrupt("chunk past end of file") }
+        if kind == 0x4e4f534a { json = .Some(b[at..at + n]) }
+        if kind == 0x004e4942 { bin = b[at..at + n] }
+        at += n
+    }
+    let .Some(doc) = json else { fail .NotGlb }
+    (doc, bin)
+}
+
+priv fn view_bytes(bin: [u8], i: u64, buffer: u64, start: u64, len: u64) -> [u8] fails { GlbError } {
+    if buffer != 0 { fail .Unsupported("view $i reads external buffer $buffer") }
+    if start > bin.len() || len > bin.len() - start { fail .Corrupt("view $i past end of BIN chunk") }
+    bin[start..start + len]
+}
+
+priv fn decode_views(j: Json, bin: [u8]) -> Vec<Vec<u8>> fails { GlbError } {
+    let out = Vec.with_capacity<Vec<u8>>(j.buffer_views.len())
+    for i in 0..j.buffer_views.len() {
+        let v = j.buffer_views[i]
+        if v.extensions.meshopt is .Some(m) {
+            let bytes = view_bytes(bin, i, m.buffer, m.byte_offset, m.byte_length)?
+            let decoded = meshopt_decode(bytes, m) catch {
+                GlbError.Corrupt(s) => fail .Corrupt("meshopt view $i: $s"),
+                _ => ?
+            }
+            out.push(move decoded)
+        } else { out.push(view_bytes(bin, i, v.buffer, v.byte_offset, v.byte_length)?.to_vec()) }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Accessors { j: view Json, views: [Vec<u8>] }
+
+priv fn component(b: [u8], i: u64, ty: u32, normalized: bool) -> f32 {
+    match ty {
+        5120 => {
+            let x = b[i].to_i8().to_f32()
+            if normalized { (x / 127.0).max(-1.0) } else { x }
+        },
+        5121 => {
+            let x = b[i].to_f32()
+            if normalized { x / 255.0 } else { x }
+        },
+        5122 => {
+            let x = b.load_i16_le(i).to_f32()
+            if normalized { (x / 32767.0).max(-1.0) } else { x }
+        },
+        5123 => {
+            let x = b.load_u16_le(i).to_f32()
+            if normalized { x / 65535.0 } else { x }
+        },
+        5125 => b.load_u32_le(i).to_f32(),
+        _ => std.f32.from_bits(b.load_u32_le(i)),
+    }
+}
+
+priv fn Accessors.raw(acc: Accessors, i: u64, comps: u64) -> Vec<f32> fails { GlbError } {
+    let .Some(a) = acc.j.accessors.get_view(i) else { fail .Corrupt("accessor $i") }
+    let .Some(vi) = a.buffer_view else { fail .Unsupported("accessor $i without a buffer view") }
+    if vi >= acc.views.len() { fail .Corrupt("accessor $i view") }
+    let data = acc.views[vi]
+    let size: u64 = match a.component_type {
+        5120 | 5121 => 1,
+        5122 | 5123 => 2,
+        5125 | 5126 => 4,
+        t => fail .Unsupported("component type $t"),
+    }
+    let elem = size * comps
+    let stride = acc.j.buffer_views[vi].byte_stride ?? elem
+    if a.count > 0 && (stride < elem || a.byte_offset > data.len() || elem > data.len() - a.byte_offset ||
+        a.count - 1 > (data.len() - a.byte_offset - elem) / stride) {
+        fail .Corrupt("accessor $i reads past its view")
+    }
+    let values = Vec.with_capacity<f32>(a.count * comps)
+    for e in 0..a.count {
+        let start = a.byte_offset + stride * e
+        for c in 0..comps { values.push(component(data, start + c * size, a.component_type, a.normalized)) }
+    }
+    values
+}
+
+priv fn Accessors.read(acc: Accessors, i: u64) -> Vec<math.Vec4> fails { GlbError } {
+    let .Some(a) = acc.j.accessors.get_view(i) else { fail .Corrupt("accessor $i") }
+    let comps: u64 = match a.kind {
+        "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4,
+        k => fail .Unsupported("accessor $i type $k"),
+    }
+    let raw = acc.raw(i, comps)?
+    let out = Vec.with_capacity<math.Vec4>(a.count)
+    for e in 0..a.count {
+        let k = e * comps
+        out.push(math.Vec4.new(raw[k], if comps > 1 { raw[k + 1] } else { 0.0 },
+            if comps > 2 { raw[k + 2] } else { 0.0 }, if comps > 3 { raw[k + 3] } else { 1.0 }))
+    }
+    out
+}
+
+priv fn primitive(acc: Accessors, mi: u64, p: JPrim) -> Prim fails { GlbError } {
+    if p.mode is .Some(mode) && mode != 4 { fail .Unsupported("mesh $mi has a non-triangle primitive (mode Some($mode))") }
+    let a = p.attributes
+    let pos = acc.read(a.position)?.map { v => v.truncate() }
+    let n = pos.len()
+    let nrm: Vec<math.Vec3> = if a.normal is .Some(i) {
+        acc.read(i)?.map { v => normal(v.truncate()) }
+    } else { Vec.filled(n, math.Vec3.Z) }
+    let uv: Vec<math.Vec2> = if a.uv is .Some(i) {
+        acc.read(i)?.map { v => math.Vec2.new(v.x, v.y) }
+    } else { Vec.filled(n, math.Vec2.ZERO) }
+    let skin: Vec<[(u16, f32); 4]> = []
+    if a.joints is .Some(ji) && a.weights is .Some(wi) {
+        let js = acc.read(ji)?
+        let ws = acc.read(wi)?
+        if js.len() != n || ws.len() != n { fail .Corrupt("mesh $mi skin length") }
+        skin.reserve(n)
+        for i in 0..n {
+            let j = js[i]
+            let w = ws[i]
+            let sum = (w.x + w.y + w.z + w.w).max(1e-6)
+            skin.push([(j.x.to_u16(), w.x / sum), (j.y.to_u16(), w.y / sum),
+                (j.z.to_u16(), w.z / sum), (j.w.to_u16(), w.w / sum)])
+        }
+    }
+    let idx: Vec<u32> = if p.indices is .Some(i) {
+        acc.read(i)?.map { v => v.x.to_u32() }
+    } else { Vec.from_fn(n) { k => k.to_u32() } }
+    for i in idx { if i >= n { fail .Corrupt("mesh $mi has an index past its vertex count") } }
+    if nrm.len() != n || uv.len() != n { fail .Corrupt("mesh $mi attributes have different lengths") }
+    Prim { pos, nrm, uv, skin, idx, material: p.material }
+}
+
+priv fn material(m: JMaterial) -> Material fails { GlbError } {
+    let p = m.pbr_metallic_roughness
+    let base = math.Vec4.ONE
+    if p.base_color_factor is .Some(f) {
+        if f.len() != 4 { fail .Json("expected RGBA base color") }
+        base = column(f, 0)
+    }
+    let texture: Option<u64> = if p.base_color_texture is .Some(t) { .Some(t.index) } else { .None }
+    // Matte near-black glass reads grey under the studio lights. Keep it glossy.
+    let roughness = p.roughness_factor ?? 1.0
+    if texture.is_none() && base.x.max(base.y).max(base.z) < 0.02 { roughness = roughness.min(0.08) }
+    let clearcoat: f32 = if m.extensions.clearcoat is .Some(c) { c.clearcoat_factor } else { 0.0 }
+    let alpha: Alpha = if m.alpha_mode is .Some(mode) && (mode == "BLEND" || mode == "MASK") { .Cutout } else { .Opaque }
+    Material { name: m.name.clone(), base, texture, metallic: p.metallic_factor ?? 1.0, roughness, clearcoat, alpha }
+}
+
+priv fn texture(acc: Accessors, i: u64) -> Texture fails { GlbError } {
+    let t = acc.j.textures[i]
+    let source = if t.extensions.webp is .Some(w) { w.source } else { t.source ?? std.u64.MAX }
+    if source >= acc.j.images.len() || acc.j.images[source].buffer_view.is_none() {
+        fail .Unsupported("texture $i is not embedded in the .glb")
+    }
+    let index = acc.j.images[source].buffer_view ?? std.u64.MAX
+    if index >= acc.views.len() { fail .Corrupt("texture $i view") }
+    let img = image.decode(acc.views[index], image.Caps.default()) catch {
+        e => fail .Corrupt("texture $i does not decode: $e")
+    }
+    Texture { w: img.w, h: img.h, rgba: img.pixels }
+}
+
+priv fn skin(acc: Accessors, s: JSkin) -> Skin fails { GlbError } {
+    let inverse_bind: Vec<math.Mat4> = if s.inverse_bind_matrices is .Some(i) {
+        let raw = acc.raw(i, 16)?
+        Vec.from_fn(raw.len() / 16) { k => matrix_at(raw, k * 16) }
+    } else { Vec.filled(s.joints.len(), math.Mat4.IDENTITY) }
+    if inverse_bind.len() < s.joints.len() { fail .Corrupt("skin has fewer inverse bind matrices than joints") }
+    Skin { joints: s.joints.clone(), inverse_bind }
+}
+
+priv fn animation(acc: Accessors) -> Option<Animation> fails { GlbError } {
+    let .Some(a) = acc.j.animations.get_view(0) else { return .None }
+    let channels: Vec<Channel> = []
+    let duration: f32 = 0.0
+    for c in a.channels {
+        let .Some(node) = c.target.node else { continue }
+        let .Some(s) = a.samplers.get_view(c.sampler) else { fail .Corrupt("animation sampler") }
+        if s.interpolation is .Some(k) && k != "LINEAR" { fail .Unsupported("non-linear animation interpolation") }
+        let times = acc.read(s.input)?.map { v => v.x }
+        let out = acc.read(s.output)?
+        let track: Track = match c.target.path {
+            "translation" => .Translation(out.map { v => v.truncate() }),
+            "scale" => .Scale(out.map { v => v.truncate() }),
+            "rotation" => .Rotation(out.map { v => unit_quat(v) }),
+            _ => continue,
+        }
+        if times.is_empty() || times.len() != out.len() { fail .Corrupt("animation key count") }
+        duration = duration.max(times[times.len() - 1])
+        channels.push(Channel { node, times, track })
+    }
+    .Some(Animation { channels, duration })
+}
+
+pub fn parse(bytes: [u8]) -> Model fails { GlbError } {
+    let (json, bin) = chunks(bytes)?
+    let j = std.json.decode_bytes<Json>(json) catch { e => fail .Json(e.format_in(json)) }
+    let views = decode_views(j, bin)?
+    let acc = Accessors { j, views }
+    let meshes = Vec.with_capacity<Mesh>(j.meshes.len())
+    for mi in 0..j.meshes.len() {
+        let prims: Vec<Prim> = []
+        for p in j.meshes[mi].primitives { prims.push(primitive(acc, mi, p)?) }
+        meshes.push(Mesh { prims })
+    }
+    let materials: Vec<Material> = []
+    for i in 0..j.materials.len() { materials.push(material(j.materials[i])?) }
+    let textures: Vec<Texture> = []
+    for i in 0..j.textures.len() { textures.push(texture(acc, i)?) }
+    let skins: Vec<Skin> = []
+    for i in 0..j.skins.len() { skins.push(skin(acc, j.skins[i])?) }
+    let anim = animation(acc)?
+    let nodes: Vec<Node> = []
+    for n in j.nodes {
+        nodes.push(Node { children: n.children.clone(), mesh: n.mesh, skin: n.skin, local: local(n)? })
+    }
+    let roots: Vec<u64> = if j.scene < j.scenes.len() { j.scenes[j.scene].nodes.clone() } else { [] }
+    for root in roots { if root >= nodes.len() { fail .Corrupt("scene root") } }
+    Model { nodes, roots, meshes, materials, textures, skins, animation: anim }
+}

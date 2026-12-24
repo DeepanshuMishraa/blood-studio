@@ -1,0 +1,9 @@
+Package {
+    name: "device"
+    deps: [
+        Dep { name: "cue" }
+        Dep { name: "gfx" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

@@ -1,0 +1,197 @@
+namespace render
+
+@derive(Copy)
+priv struct CamPlace { rect: gfx.R, radius: f32 }
+
+@derive(Copy)
+priv struct Placement {
+    screen_area: Option<gfx.R>
+    camera: Option<CamPlace> = .None
+    camera_below: bool = false
+    perspective: bool = false
+}
+
+pub fn anchor_rect(bounds: gfx.R, w: f32, h: f32, anchor: cue.Anchor) -> gfx.R {
+    let x = bounds.x + (bounds.w - w) * anchor.x.clamp(0.0, 1.0)
+    let y = bounds.y + (bounds.h - h) * anchor.y.clamp(0.0, 1.0)
+    gfx.R.new(x, y, w, h)
+}
+
+priv fn placement(p: cue.Project, scene: cue.Scene, w: f32, h: f32) -> Placement {
+    let canvas = gfx.R.new(0.0, 0.0, w, h)
+    let cam = scene.camera_look
+    if !cam.visible || !scene.camera_visible { return Placement { screen_area: .Some(canvas) } }
+    let s = w.min(h) / 1080.0
+    let pad = cam.padding * s
+    let variant = scene.camera_variant
+    let full = CamPlace { rect: canvas, radius: 0.0 }
+    match scene.camera_layout {
+        .Default => {
+            let pct = p.camera.shrink_during_zoom ?? 100.0
+            let shrink = 1.0 + (pct / 100.0 - 1.0) * scene.zoom_amount.clamp(0.0, 1.0)
+            let side = cam.size / 100.0 * w.min(h) * 0.9 * shrink
+            let (cw, ch) = match cam.shape {
+                .Square => (side, side),
+                .Wide => (side * 1.35, side * 0.85),
+                .Tall => (side * 0.72, side * 1.15),
+            }
+            let rect = anchor_rect(canvas.inset(pad), cw, ch, cam.anchor)
+            let radius = cam.roundness / 100.0 * cw.min(ch) / 2.0
+            Placement { screen_area: .Some(canvas), camera: .Some(CamPlace { rect, radius }), perspective: variant == 1 }
+        }
+        .Fullscreen => Placement { screen_area: .None, camera: .Some(full) },
+        .Presenter => {
+            let area = anchor_rect(canvas.inset(pad.max(24.0 * s)), w * 0.46, h * 0.46, cue.Anchor { x: 0.0, y: 1.0 })
+            Placement { screen_area: .Some(area), camera: .Some(full), camera_below: true }
+        }
+        .SplitScreen => {
+            let frac: f32 = if variant == 3 { 0.64 } else { 0.5 }
+            let gap: f32 = if variant == 1 { -w * 0.04 } else { 0.0 }
+            let area = gfx.R.new(0.0, 0.0, w * frac, h)
+            let rect = gfx.R.new(w * frac + gap, 0.0, w * (1.0 - frac) - gap, h).inset(if variant == 1 { 0.0 } else { pad * 0.6 })
+            Placement { screen_area: .Some(area), camera: .Some(CamPlace { rect, radius: 18.0 * s }), perspective: variant == 2 }
+        }
+        .ShortForm => {
+            let share: f32 = match variant { 1 => 1.0 / 3.0, 2 => 2.0 / 3.0, _ => 0.5 }
+            let ch = h * share
+            let area = gfx.R.new(0.0, 0.0, w, h - ch)
+            let rect = gfx.R.new(0.0, h - ch, w, ch).inset(pad * 0.5)
+            Placement { screen_area: .Some(area), camera: .Some(CamPlace { rect, radius: 18.0 * s }) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Cam { x: Axis, y: Axis, z: f32 }
+
+priv fn camera(area: gfx.R, dev: gfx.R, focus: Option<cue.V2>, scene: cue.Scene) -> Cam {
+    let place = scene.aim is .Place
+    let x: Option<f32> = if focus is .Some(f) { .Some(f.x) } else { .None }
+    let y: Option<f32> = if focus is .Some(f) { .Some(f.y) } else { .None }
+    Cam {
+        x: axis(area.x, area.w, dev.x, dev.w, x, place, scene.zoom, scene.zoom_amount),
+        y: axis(area.y, area.h, dev.y, dev.h, y, place, scene.zoom, scene.zoom_amount),
+        z: scene.zoom.max(1.0),
+    }
+}
+
+priv fn frame_rect(cam: Cam, dev: gfx.R, offset: cue.V2, s: f32) -> gfx.R {
+    gfx.R.new(projected(cam.x, dev.x) + offset.x * s, projected(cam.y, dev.y) + offset.y * s, dev.w * cam.z, dev.h * cam.z)
+}
+
+priv fn background_transform(cam: Cam, area: gfx.R) -> gfx.Transform {
+    let x = backdrop_axis(cam.x, area.x, area.w)
+    let y = backdrop_axis(cam.y, area.y, area.h)
+    gfx.Transform { sx: cam.z, sy: cam.z, tx: projected(x, 0.0), ty: projected(y, 0.0) }
+}
+
+priv fn crop_or_full(app: cue.Appearance) -> cue.CropRect {
+    app.crop ?? cue.CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+}
+
+priv fn crop_px(c: cue.CropRect, screen: gfx.Pixmap) -> (f32, f32, f32, f32) {
+    let sw = screen.w.to_f32()
+    let sh = screen.h.to_f32()
+    (c.x * sw, c.y * sh, (c.w * sw).max(1.0), (c.h * sh).max(1.0))
+}
+
+priv struct Flat {
+    crop: cue.CropRect
+    px: (f32, f32, f32, f32)
+    cam: Cam
+    dev: gfx.R
+    chrome_h: f32
+    radius: f32
+}
+
+priv fn flat_frame(app: cue.Appearance, scene: cue.Scene, screen: gfx.Pixmap, area: gfx.R, short: f32) -> Flat {
+    let content = area.inset(app.background.padding / 100.0 * short)
+    let crop = crop_or_full(app)
+    let px = crop_px(crop, screen)
+    let fraction: f32 = match app.browser.chrome {
+        .None => 0.0,
+        .Compact | .Minimal => 0.026,
+        _ => 0.034,
+    }
+    let chrome = fraction * app.browser.size
+    let aspect = px.2 / (px.3 + chrome * px.2)
+    let edge = app.background.padding <= 0.0 && chrome <= 0.0
+    let d = if edge { content.cover(aspect) } else { content.fit(aspect) }
+    let bar = chrome * d.w
+    let focus: Option<cue.V2> = if scene.focus is .Some(f) {
+        .Some(cue.V2 { x: d.x + f.x * d.w, y: d.y + bar + f.y * (d.h - bar) })
+    } else { .None }
+    let cam = camera(area, d, focus, scene)
+    let s = short / 1080.0
+    let dev = frame_rect(cam, d, scene.offset, s)
+    if edge {
+        let (x, w) = flush_edge(dev.x, dev.w, area.x, area.w)
+        let (y, h) = flush_edge(dev.y, dev.h, area.y, area.h)
+        dev = gfx.R.new(x, y, w, h)
+    }
+    let radius: f32 = if edge && dev.w >= area.w && dev.h >= area.h {
+        0.0
+    } else if app.browser.chrome is .None {
+        app.border.radius * s * cam.z
+    } else { 10.0 * s * cam.z }
+    Flat { crop, px, cam, dev, chrome_h: bar * cam.z, radius }
+}
+
+/// The opaque interior hides both background and shadow. Rounded corners bite at most
+/// 0.3 radii into the rectangle; leave another pixel for antialiasing.
+priv fn hidden_rect(dev: gfx.R, radius: f32, w: f32, h: f32) -> gfx.R {
+    let inset = 0.3 * radius + 1.0
+    let x0 = (dev.x + inset).max(0.0).ceil()
+    let y0 = (dev.y + inset).max(0.0).ceil()
+    let x1 = (dev.x + dev.w - inset).min(w).floor()
+    let y1 = (dev.y + dev.h - inset).min(h).floor()
+    gfx.R.new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+priv fn surround(hidden: Option<gfx.R>, w: f32, h: f32) -> Vec<gfx.R> {
+    let .Some(i) = hidden else { return [gfx.R.new(0.0, 0.0, w, h)] }
+    if i.w <= 0.0 || i.h <= 0.0 { return [gfx.R.new(0.0, 0.0, w, h)] }
+    let ring: Vec<gfx.R> = []
+    for r in [
+        gfx.R.new(0.0, 0.0, w, i.y), gfx.R.new(0.0, i.y + i.h, w, h - i.y - i.h),
+        gfx.R.new(0.0, i.y, i.x, i.h), gfx.R.new(i.x + i.w, i.y, w - i.x - i.w, i.h),
+    ] {
+        if r.w > 0.0 && r.h > 0.0 { ring.push(r) }
+    }
+    ring
+}
+
+priv fn copy_ring(mut dst: gfx.Pixmap, src: gfx.Pixmap, ring: [gfx.R]) {
+    let stride = dst.w.to_u64() * 4
+    for part in ring {
+        let x = part.x.to_u64() * 4
+        let len = part.w.to_u64() * 4
+        for y in part.y.to_u64()..(part.y + part.h).to_u64() {
+            let start = y * stride + x
+            dst.px.copy_from_slice(start, src.px, start, len)
+        }
+    }
+}
+
+priv fn opaque_bounds(pm: gfx.Pixmap) -> Option<gfx.R> {
+    let w = pm.w.to_u64()
+    let h = pm.h.to_u64()
+    let x0 = w
+    let y0 = h
+    let x1: u64 = 0
+    let y1: u64 = 0
+    for y in 0..h {
+        let row = pm.px[y * w * 4..(y + 1) * w * 4]
+        let a: u64 = 0
+        while a < w && row[a * 4 + 3] < 128 { a += 1 }
+        if a == w { continue }
+        let b = w
+        while b > a && row[b * 4 - 1] < 128 { b -= 1 }
+        x0 = std.num.min(x0, a)
+        y0 = std.num.min(y0, y)
+        x1 = std.num.max(x1, b)
+        y1 = y + 1
+    }
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(gfx.R.new(x0.to_f32(), y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32()))
+}
