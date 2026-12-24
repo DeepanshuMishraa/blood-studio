@@ -5,9 +5,11 @@ priv fn tool(tool: mcp.Tool, args: str = "{}") -> mcp.Command {
 }
 
 test "commands edit only the focused document and share native undo and disk history" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.Host, std.tasks.PoolTasks, core.Desktop.Memory(core.DesktopState {}) } {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let s = App { lib: Library { root: "/lib", today: std.time.civil_from_days(0) } }
-        let index = core.Index.new()
+        let index = mcp.Runtime.new()
+        defer mcp.Runtime.close(move index)
         for name in ["first", "second"] {
             let dir = "/lib/$name"
             std.sys.Fs.make_dir_all(dir)?
@@ -34,5 +36,6 @@ test "commands edit only the focused document and share native undo and disk his
         assert s.documents.len() == 1
         assert (try dispatch(mut s, mut index, edit)).is_err()
         assert s.documents[0].model.project == stored_project("second")
+        }
     }
 }

@@ -101,6 +101,8 @@ pub fn Runtime.new() -> Runtime needs { std.sys.Env, std.sys.Fs } {
     Runtime.with_renderer(render.Renderer.new(gfx.Resources.new()))
 }
 
+pub fn Runtime.recording(rt: Runtime) -> bool { rt.recorder.running() }
+
 pub fn Runtime.worker(rt: Runtime) -> Worker needs { std.sys.Env, std.sys.Process } {
     let queue = rt.queue.with_receiver { r => r.share() }
     Worker { renderer: rt.renderer.share(), helper: media.helper_path(), queue: move queue }

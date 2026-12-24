@@ -320,16 +320,35 @@ pub fn main() -> u8 {
         defer preview.Previewer.release(move worker)
         let bridge = new_automation()
         defer release_automation(move bridge)
-        let discovery = if mcp.disabled() { .None } else { .Some(mcp.discovery.path()) }
+        let discovery: Option<str> = if mcp.disabled() { .None } else { .Some(mcp.discovery.path()) }
+        let remote = mcp.Runtime.new()
+        let jobs = std.sync.Channel.new<mcp.Worker>(1)
+        defer std.sync.Channel.close_drain(move jobs, mcp.Worker.close)
+        if discovery.is_some() {
+            match move jobs.send(remote.worker()) {
+                .Ok => ()
+                .Err(.Closed(item)) => mcp.Worker.close(move item)
+                .Err(.Full(item)) => mcp.Worker.close(move item)
+            }
+        }
+        jobs.close()
         let status: u8 = 0
         scope {
             let backend = fork { provide { std.sys.Env.Snapshot } { render_worker(worker) } }
             let server = fork { if discovery is .Some(file) { serve_automation(bridge, file) } }
+            let encoder = fork {
+                if move (try jobs.recv()) is .Ok(w) {
+                    w.run()
+                    mcp.Worker.close(move w)
+                }
+            }
             status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native, desktop.System } {
-                run_windows(mut s, worker, bridge)
+                run_windows(mut s, worker, bridge, mut remote)
             }
             stop_automation(bridge)
             worker.stop()
+            mcp.Runtime.close(move remote)
+            std.tasks.Task.join_ok(move encoder)
             std.tasks.Task.join_ok(move server)
             std.tasks.Task.join_ok(move backend)
         }
@@ -337,12 +356,11 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop } {
+priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, mut remote: mcp.Runtime) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop, std.tasks.Tasks } {
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
         if !mcp.disabled() { runner.set_idle_wait_ms(50) }
-        let index = core.Index.new()
         let recording: Option<media.Recording> = .None
         defer close_recording(move recording)
         let assets = gfx.Resources.new()
@@ -352,7 +370,12 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation) -
                 std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
                 return 2
             }
-            sync_automation(mut runner, mut s, bridge, mut index)
+            sync_automation(mut runner, mut s, bridge, mut remote)
+            if remote.recording() && s.hud.action is .Some(.Start) {
+                s.hud.action = .None
+                s.bar.open = true
+                s.bar.notice = "Stop the active MCP recording first."
+            }
             sync_images(mut runner, mut s, worker, assets)
             if sync_recording(mut recording, mut s) { runner.invalidate_all(); runner.wake_now() }
         }

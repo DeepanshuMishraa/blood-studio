@@ -79,13 +79,12 @@ priv fn release_automation(move a: Automation) {
     let _ = std.sync.Atomic.into_inner(move a.quit)
 }
 
-priv fn dispatch(mut s: App, mut index: core.Index, cmd: mcp.Command) -> mcp.Output
-    needs { std.sys.Fs, std.sys.Clock } fails { mcp.Error } {
-    let output = match cmd.tool {
-        .CapturesList => mcp.captures_list(mut index, s.lib.root, cmd.args)?
-        .CaptureDelete => mcp.capture_delete(mut s, mut index, cmd)?
-        _ => mcp.editor_command(mut s, cmd)?
+priv fn dispatch(mut s: App, mut remote: mcp.Runtime, cmd: mcp.Command) -> mcp.Output
+    needs { std.sys.Host, core.Desktop, std.tasks.Tasks } fails { mcp.Error } {
+    if cmd.tool is .RecordingStart && s.hud.active {
+        fail mcp.Error { message: "Stop the current desktop recording first." }
     }
+    let output = mcp.dispatch(mut s, mut remote, cmd)?
     if cmd.tool.is_edit() || cmd.tool is .Undo || cmd.tool is .Redo {
         let target = if (try cmd.args.get("dir")) is .Ok(path) { path.as_str() } else { mcp.Editors.active(s) }
         for d in mut s.documents {
@@ -93,18 +92,20 @@ priv fn dispatch(mut s: App, mut index: core.Index, cmd: mcp.Command) -> mcp.Out
             if !save_document(mut d) { fail mcp.Error { message: "Could not save ${d.dir}. The edit remains open in Blood Studio." } }
         }
     }
-    if cmd.tool.is_edit() || cmd.tool is .CaptureDelete { refresh(mut s) }
+    if cmd.tool.is_edit() || cmd.tool is .CaptureDelete | .CaptureImport | .Screenshot | .WebCapture | .RecordingStop | .Undo | .Redo {
+        refresh(mut s)
+    }
     output
 }
 
-priv fn sync_automation(mut runner: ui.app.Runner<Window, Msg>, mut s: App, a: Automation, mut index: core.Index)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+priv fn sync_automation(mut runner: ui.app.Runner<Window, Msg>, mut s: App, a: Automation, mut remote: mcp.Runtime)
+    needs { ui.WindowHost, std.sys.Host, core.Desktop, std.tasks.Tasks } {
     let .Ok(cmd) = a.commands.try_recv() else { return }
     s.focused_editor = .None
     for d in s.documents {
         if runner.window(.Project(d.id)) is .Some(info) && info.focused { s.focused_editor = .Some(d.id); break }
     }
-    let result = try dispatch(mut s, mut index, cmd)
+    let result = try dispatch(mut s, mut remote, cmd)
     let _ = a.replies.try_send(move result)
     runner.invalidate_all()
     runner.wake_now()

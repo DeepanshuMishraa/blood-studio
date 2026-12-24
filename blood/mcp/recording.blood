@@ -17,6 +17,7 @@ pub struct Recorder {
 }
 
 pub fn Recorder.new() -> Recorder { Recorder {} }
+pub fn Recorder.running(slot: Recorder) -> bool { slot.active.is_some() }
 
 priv fn put(mut slot: Recorder, move active: ActiveRecording)
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net } {
