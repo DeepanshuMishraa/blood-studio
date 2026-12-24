@@ -50,10 +50,15 @@ test "encoder streams ordered frames to MP4 and paletted GIF and protects the de
 test "missing music file fails the export" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let p = project(.Recording)
-        p.audio.music = .Some(cue.Music.new("unavailable.m4a", cue.FULL_LEVEL, 1.0))
-        let dir = std.sys.temp_dir()
-        assert (try music_source(dir, p)) is .Err(.MusicMissing(name)) && name == "unavailable.m4a"
+        let dir = beside(std.path.join(std.sys.temp_dir(), "test"), "music")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        assert music_source(dir, p)?.is_none()
+        p.audio.music = .Some(cue.Music.new("music.mp3", cue.FULL_LEVEL, 10.0))
+        assert (try music_source(dir, p)) is .Err(.MusicMissing(name)) && name == "music.mp3"
+        std.sys.Fs.write_atomic(core.music_file(dir, "music.mp3"), "x")?
+        assert music_source(dir, p)?.is_some()
         p.audio.master.on = false
         assert music_source(dir, p)?.is_none()
+        std.sys.Fs.remove_tree(dir)?
     }
 }
