@@ -1,0 +1,108 @@
+namespace export
+
+@tag("capture")
+test "record import export round trip with a live helper" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("STUDIO_TEST_RECORD_EXPORT") != .Some("1") { return }
+        assert std.sys.Env.var_non_empty("CUE_HELPER") is .Some
+        let root = std.r#test.TempDir.with_prefix("studio-roundtrip")?
+        defer root.close_quiet()
+        let devices = media.list_devices()?
+        assert !devices.displays.is_empty()
+        let target = media.Target.primary(devices)
+        let shot = root.join("shot")?
+        std.sys.Fs.make_dir_all(shot)?
+        let (w, h) = media.screenshot(target, core.screenshot_file(shot))?
+        let sp = core.import_screenshot(shot, w, h, .Bare)?
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let png = root.join("still.png")?
+        export_image(r, shot, sp, 0.5, .Png, png)?
+        let saved = gfx.Pixmap.open(png).get()?
+        assert (saved.w, saved.h) == output_size(sp, 0.5)
+        let dir = root.join("recording")?
+        std.sys.Fs.make_dir_all(dir)?
+        let rec = media.Recording.start(target, dir, media.RecordOptions { fps: 30 })?
+        let cancelled = scope { std.tasks.scope_token().wait_timeout(2500000000) }
+        let recorded = media.Recording.stop(move rec)?
+        assert !cancelled
+        let p = core.import_recording(recorded, false, false, .Bare)?
+        assert p.source.duration > 1.0
+        p.segments[0].speed = 2.0
+        let out = root.join("out.mp4")?
+        let settings = VideoSettings { fps: 30, scale: 0.5 }
+        let last: Option<Progress> = .None
+        export_video(r, dir, p, settings, out, std.sync.Atomic.new(false), { pr => last = .Some(pr) })?
+        assert last is .Some(report) && report.done == report.total && report.total > 0
+        let info = media.probe(out)?
+        assert (info.width, info.height) == output_size(p, settings.scale)
+        assert (info.duration - p.out_duration()).abs() < 0.35
+        std.sys.Stdio.eprintln("exported ${std.sys.Fs.stat(out)?.len} bytes, ${info.width}x${info.height}, ${info.duration}s")
+    }
+}
+
+@tag("bench")
+test "export speed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fps = (std.num.parse_u64(std.sys.Env.var("CUE_BENCH_FPS") ?? "") ?? 60).to_u32()
+        assert fps > 0
+        let .Some(dir) = std.sys.Env.var_non_empty("CUE_BENCH_DIR") else { return }
+        let p = core.load(dir)?
+        let res = match std.sys.Env.var("CUE_BENCH_RES") {
+            .Some("720") => Resolution.P720
+            .Some("2160") => Resolution.P2160
+            _ => Resolution.P1080
+        }
+        let settings = VideoSettings { fps, scale: res.scale(p) }
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let temp = std.r#test.TempDir.with_prefix("studio-bench")?
+        defer temp.close_quiet()
+        let out = std.sys.Env.var_non_empty("CUE_BENCH_KEEP") ?? temp.join("out.mp4")?
+        let start = std.sys.Clock.now()
+        let count = 0u64
+        export_video(r, dir, p, settings, out, std.sync.Atomic.new(false), { pr => count = pr.done })?
+        let elapsed = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
+        let probe = media.probe(out)?
+        assert count > 0 && (probe.width, probe.height) == output_size(p, settings.scale)
+        let rate = std.text.fmt_f64_fixed(count.to_f64() / elapsed, 1)
+        let speed = std.text.fmt_f64_fixed(p.out_duration() / elapsed, 2)
+        std.sys.Stdio.eprintln("${probe.width}x${probe.height} @$fps: $count frames in ${elapsed}s = $rate fps (${speed}x realtime), out ${probe.duration}s")
+    }
+}
+
+@tag("samples")
+test "render sample stills" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let source = std.sys.Env.var_non_empty("CUE_SAMPLE_SRC")
+        let destination = std.sys.Env.var_non_empty("CUE_SAMPLE_OUT")
+        assert source.is_some() == destination.is_some()
+        let .Some(src) = source else { return }
+        let .Some(out) = destination else { return }
+        let dir = std.path.join_in(std.path.host_flavor(), out, "cap")
+        std.sys.Fs.make_dir_all(dir)?
+        let _ = std.sys.Fs.copy_file(src, core.screenshot_file(dir))?
+        let image = gfx.Pixmap.open(src).get()?
+        let p = core.import_screenshot(dir, image.w, image.h, .Framed)?
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let normal = std.path.join_in(std.path.host_flavor(), out, "a-default.png")
+        let styled = std.path.join_in(std.path.host_flavor(), out, "b-styled.png")
+        export_image(r, dir, p, 0.6, .Png, normal)?
+        p.appearance.browser.chrome = .Light
+        p.appearance.browser.url = "shotbase.app"
+        p.appearance.background.fill = .Wallpaper(8)
+        p.appearance.background.padding = 12.0
+        p.appearance.shadow.opacity = 60.0
+        p.appearance.scene_shadow = .Some(cue.SceneShadow { pattern: 2, opacity: 40.0, overlay: true })
+        p.zoom.rotation = cue.Rotation3d { x: 8.0, y: -18.0, z: 2.0 }
+        p.appearance.border.thickness = 6.0
+        let id = p.fresh_id()
+        p.annotations.push(cue.Annotation {
+            id, rect: cue.NRect { x: 0.1, y: 0.08, w: 0.3, h: 0.1 }, time: .None,
+            kind: .Text { text: "Hello cue", size: 54.0, color: cue.rgb(0xffffff), style: .Bold, backdrop: .Pill, align: .Left }
+        })
+        export_image(r, dir, p, 0.6, .Png, styled)?
+        assert gfx.Pixmap.open(normal).get()? != gfx.Pixmap.open(styled).get()?
+    }
+}

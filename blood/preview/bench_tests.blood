@@ -1,0 +1,43 @@
+namespace preview
+
+priv fn canvas(s: str) -> (u32, u32) {
+    let parts = std.text.split(s, "x")
+    if parts.len() == 2 {
+        let w = std.num.parse_u64(parts[0]) ?? 0
+        let h = std.num.parse_u64(parts[1]) ?? 0
+        if w > 0 && h > 0 { return (w.to_u32(), h.to_u32()) }
+    }
+    (1650, 928)
+}
+
+@tag("bench")
+test "preview speed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = std.num.parse_f64(std.sys.Env.var("CUE_BENCH_AT") ?? "") ?? 10.0
+        let size = canvas(std.sys.Env.var("CUE_BENCH_SIZE") ?? "")
+        assert size.0 > 0 && size.1 > 0 && at.is_finite() && at >= 0.0
+        let .Some(dir) = std.sys.Env.var_non_empty("CUE_BENCH_DIR") else { return }
+        let p = core.load(dir)?
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let state = State.new()
+        defer State.close(move state)
+        let req = Request { id: 0, dir, snapshot: Snapshot.new(p), t: at, size }
+        assert state.draw(r, req)? is .Draw
+        let reused = 0u64
+        let worst = 0u64
+        let start = std.sys.Clock.now()
+        for i in 1..241 {
+            req.t = at + i.to_f64() / 60.0
+            let before = std.sys.Clock.now()
+            if state.draw(r, req)? is .Unchanged { reused += 1 }
+            let dt = std.sys.Clock.now() - before
+            if dt > 30000000 { std.sys.Stdio.eprintln("slow frame $i: ${dt.to_f64() / 1000000.0} ms") }
+            worst = std.num.max(worst, dt)
+        }
+        let elapsed = (std.sys.Clock.now() - start).to_f64() / 1000000.0
+        let fps = std.text.fmt_f64_fixed(240000.0 / elapsed, 1)
+        std.sys.Stdio.eprintln("$reused/240 frames reused")
+        std.sys.Stdio.eprintln("${size.0}x${size.1}: ${elapsed / 240.0} ms/frame avg, ${worst.to_f64() / 1000000.0} ms worst = $fps fps")
+    }
+}
