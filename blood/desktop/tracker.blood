@@ -1,0 +1,85 @@
+namespace desktop
+
+@derive(std.Json)
+priv struct Event {
+    t: f64
+    x: f64
+    y: f64
+    k: str
+    b: u32
+}
+
+priv struct Track {
+    rect: Display
+    previous: Option<Pointer> = .None
+    events: Vec<Event> = []
+}
+
+priv fn record(mut track: Track, p: Pointer, t: f64) {
+    if !t.is_finite() || t < 0.0 { return }
+    let n = track.events.len()
+    if n > 0 && t < track.events[n - 1].t { return }
+    let last = track.previous ?? Pointer {}
+    let moved = track.previous.is_none() || p.x != last.x || p.y != last.y
+    if !moved && p.buttons == last.buttons { return }
+    let x = (p.x.to_f64() - track.rect.x.to_f64()) / track.rect.scale.to_f64()
+    let y = (p.y.to_f64() - track.rect.y.to_f64()) / track.rect.scale.to_f64()
+    for b in 0..2 {
+        let mask: u32 = 1 << b.to_u32()
+        if (p.buttons & mask) != (last.buttons & mask) {
+            let k = if (p.buttons & mask) != 0 { "down" } else { "up" }
+            track.events.push(Event { t, x, y, k, b: b.to_u32() })
+        }
+    }
+    if moved { track.events.push(Event { t, x, y, k: "move", b: 0 }) }
+    track.previous = .Some(p)
+}
+
+/// A recording-scoped connection. No hooks, background polling or persistence.
+pub linear struct Tracker {
+    priv handle: u64
+    priv track: Track
+}
+
+pub fn Tracker.open(rect: Display) -> Option<Tracker> needs { Native } {
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite()
+        || !rect.height.is_finite() || !rect.scale.is_finite()
+        || rect.width <= 0.0 || rect.height <= 0.0 || rect.scale <= 0.0 { return .None }
+    if std.os.target() is .Linux | .Windows {
+        let handle = Native.open()
+        if handle != 0 { return .Some(Tracker { handle, track: Track { rect } }) }
+    }
+    .None
+}
+
+/// Call only while recording, with elapsed seconds excluding pauses.
+pub fn Tracker.sample(mut tracker: Tracker, t: f64) needs { Native } {
+    if std.os.target() is .Linux | .Windows {
+        let p = Pointer {}
+        if Native.read(tracker.handle, mut p) != 0 { record(mut tracker.track, p, t) }
+    }
+}
+
+/// Close the connection and return the cursor.json events array in capture-local points.
+pub fn Tracker.finish(move tracker: Tracker) -> str needs { Native } {
+    let Tracker { handle, track } = move tracker
+    if std.os.target() is .Linux | .Windows { Native.close(handle) }
+    std.json.encode(track.events)
+}
+
+pub fn sample(mut tracker: Option<Tracker>, t: f64) needs { Native } {
+    tracker = match move tracker {
+        .Some(active) => {
+            active.sample(t)
+            .Some(move active)
+        },
+        .None => .None,
+    }
+}
+
+pub fn finish(move tracker: Option<Tracker>) -> str needs { Native } {
+    match move tracker {
+        .Some(active) => active.finish(),
+        .None => "[]",
+    }
+}
