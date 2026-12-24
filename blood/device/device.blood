@@ -74,3 +74,41 @@ pub fn ease(t: f32) -> f32 {
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
+priv struct Loaded { kind: Kind, rig: Shared<Rig> }
+
+/// The app owns one cache for preview and export; each caller releases its own rig handle.
+pub linear struct Rigs { priv loaded: Mutex<Vec<Loaded>> }
+
+pub fn Rigs.new() -> Rigs { Rigs { loaded: Mutex.new(Vec.new_linear<Loaded>()) } }
+
+pub fn Rigs.release(move r: Rigs) {
+    let Rigs { loaded } = move r
+    Vec.drain_with(Mutex.into_inner(move loaded)) { move l =>
+        let Loaded { kind: _, rig } = move l
+        Shared.release(move rig)
+    }
+}
+
+priv fn find_loaded(v: Vec<Loaded>, kind: Kind) -> Option<Shared<Rig>> {
+    for l in v { if l.kind == kind { return .Some(l.rig.share()) } }
+    .None
+}
+
+priv fn load_error(assets: str, kind: Kind, detail: str) needs { std.sys.Stdio } {
+    let path = std.path.join(assets, kind.file())
+    std.sys.Stdio.eprintln("Blood Studio: the ${kind.name()} mockup could not load from $path: $detail. Frames render without the device.")
+}
+
+pub fn Rigs.rig(r: Rigs, assets: str, kind: Kind) -> Option<Shared<Rig>> needs { std.sys.Fs, std.sys.Stdio } {
+    let held = r.loaded.with { mut v => find_loaded(v, kind) }
+    if move held is .Some(h) { return .Some(h) }
+    let rig = Rig.load(assets, kind) catch {
+        std.sys.IoError { kind: err, .. } => { load_error(assets, kind, "$err"); return .None },
+        e => { load_error(assets, kind, e.message()); return .None },
+    }
+    let shared = Shared.new(move rig)
+    r.loaded.with { mut v =>
+        if !v.any({ l => l.kind == kind }) { v.push_linear(Loaded { kind, rig: shared.share() }) }
+    }
+    .Some(shared)
+}

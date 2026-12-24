@@ -44,7 +44,7 @@ priv struct JImage {
     @std.Json(rename: "bufferView") buffer_view: Option<u64>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct JTexture {
     source: Option<u64>
     @std.Json(default: true) extensions: JTextureExt
@@ -96,7 +96,7 @@ priv struct JMesh {
     primitives: Vec<JPrim>
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 priv struct JPrim {
     attributes: JAttrs
     indices: Option<u64>
@@ -104,7 +104,7 @@ priv struct JPrim {
     mode: Option<u32>
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 priv struct JAttrs {
     @std.Json(rename: "POSITION") position: u64
     @std.Json(rename: "NORMAL") normal: Option<u64>
