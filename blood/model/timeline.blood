@@ -1,0 +1,351 @@
+/// Evaluates the project at a point in time into a compositor `Scene`.
+namespace cue
+
+/// Everything time-varying that is derived from the recording rather than stored in the project.
+pub struct Tracks {
+    pub cursor: Option<CursorTrack> = .None
+    pub text: TextTracks = TextTracks {}
+    /// Silent spans of the mic, in source time.
+    pub silence: Vec<Span> = []
+}
+
+pub fn Tracks.cursor_view(tracks: Tracks) -> Option<view CursorTrack> {
+    if tracks.cursor is .Some(c) { return .Some(c) }
+    .None
+}
+
+/// Seconds a zoom takes to ease in (and out).
+priv const ZOOM_EASE: f64 = 0.8
+
+/// Seconds a device's hinge takes to open or shut.
+pub const FOLD_SECS: f64 = 1.2
+
+/// Gentle start, firm middle, soft landing: how a hand opens a hinge.
+pub fn hinge_ease(x: f32) -> f32 {
+    let u = x.clamp(0.0, 1.0)
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+/// What the zoom blocks contribute at one instant. Everything is zero/identity outside blocks.
+@derive(Copy)
+priv struct BlockEffect {
+    /// Zoom factor multiplied onto the base scale.
+    zoom: f32
+    focus: Option<V2>
+    /// How `focus` is framed: placed by hand, or followed (the cursor).
+    aim: Aim
+    /// 0..1: how far into the block's ease we are.
+    amount: f32
+    /// Pan added to the base position, in reference pixels.
+    offset: V2
+    /// Tilt added to the base rotation, in degrees.
+    rotation: Rotation3d
+}
+
+priv fn no_effect() -> BlockEffect {
+    BlockEffect { zoom: 1.0, focus: .None, aim: .Centre, amount: 0.0, offset: V2 {}, rotation: NO_ROTATION }
+}
+
+priv fn Rotation3d.toward(a: Rotation3d, b: Rotation3d, k: f32) -> Rotation3d {
+    Rotation3d { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k }
+}
+
+/// `a` blended toward `b` by `k`. A focus only one side has is kept, so the zoom eases in or
+/// out around it instead of jumping to the centre.
+priv fn blend(a: BlockEffect, b: BlockEffect, k: f32) -> BlockEffect {
+    let from = a.zoom.max(0.001)
+    let focus = b.focus
+    // The side whose focus carries (or the nearer side when both have one).
+    let aim = if k < 0.5 { a.aim } else { b.aim }
+    if a.focus is .Some(fa) {
+        if b.focus is .Some(fb) {
+            focus = .Some(fa.toward(fb, k))
+        } else {
+            focus = a.focus
+            aim = a.aim
+        }
+    } else if b.focus is .Some(_) {
+        aim = b.aim
+    }
+    BlockEffect {
+        zoom: from * (b.zoom.max(0.001) / from).pow(k),
+        focus,
+        aim,
+        amount: a.amount + (b.amount - a.amount) * k,
+        offset: a.offset.toward(b.offset, k),
+        rotation: a.rotation.toward(b.rotation, k),
+    }
+}
+
+/// Block effect at output time `out_t`, blended across a join so the framing glides over the
+/// cut instead of snapping.
+priv fn effect_at(p: Project, tracks: Tracks, out_t: f64, src_t: f64) -> BlockEffect {
+    if p.join_at(out_t) is .Some(j) { return blend(block_effect(p, tracks, j.a), block_effect(p, tracks, j.b), j.mix) }
+    block_effect(p, tracks, src_t)
+}
+
+/// Seconds the block takes to ease in (and out). Shrinks for short blocks so every block
+/// reaches its full values for at least the middle third.
+priv fn ramp(b: ZoomBlock) -> f64 { ZOOM_EASE.min((b.end - b.start) / 3.0).max(0.000001) }
+
+/// Source time at which block `b` shows its `side` keyframe in full: where the ease-in ends
+/// for the start, where the ease-out begins for the end.
+pub fn cue.timeline.keyframe_time(b: ZoomBlock, side: KeyframeSide) -> f64 {
+    if side is .Start { b.start + ramp(b) } else { b.end - ramp(b) }
+}
+
+/// Weight of a block at `t` on its easing curve: 0 outside it, 1 on its plateau (springs pass
+/// above 1 while settling). The exit mirrors the entry.
+priv fn block_weight(b: ZoomBlock, t: f64) -> f32 {
+    if t <= b.start || t >= b.end { return 0.0 }
+    let r = ramp(b)
+    let rise = (t - b.start) / r
+    let fall = (b.end - t) / r
+    // On the plateau both are past 1, so a spring's overshoot never shows mid-block.
+    if rise >= 1.0 && fall >= 1.0 { return 1.0 }
+    b.easing.apply(if rise < fall { rise } else { fall })
+}
+
+/// Framing of block `b` at `t`: its start keyframe until the ease-in completes, travelling
+/// along its easing to the end keyframe by the time the ease-out begins. A keyframe that
+/// follows the cursor is resolved first, so a pinned focus glides toward the cursor.
+priv fn block_pose(b: ZoomBlock, t: f64, follow: Option<V2>) -> Keyframe {
+    let start = b.start_keyframe()
+    if start.focus is .None { start.focus = follow }
+    let .Some(end) = b.to else { return start }
+    if end.focus is .None { end.focus = follow }
+    let a = cue.timeline.keyframe_time(b, .Start)
+    let z = cue.timeline.keyframe_time(b, .End)
+    let u = ((t - a) / (z - a).max(0.000001)).clamp(0.0, 1.0)
+    start.lerp(end, b.easing.apply(u))
+}
+
+/// Zoom block contribution at source time `t`. Overlapping ramps of neighbouring blocks blend
+/// their values instead of snapping between them.
+priv fn block_effect(p: Project, tracks: Tracks, t: f64) -> BlockEffect {
+    if p.zoom.mode is .None { return no_effect() }
+    let follow: Option<V2> = .None
+    if tracks.cursor_view() is .Some(c) { follow = c.follow_at(t) }
+    let wsum: f32 = 0.0
+    let amount: f32 = 0.0
+    let scale: f32 = 0.0
+    let at = V2 {}
+    let has_focus = false
+    let pan = V2 {}
+    // Weight of blocks whose focus someone placed, against all blocks with a focus.
+    let placed_w: f32 = 0.0
+    let focus_w: f32 = 0.0
+    let rot = NO_ROTATION
+    for b in p.zoom.blocks {
+        if b.disabled { continue }
+        let a = block_weight(b, t)
+        if a <= 0.0 { continue }
+        let k = block_pose(b, t, follow)
+        if k.focus is .Some(f) {
+            focus_w += a
+            let end_placed = if b.to is .Some(end) { end.focus is .Some(_) } else { false }
+            if b.focus is .Some(_) || end_placed { placed_w += a }
+            at.x += f.x * a
+            at.y += f.y * a
+            has_focus = true
+        }
+        wsum += a
+        amount = amount.max(a)
+        scale += k.scale * a
+        pan.x += k.position.x * a
+        pan.y += k.position.y * a
+        rot.x += k.rotation.x * a
+        rot.y += k.rotation.y * a
+        rot.z += k.rotation.z * a
+    }
+    if wsum <= 0.0 { return no_effect() }
+    // Weighted average across overlapping blocks, then faded in by the ease amount.
+    let k = amount / wsum
+    BlockEffect {
+        // Geometric, so the zoom moves at an even pace to the eye: halfway to 2x is 1.41x, not
+        // 1.5x. A linear blend rushes the start of a zoom in and the end of a zoom out.
+        zoom: (scale / wsum).max(0.001).pow(amount),
+        focus: if has_focus { .Some(V2 { x: at.x / wsum, y: at.y / wsum }) } else { .None },
+        aim: if placed_w * 2.0 > focus_w { .Place } else { .Centre },
+        amount,
+        offset: V2 { x: pan.x * k, y: pan.y * k },
+        rotation: Rotation3d { x: rot.x * k, y: rot.y * k, z: rot.z * k },
+    }
+}
+
+/// Poses sampled evenly across a shutter centred on `t`, oldest first. The renderer picks how
+/// many to draw from the distance they cover, so this is dense enough for fast flicks.
+priv const BLUR_POSES: u64 = 32
+
+/// Empty when the shutter is closed or the cursor didn't move.
+priv fn blur_poses(p: Project, c: CursorTrack, shutter: f64, t: f64) -> Vec<CursorPose> {
+    if shutter <= 0.0 { return [] }
+    let poses: Vec<CursorPose> = Vec.with_capacity(BLUR_POSES)
+    let still = true
+    for i in 0..BLUR_POSES {
+        let at = t - shutter / 2.0 + shutter * i.to_f64() / (BLUR_POSES - 1).to_f64()
+        if pose_out(p, c, at) is .Some(pose) {
+            if !poses.is_empty() && poses[poses.len() - 1] != pose { still = false }
+            poses.push(pose)
+        }
+    }
+    if still { [] } else { poses }
+}
+
+priv fn pose_at(c: CursorTrack, t: f64) -> Option<CursorPose> {
+    let .Some(s) = c.at(t) else { return .None }
+    .Some(CursorPose { x: s.x, y: s.y, angle: (s.vx * 6.0).clamp(-25.0, 25.0) })
+}
+
+/// The cursor at output time `t`. Across a join it glides from where it left off to where it
+/// picks up.
+priv fn pose_out(p: Project, c: CursorTrack, t: f64) -> Option<CursorPose> {
+    if p.join_at(t) is .Some(j) {
+        let .Some(a) = pose_at(c, j.a) else { return .None }
+        let .Some(b) = pose_at(c, j.b) else { return .None }
+        return .Some(CursorPose { x: a.x + (b.x - a.x) * j.mix, y: a.y + (b.y - a.y) * j.mix, angle: a.angle + (b.angle - a.angle) * j.mix })
+    }
+    pose_at(c, if p.source_time(t) is .Some(s) { s.time } else { t })
+}
+
+priv fn cursor_draw(p: Project, c: CursorTrack, out_t: f64, src_t: f64) -> Option<CursorDraw> {
+    let opacity: f32 = if p.cursor.hide_idle { c.idle_visibility(src_t) } else { 1.0 }
+    if opacity <= 0.0 { return .None }
+    let .Some(now) = pose_out(p, c, out_t) else { return .None }
+    .Some(CursorDraw {
+        opacity,
+        x: now.x,
+        y: now.y,
+        angle: now.angle,
+        pressed: c.pressed(src_t),
+        ripples: c.ripples(src_t),
+        // The shutter is sampled in output time, so a sped-up segment streaks further and a
+        // join's glide streaks along the glide.
+        blur: blur_poses(p, c, p.cursor.shutter_secs(), out_t),
+    })
+}
+
+/// How shut a keyframe leaves `device`'s hinge; `base` when it leaves it alone.
+priv fn hinge(device: Device, fold: Option<DuoFold>, lid: Option<Lid>, base: f32) -> f32 {
+    if device is .MacBookPro14M4(_) {
+        return if lid is .Some(l) { l.amount() } else { base }
+    }
+    if fold is .Some(f) { f.amount() } else { base }
+}
+
+priv fn swing(a: f32, b: f32, k: f64) -> f32 { a + (b - a) * hinge_ease(k.to_f32()) }
+
+/// The Duo's hinge or the MacBook's lid (0 open .. 1 shut) at source time `t`. None when the
+/// device has no hinge.
+///
+/// Outside effects it rests in the device's chosen state. An effect with a hinge keyframe moves
+/// to its start state over its first `FOLD_SECS`, holds, reaches its end state by its end, and
+/// returns to rest after it if the end state differs.
+pub fn cue.timeline.device_fold(p: Project, t: f64) -> Option<f32> {
+    let .Some(device) = p.appearance.device else { return .None }
+    let base: f32 = match device {
+        .IPhoneDuo(rest) => rest.amount(),
+        .MacBookPro14M4(rest) => rest.amount(),
+        _ => return .None,
+    }
+    if p.zoom.mode is .None { return .Some(base) }
+    let v = base
+    for b in p.zoom.blocks {
+        if b.disabled { continue }
+        let s = hinge(device, b.fold, b.lid, base)
+        let e = if b.to is .Some(k) { hinge(device, k.fold, k.lid, base) } else { s }
+        if s == base && e == base { continue }
+        let r = FOLD_SECS.min((b.end - b.start) / 2.0).max(0.001)
+        if t >= b.start && t < b.end {
+            v = if t < b.start + r {
+                swing(base, s, (t - b.start) / r)
+            } else if t >= b.end - r {
+                swing(s, e, (t - (b.end - r)) / r)
+            } else {
+                s
+            }
+        } else if t >= b.end && t < b.end + r && e != base {
+            v = swing(e, base, (t - b.end) / r)
+        }
+    }
+    .Some(v)
+}
+
+@derive(Copy, Eq, Show)
+pub struct LayoutAt {
+    pub layout: CameraLayout
+    pub variant: u8
+}
+
+/// Camera layout and variant at `out_t`: a timeline clip's when one covers it, else the global
+/// one.
+pub fn cue.timeline.layout_at(p: Project, out_t: f64) -> LayoutAt {
+    for c in p.camera.clips {
+        if out_t >= c.start && out_t < c.end { return LayoutAt { layout: c.layout, variant: c.variant } }
+    }
+    LayoutAt { layout: p.camera.layout, variant: p.camera.layout_variant }
+}
+
+/// Whether the camera shows at source time `src_t`, given the look in effect then.
+pub fn cue.timeline.camera_visible(p: Project, tracks: Tracks, src_t: f64, look: CameraLook) -> bool {
+    if !look.visible { return false }
+    if p.camera.hide_during_silence {
+        for s in tracks.silence {
+            if src_t >= s.start && src_t <= s.end { return false }
+        }
+    }
+    true
+}
+
+/// A frame's scene and the source time to decode for it.
+@derive(Eq, Show)
+pub struct SceneAt {
+    pub scene: Scene
+    pub src_t: f64
+}
+
+/// Compositor scene at output time `out_t`.
+pub fn cue.timeline.scene_at(p: Project, tracks: Tracks, out_t: f64) -> SceneAt {
+    let src_t = out_t
+    let hide_cursor = false
+    if p.source_time(out_t) is .Some(s) {
+        src_t = s.time
+        hide_cursor = p.segments[s.segment].hide_cursor
+    }
+
+    let fx = effect_at(p, tracks, out_t, src_t)
+    // A focus point replaces the base pan; the block's own pan still applies on top.
+    let base = if fx.focus is .Some(_) { V2 {} } else { p.zoom.position }
+    let tilt = p.zoom.rotation
+    let rotation: Option<Rotation3d> = if fx.rotation.is_zero() {
+        .None
+    } else {
+        .Some(Rotation3d { x: tilt.x + fx.rotation.x, y: tilt.y + fx.rotation.y, z: tilt.z + fx.rotation.z })
+    }
+    let cursor: Option<CursorDraw> = .None
+    if p.cursor.visible && !hide_cursor {
+        if tracks.cursor_view() is .Some(c) { cursor = cursor_draw(p, c, out_t, src_t) }
+    }
+
+    let camera = cue.timeline.layout_at(p, out_t)
+    let camera_look = p.camera.look_at(out_t)
+    SceneAt {
+        scene: Scene {
+            time: out_t,
+            text: tracks.text.at(out_t),
+            zoom: p.zoom.scale * fx.zoom,
+            focus: fx.focus,
+            aim: fx.aim,
+            offset: V2 { x: base.x + fx.offset.x, y: base.y + fx.offset.y },
+            zoom_amount: fx.amount,
+            rotation,
+            cursor,
+            camera_visible: cue.timeline.camera_visible(p, tracks, src_t, camera_look),
+            camera_look,
+            camera_layout: camera.layout,
+            camera_variant: camera.variant,
+            fold: cue.timeline.device_fold(p, src_t),
+        },
+        src_t,
+    }
+}
