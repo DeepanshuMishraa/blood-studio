@@ -9,7 +9,7 @@ pub enum Sel { Zoom(u64), Segment(u64), Music(u64), Text(u64), CamClip(u64) }
 @derive(Copy, Eq, Show)
 pub enum Request {
     Back, Export, Copy, Transcribe, CopyTranscript, PickMusic, PickImage(bool), PickPair, EditPair
-    Delete, PreviewMusic, PreviewClick(cue.ClickSound), InputMonitoring
+    Delete, PreviewMusic, PreviewClick(cue.ClickSound), InputMonitoring, CancelExport
 }
 
 pub enum Msg {
@@ -27,6 +27,7 @@ pub enum Msg {
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
     Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit), CanvasPreset(u64), MoreWallpapers(bool)
+    Delivery(Delivery)
 }
 
 pub struct Model {
@@ -74,6 +75,8 @@ pub struct Model {
     pub movement: cue.MovementPreview = cue.MovementPreview.new()
     pub elapsed: f64 = 0.0
     pub captions: CaptionPanel = CaptionPanel {}
+    pub export_options: ExportOptions = ExportOptions {}
+    pub export_ui: ExportUi = .Closed
     ticking: bool = false
 }
 
@@ -304,10 +307,17 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
 
 pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let generation = s.generation
+    if !(s.export_ui is .Closed) {
+        match msg {
+            .Delivery(_) | .Tick | .Dismiss(_) => {}
+            _ => { return }
+        }
+    }
     match move msg {
         .Back => { s.playing = false; s.request = .Some(.Back) }
-        .Export => { s.playing = false; s.request = .Some(.Export) }
-        .Copy => s.request = .Some(.Copy)
+        .Export => s.open_export(false)
+        .Copy => s.open_export(true)
+        .Delivery(d) => d.apply(mut s)
         .Escape => { s.finish_text(); s.tool = .Select; s.sel = .None; s.stroke = .None; s.menu = false; s.cutting = false }
         .Host(r) => s.request = .Some(r)
         .MoreWallpapers(camera) => {
