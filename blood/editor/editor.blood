@@ -17,6 +17,7 @@ pub enum Msg {
     Easing(cue.Easing), Zoom(cue.ZoomMode), Aspect(cue.AspectRatio), Chrome(cue.BrowserChrome)
     Layout(cue.CameraLayout), Voice(cue.VoiceMode), Template(cue.Template), Preset(cue.KeyPreset), Toggle(Switch)
     Track(TrackEvent), Fit, Scale { factor: f32, width: f32 }, Scroll { ratio: f32, width: f32 }
+    Crop, CropDrag(ui.DragEvent), CropAspect(CropAspect), CropSave, CropReset, ZoomStep(f32)
 }
 
 pub struct Model {
@@ -25,6 +26,8 @@ pub struct Model {
     pub playhead: f64 = 0.0
     pub playing: bool = false
     pub image: ui.ImageId = ui.ImageId.none()
+    pub crop_image: ui.ImageId = ui.ImageId.none()
+    pub crop: Option<Crop> = .None
     pub request: Option<Request> = .None
     pub panel: Panel = .Background
     pub drawer: bool = true
@@ -77,7 +80,7 @@ pub fn Model.param_value(s: Model, p: Param) -> f32 {
     p.get(s.project)
 }
 
-priv fn Model.set_param(mut s: Model, p: Param, value: f32) {
+fn Model.set_param(mut s: Model, p: Param, value: f32) {
     if s.layer() is .Some(i) {
         if p.get_look(s.project.camera.look()) is .Some(_) {
             s.project.camera.edit_look(.Some(i)) { mut l => let _ = p.set_look(mut l, value) }
@@ -184,6 +187,14 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
             if mode is .Motion { s.project.ensure_still_timeline() } else { s.playing = false; s.sel = .None }
         }
         .Zoom(mode) => s.project.zoom.mode = mode
+        .ZoomStep(delta) => s.project.zoom.scale = (s.project.zoom.scale + delta).clamp(0.5, 4.0)
+        .CropSave => {
+            let .Some(c) = s.crop else { return }
+            let r = c.rect
+            if r.x <= 0.001 && r.y <= 0.001 && r.w >= 0.999 && r.h >= 0.999 { s.project.appearance.crop = .None }
+            else { s.project.appearance.crop = .Some(r) }
+            s.crop = .None
+        }
         .Toggle(toggle) => toggle.apply(mut s)
         .Aspect(aspect) => s.project.appearance.aspect = aspect
         .Chrome(chrome) => s.project.appearance.browser.chrome = chrome
@@ -228,6 +239,21 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => { s.playing = false; s.request = .Some(.Back) }
         .Export => { s.playing = false; s.request = .Some(.Export) }
         .Copy => s.request = .Some(.Copy)
+        .Crop => {
+            if s.crop is .Some(_) { s.crop = .None }
+            else { s.playing = false; s.crop = .Some(Crop { rect: s.project.appearance.crop ?? FULL_CROP }) }
+        }
+        .CropReset => s.crop = .Some(Crop {})
+        .CropAspect(a) => {
+            let c = s.crop ?? Crop {}
+            c.set_aspect(a, s.project.source)
+            s.crop = .Some(c)
+        }
+        .CropDrag(e) => {
+            let c = s.crop ?? Crop {}
+            c.drag(e, s.project.source)
+            s.crop = .Some(c)
+        }
         .Panel(panel) => { s.drawer = !s.drawer || s.panel != panel; s.panel = panel }
         .Select(sel) => s.select(sel)
         .Side(side) => { if s.effect() is .Some(i) { s.side = side; s.park(i) } }
