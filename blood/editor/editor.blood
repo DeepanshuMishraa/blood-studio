@@ -23,7 +23,7 @@ pub enum Msg {
     Tool(Tool), Canvas(ui.DragEvent), AddText, TextStyle(TextStyle), Text(str), FinishText, Escape
     CropDimension { width: bool, value: str }, Dismiss(u64)
     Host(Request), Clip(ClipAction), Menu, SpeedInput(str), Confirm(Confirmation), Accept, Cancel
-    Song(ui.DragEvent), ShowTracks, Cut, NewZoom(f64), CutAt(f64), Length(f64)
+    Song(ui.DragEvent), ShowTracks, Cut, NewZoom(ui.DragKind, f64), CutAt(f64), CutMusic(f64), Length(f64), Context(Sel)
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
     Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit), CanvasPreset(u64), MoreWallpapers(bool)
@@ -78,11 +78,14 @@ pub struct Model {
     pub export_options: ExportOptions = ExportOptions {}
     pub export_ui: ExportUi = .Closed
     ticking: bool = false
+    tick_ns: Option<u64> = .None
 }
 
 pub fn Model.open(move project: cue.Project) -> Model {
     let panel: Panel = if project.mode is .Motion && project.source.kind is .Recording { .Background } else { .Zoom }
-    Model { project: move project, panel }
+    let s = Model { project: move project, panel }
+    s.refresh_captions()
+    s
 }
 
 pub fn Model.has_timeline(s: Model) -> bool { s.project.source.kind is .Recording || s.project.mode is .Motion }
@@ -196,7 +199,7 @@ priv fn Model.remove_selection(mut s: Model) {
     s.side = .Start
     match sel {
         .Zoom(i) => { if (try s.project.zoom.blocks.remove(i)).is_err() { return } }
-        .Segment(i) => { let _ = s.project.remove_segment(i) }
+        .Segment(i) => { let _ = s.project.remove_segment(i); s.refresh_captions() }
         .CamClip(i) => { if (try s.project.camera.clips.remove(i)).is_err() { return } }
         .Text(id) => s.project.annotations.retain { a => a.id != id }
         .Music(i) => {
@@ -212,7 +215,7 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
     s.history.snapshot(s.project)
     match msg {
         .Split => {
-            if s.project.source_time(s.playhead) is .Some(src) { let _ = s.project.split_at(src.time) }
+            if s.project.source_time(s.playhead) is .Some(src) { let _ = s.project.split_at(src.time); s.refresh_captions() }
         }
         .Delete => { s.menu = false; s.remove_selection() }
         .AddCamera => {
@@ -305,7 +308,19 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
     s.changed()
 }
 
+pub fn on_at(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
+    let dt = if s.tick_ns is .Some(last) { (now_ns - std.num.min(now_ns, last)).to_f64() / 1000000000.0 } else { 0.016 }
+    let resync = !s.ticking || msg is .Tick | .Play | .Seek(_)
+    update(mut s, move msg, mut cmds, dt)
+    if !s.ticking { s.tick_ns = .None }
+    else if resync { s.tick_ns = .Some(now_ns) }
+}
+
 pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    update(mut s, move msg, mut cmds, 0.016)
+}
+
+priv fn update(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, dt: f64) {
     let generation = s.generation
     if !(s.export_ui is .Closed) {
         match msg {
@@ -340,11 +355,16 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ShowTracks => s.tracks_open = !s.tracks_open
         .Cut => s.cutting = !s.cutting
-        .NewZoom(t) => { let _ = s.add_zoom(t) }
+        .NewZoom(kind, t) => s.create_zoom(kind, t)
         .CutAt(t) => {
             if t > 0.0 && t < s.duration() {
                 s.seek(t)
                 s.edit(.Split)
+            }
+        }
+        .CutMusic(t) => {
+            if s.project.audio.music is .Some(m) {
+                if m.splittable_at(t) is .Some(_) { s.seek(t); s.clip_action(.SplitMusic) }
             }
         }
         .Confirm(c) => s.confirm = .Some(c)
@@ -364,6 +384,7 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { s.edit(.Mode(mode)) }
         }
         .Clip(action) => s.clip_action(action)
+        .Context(sel) => { s.select(sel); s.menu = true; s.drawer = true; s.speed_input = hundredths(s.speed()) }
         .Menu => { s.menu = !s.menu; s.drawer = true; s.speed_input = hundredths(s.speed()) }
         .SpeedInput(value) => s.speed_input = move value
         .Song(e) => s.song_event(e)
@@ -411,27 +432,29 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Tick => {
             s.ticking = false
-            s.elapsed += 0.016
+            s.elapsed += dt
             if s.playing {
-                let t = s.playhead + 0.016
+                let t = s.playhead + dt
                 s.seek(t)
+                s.follow_playhead()
                 if t >= s.duration() { s.playing = false }
             }
         }
         .Dismiss(id) => { if id == s.generation { s.notice = "" } }
-        .Step(dt) => { let at = s.playhead + dt; s.seek(at) }
+        .Step(delta) => { let at = s.playhead + delta; s.seek(at) }
         .Seek(t) => s.seek(t)
         .Track(e) => s.track_event(e)
         .Fit => { s.track.pps = 0.0; s.track.scroll = 0.0 }
         .Scale { factor, width } => {
             let axis = s.axis(width)
+            s.track.width = width
             let t = s.playhead.to_f32()
             s.track.pps = (axis.pps * factor).clamp(axis.fit, 800.0)
             s.track.scroll = (t * (s.track.pps - axis.pps) + axis.scroll).clamp(0.0, s.axis(width).max_scroll)
         }
-        .Scroll { ratio, width } => s.track.scroll = ratio * s.axis(width).max_scroll
-        .Undo => { if s.history.undo(mut s.project) { s.sel = .None; s.changed() } }
-        .Redo => { if s.history.redo(mut s.project) { s.sel = .None; s.changed() } }
+        .Scroll { ratio, width } => { s.track.width = width; s.track.scroll = ui.clamp01(ratio) * s.axis(width).max_scroll }
+        .Undo => { if s.history.undo(mut s.project) { s.restored() } }
+        .Redo => { if s.history.redo(mut s.project) { s.restored() } }
         .Set { param, value, kind } => {
             if kind is .Cancel { s.dragging = false; return }
             if kind is .Start || !s.dragging { s.history.snapshot(s.project) }
@@ -446,6 +469,13 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let animate = s.drawer && (s.panel is .Cursor || s.panel is .Captions || s.panel is .Keys)
     if (s.playing || animate) && !s.ticking { s.ticking = true; cmds.after(std.time.millis(16), .Tick) }
     if s.generation != generation { cmds.after(std.time.millis(2800), .Dismiss(s.generation)) }
+}
+
+priv fn Model.restored(mut s: Model) {
+    s.sel = .None
+    s.captions.clear_search()
+    s.refresh_captions()
+    s.changed()
 }
 
 pub fn Model.toast(mut s: Model, text: str) { s.notice = text.clone(); s.generation += 1 }

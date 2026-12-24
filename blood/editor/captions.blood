@@ -21,6 +21,50 @@ pub struct CaptionPanel {
     query: str = ""
     matches: Vec<u64> = []
     page: u64 = 0
+    chips: Vec<Chip> = []
+}
+
+struct Chip {
+    start: f64
+    end: f64
+    text: str
+}
+
+fn Model.refresh_captions(mut s: Model) {
+    s.captions.chips.clear()
+    if s.project.captions.transcript is .None { return }
+    for l in cue.captions.lines(s.project) {
+        let text = ""
+        for w in l.words {
+            if !text.is_empty() { text.push(" ") }
+            text.push(w.text)
+        }
+        s.captions.chips.push(Chip { start: l.start, end: l.end, text: move text })
+    }
+}
+
+fn caption_track(s: Model, mut v: ui.View<Msg>, a: Axis, row: f32) {
+    let lo: u64 = 0
+    let hi = s.captions.chips.len()
+    let left = a.time(0.0)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.captions.chips[mid].end < left { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo..s.captions.chips.len() {
+        let line = s.captions.chips[i]
+        let x = a.x(line.start).max(0.0)
+        if x >= a.width { break }
+        let w = (a.x(line.end).min(a.width) - x - 3.0).max(6.0)
+        let active = line.start <= s.playhead && s.playhead < line.end
+        let style = ui.Style { bg: .Some(if active { blood() } else { plate() }), radius: 7.0, clip_children: true }
+        at(mut v, "caption-${i}", x, row, w, 26.0, v.style(style)) { v =>
+            v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+                v.text("words", line.text, type_of(mut v, if active { bone() } else { dust() }, 12.0, ui.FACE_MEDIUM))
+            }
+            bare(mut v, "jump", line.text, 7.0, .Seek(line.start))
+        }
+    }
 }
 
 fn CaptionEdit.apply(edit: CaptionEdit, mut s: Model) {
@@ -28,6 +72,7 @@ fn CaptionEdit.apply(edit: CaptionEdit, mut s: Model) {
         .Delete => {
             s.project.captions.transcript = .None
             s.captions.clear_search()
+            s.refresh_captions()
             s.toast("Transcript deleted. Transcribe the microphone track to bring captions back.")
         }
         .Font(v) => s.project.captions.style.font = v
