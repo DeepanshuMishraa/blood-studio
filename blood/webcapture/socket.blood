@@ -122,10 +122,10 @@ priv fn reply(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline: u64) needs { st
     }
 }
 
-priv fn close_browser(move browser: Browser) needs { std.sys.Host } {
+priv fn close_browser(move browser: Browser) needs { std.sys.Host } fails { std.sys.IoError } {
     let Browser { fd, .. } = move browser
     defer std.sys.Net.close_quiet(move fd)
-    let _ = try frame(fd, 1, r#"{"id":0,"method":"Browser.close"}"#, std.sys.Clock.now() + 250_000_000)
+    frame(fd, 1, r#"{"id":0,"method":"Browser.close"}"#, std.sys.Clock.now() + 250_000_000)?
 }
 
 priv fn connect(port: u16, path: str, deadline: u64) -> Browser needs { std.sys.Host } fails { std.sys.IoError, CaptureError } {

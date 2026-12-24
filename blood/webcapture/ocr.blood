@@ -9,6 +9,10 @@ priv fn tesseract() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 priv fn recognize(exe: str, image: [u8]) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, CaptureError } {
     let cmd = std.sys.command(exe)
     cmd.args = ["stdin", "stdout"]
+    if image.len() >= 24 && image.starts_with(b"\x89PNG\r\n\x1a\n") && std.bytes.load_u32_be(image, 20) < 96 {
+        cmd.args.push("--psm")
+        cmd.args.push("6")
+    }
     if std.sys.Env.var("BLOOD_OCR_LANG") is .Some(lang) {
         for c in lang.chars() {
             if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '+') {
