@@ -1,0 +1,260 @@
+namespace cue.project_tests
+
+priv fn source(kind: cue.SourceKind, w: u32, h: u32, duration: f64) -> cue.Source {
+    cue.Source { kind, width: w, height: h, fps: 30.0, duration, has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false, points_w: 100.0, points_h: 100.0 }
+}
+
+priv fn demo() -> cue.Project { cue.Project.new("t", source(.Recording, 100, 100, 10.0)) }
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000000001 }
+
+/// 0..3 and 6..10 kept: the cut lands at output second 3.
+priv fn cut_out_middle() -> cue.Project {
+    let p = demo()
+    let _ = p.split_at(3.0)
+    let _ = p.split_at(6.0)
+    let _ = p.remove_segment(1)
+    p
+}
+
+priv fn speed(s: str) -> Option<f32> { (try cue.parse_speed(s)).ok() }
+
+test "typed speeds parse with or without an x" {
+    assert speed("1.5") == .Some(1.5)
+    assert speed(" 2x ") == .Some(2.0)
+    assert speed("x0.25") == .Some(0.25)
+    assert speed("3 ×") == .Some(3.0)
+    for s in ["", "fast", "NaN"] {
+        assert (try cue.parse_speed(s)) is .Err(.NotANumber(_))
+    }
+    assert (try cue.parse_speed("0")) is .Err(.OutOfRange(_))
+    assert (try cue.parse_speed("12")) is .Err(.OutOfRange(_))
+}
+
+test "music clips split, trim and move without shifting the music" {
+    let m = cue.Music.new("m.mp3", cue.FULL_LEVEL, 10.0)
+    assert !m.split_at(0.1)
+    assert m.split_at(4.0)
+    assert m.clips.len() == 2
+    assert m.clips[0].start == 0.0 && m.clips[0].end == 4.0
+    assert m.clips[1].start == 4.0 && m.clips[1].offset == 4.0
+    m.clips[1].speed = 2.0
+    m.trim(1, true, 5.0, 10.0)
+    assert m.clips[1].start == 5.0 && m.clips[1].offset == 6.0
+    m.trim(1, true, 1.0, 10.0)
+    assert m.clips[1].start == 4.0 && m.clips[1].offset == 4.0
+    m.trim(0, true, -3.0, 10.0)
+    assert m.clips[0].start == 0.0 && m.clips[0].offset == 0.0
+    m.trim(0, false, 9.0, 10.0)
+    assert m.clips[0].end == 4.0
+    m.trim(1, false, 20.0, 10.0)
+    assert m.clips[1].end == 10.0
+    m.trim(0, false, 2.0, 10.0)
+    m.move_to(1, 0.0, 10.0)
+    assert m.clips[1].start == 2.0 && m.clips[1].len() == 6.0
+    assert m.remove_clip(0)
+    assert !m.remove_clip(0)
+}
+
+test "music saved before clips plays under the whole video" {
+    let old = std.json.decode<cue.Music>("{\"file\":\"m.mp3\",\"level\":{\"on\":true,\"volume\":100.0},\"range\":null}")?
+    assert old.clips.is_empty()
+    assert old.audible(7.0) == [cue.MusicClip.whole(7.0)]
+    let p = demo()
+    p.audio.music = .Some(move old)
+    p.fit_clips_to_duration()
+    let .Some(m) = p.audio.music else { assert false; return }
+    assert m.clips == [cue.MusicClip.whole(10.0)]
+}
+
+test "split then speed changes output length" {
+    let p = demo()
+    assert p.split_at(4.0)
+    p.segments[1].speed = 2.0
+    assert near(p.out_duration(), 7.0)
+    let .Some(at) = p.source_time(5.0) else { assert false; return }
+    assert at.segment == 1 && near(at.time, 6.0)
+}
+
+test "batch mapping preserves cut edges, gaps, speeds and repeated material" {
+    let p = cut_out_middle()
+    p.segments[0].speed = 1.75
+    for _ in 0..2 {
+        let times = p.out_times()
+        for step in 0..103 {
+            let t = (step.to_f64() - 1.0) * 0.1
+            assert times.at(p, t) == p.out_time(t)
+        }
+        let first = p.segments[0]
+        p.segments.push(first)
+    }
+}
+
+test "every easing starts at rest and lands on target" {
+    for e in cue.EASING_ALL {
+        assert e.apply(0.0).abs() < 0.000001
+        assert (e.apply(1.0) - 1.0).abs() < 0.000001
+        assert e.apply(-1.0) == e.apply(0.0)
+        assert e.apply(2.0) == e.apply(1.0)
+    }
+}
+
+priv fn peak(e: cue.Easing) -> f32 {
+    let top: f32 = 0.0
+    for i in 0..201 { top = top.max(e.apply(i.to_f64() / 200.0)) }
+    top
+}
+
+test "eased curves are monotonic and springs overshoot" {
+    for e in [cue.Easing.Smooth, cue.Easing.Linear, cue.Easing.EaseIn, cue.Easing.EaseOut, cue.Easing.EaseInOut] {
+        for i in 1..201 { assert e.apply(i.to_f64() / 200.0) >= e.apply((i - 1).to_f64() / 200.0) - 0.000001 }
+    }
+    assert cue.Easing.EaseIn.apply(0.25) < cue.Easing.Linear.apply(0.25)
+    assert cue.Easing.EaseOut.apply(0.25) > cue.Easing.Linear.apply(0.25)
+    assert peak(.Spring) > 1.05
+    assert peak(.Bouncy) > peak(.Spring)
+}
+
+test "the macbook reads its old bare form" {
+    assert std.json.decode<cue.Device>("\"MacBookPro14M4\"")? == cue.Device.MacBookPro14M4(.Open)
+    let closed = std.json.decode<cue.Device>("{\"MacBookPro14M4\":\"Closed\"}")?
+    assert closed == cue.Device.MacBookPro14M4(.Closed)
+    assert std.json.decode<cue.Device>(std.json.encode(closed))? == closed
+}
+
+test "old blocks load with smooth easing" {
+    let b = std.json.decode<cue.ZoomBlock>("{\"start\":1.0,\"end\":2.0,\"scale\":1.5,\"focus\":null}")?
+    assert b.easing is .Smooth
+    assert b.rotation.is_zero()
+    assert b.to is .None
+}
+
+test "editing the end keyframe animates only what changed" {
+    let b = cue.ZoomBlock.new(0.0, 0.0, 1.8, .Some(cue.V2 { x: 0.2, y: 0.4 }))
+    assert b.keyframe(.End) == b.start_keyframe()
+    b.edit_keyframe(.End) { mut k => k.scale = 2.5 }
+    let .Some(end) = b.to else { assert false; return }
+    assert end.scale == 2.5 && end.focus == .Some(cue.V2 { x: 0.2, y: 0.4 })
+    assert b.scale == 1.8 && b.peak_scale() == 2.5
+    b.swap_keyframes()
+    assert b.scale == 2.5
+    assert b.keyframe(.End).scale == 1.8
+    let held = cue.ZoomBlock.new(0.0, 0.0, 1.0, .None)
+    held.swap_keyframes()
+    assert held == cue.ZoomBlock.new(0.0, 0.0, 1.0, .None)
+}
+
+test "a screenshot in motion gets a playable duration" {
+    let p = cue.Project.new("t", source(.Screenshot, 100, 100, 0.0))
+    p.ensure_still_timeline()
+    assert p.segments.is_empty() && p.source.duration == 0.0
+    p.mode = .Motion
+    p.ensure_still_timeline()
+    assert p.segments.len() == 1
+    assert near(p.segments[0].end, 5.0) && near(p.source.duration, 5.0)
+    p.zoom.blocks.push(cue.ZoomBlock.new(1.0, 4.0, 1.8, .None))
+    p.set_still_length(3.0)
+    assert near(p.source.duration, 3.0) && near(p.segments[0].end, 3.0)
+    for b in p.zoom.blocks { assert b.end <= 3.000000001 && b.end > b.start }
+}
+
+test "framings dress new captures" {
+    let p = demo()
+    p.source.width = 2940
+    p.source.height = 1912
+    p.appearance = cue.Appearance.for_framing(.Bare)
+    assert p.appearance.background.fill is .None
+    assert p.appearance.background.padding == 0.0 && p.appearance.border.radius == 0.0
+    let a = p.canvas_aspect()
+    assert (a.w.to_f32() / a.h.to_f32() - 2940.0 / 1912.0).abs() < 0.002
+    assert cue.Appearance.for_framing(.Framed) == cue.Appearance.standard()
+    let phone = cue.Appearance.for_framing(.Phone)
+    assert phone.device == .Some(cue.Device.IPhone18ProMax)
+    phone.device = .None
+    assert phone == cue.Appearance.standard()
+}
+
+test "uploads shaped like a phone screen open inside the iphone" {
+    for s in [cue.AspectRatio { w: 1206, h: 2622 }, cue.AspectRatio { w: 1179, h: 2556 }, cue.AspectRatio { w: 1290, h: 2796 }, cue.AspectRatio { w: 750, h: 1334 }, cue.AspectRatio { w: 1242, h: 2208 }, cue.AspectRatio { w: 1080, h: 2400 }, cue.AspectRatio { w: 1440, h: 3088 }, cue.AspectRatio { w: 590, h: 1278 }] {
+        assert cue.Framing.for_upload(s.w, s.h) is .Phone
+    }
+    for s in [cue.AspectRatio { w: 2940, h: 1912 }, cue.AspectRatio { w: 1920, h: 1080 }, cue.AspectRatio { w: 2556, h: 1179 }, cue.AspectRatio { w: 800, h: 800 }, cue.AspectRatio { w: 2048, h: 2732 }, cue.AspectRatio { w: 1080, h: 1920 }, cue.AspectRatio { w: 1440, h: 9000 }] {
+        assert cue.Framing.for_upload(s.w, s.h) is .Framed
+    }
+}
+
+test "a zero padding canvas takes the capture aspect" {
+    let p = demo()
+    p.source.width = 2642
+    p.source.height = 1748
+    assert p.canvas_aspect() == cue.WIDE
+    p.appearance.background.padding = 0.0
+    let a = p.canvas_aspect()
+    assert a.h == 1080
+    assert (a.w.to_f32() / a.h.to_f32() - 2642.0 / 1748.0).abs() < 0.002
+    p.appearance.crop = .Some(cue.CropRect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 })
+    let b = p.canvas_aspect()
+    assert (b.w.to_f32() / b.h.to_f32() - 1321.0 / 1748.0).abs() < 0.002
+}
+
+test "clips past the end slide back inside" {
+    let p = demo()
+    p.annotations.push(cue.Annotation {
+        id: 1,
+        rect: cue.NRect { x: 0.0, y: 0.0, w: 0.1, h: 0.1 },
+        kind: cue.AnnotationKind.Text { text: "hi", size: 40.0, color: cue.WHITE, style: .Simple },
+        time: .Some(cue.Span { start: 9.8, end: 10.3 }),
+    })
+    p.fit_clips_to_duration()
+    let .Some(t) = p.annotations[0].time else { assert false; return }
+    assert near(t.start, 9.5) && near(t.end, 10.0)
+}
+
+test "splits, merges and removals keep one segment" {
+    let p = demo()
+    assert !p.split_at(0.01)
+    assert p.segments.len() == 1
+    assert p.split_at(5.0)
+    assert !p.is_join(0)
+    assert p.join_at(5.0) is .None
+    assert p.merge_with_next(0)
+    assert p.segments.len() == 1 && near(p.segments[0].end, 10.0)
+    assert !p.remove_segment(0)
+}
+
+test "deleting the middle blends across the cut" {
+    let p = cut_out_middle()
+    assert p.is_join(0)
+    assert p.join_at(2.5) is .None
+    assert p.join_at(3.5) is .None
+    let .Some(before) = p.join_at(2.9) else { assert false; return }
+    assert !before.incoming && near(before.a, 2.9) && before.b == 6.0
+    assert before.mix > 0.0 && before.mix < 0.5
+    let .Some(after) = p.join_at(3.1) else { assert false; return }
+    assert after.incoming && after.a == 3.0 && near(after.b, 6.1)
+    assert after.mix > 0.5 && after.mix < 1.0
+    assert (before.mix + after.mix - 1.0).abs() < 0.00001
+    assert (before.held().opacity - after.held().opacity).abs() < 0.00001
+}
+
+test "the join window shrinks for short segments" {
+    let p = demo()
+    assert p.split_at(0.2)
+    assert p.split_at(6.0)
+    assert p.remove_segment(1)
+    assert p.join_at(0.05) is .None
+    assert p.join_at(0.15) is .Some(_)
+    assert p.join_at(0.35) is .None
+}
+
+test "projects round trip through json" {
+    let p = cut_out_middle()
+    p.zoom.blocks.push(cue.ZoomBlock.new(1.0, 4.0, 1.8, .Some(cue.V2 { x: 0.25, y: 0.5 })))
+    p.appearance.device = .Some(cue.Device.IPhoneDuo(.Folded))
+    p.cursor.click_sound = .Some(cue.ClickTone { sound: .Mx, volume: 50.0 })
+    p.captions.transcript = .Some(cue.Transcript { locale: "en-US", words: [cue.Word { text: "hé \"x\"", start: 0.1, end: 0.4 }] })
+    p.pair = .Some(cue.Pair { capture: "rec-1" })
+    p.sanitize()
+    let again = std.json.decode<cue.Project>(std.json.encode(p))?
+    assert again == p
+}
