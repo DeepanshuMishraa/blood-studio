@@ -92,6 +92,19 @@ priv fn quad_steps(x0: i64, x1: i64, x2: i64, shift: i64) -> Steps {
 
 priv fn flatten(mut points: Vec<Point>, control: Point, control2: Point, end: Point, cubic: bool) {
     let start = points[points.len() - 1]
+    if !cubic && (start.y - control.y) * (end.y - control.y) > 0.0 {
+        let t = (start.y - control.y) / (start.y - control.y - control.y + end.y)
+        if t > 0.0 && t < 1.0 {
+            let p = plus(start, times(minus(control, start), t))
+            let q = plus(control, times(minus(end, control), t))
+            let mid = plus(p, times(minus(q, p), t))
+            let left = Point.from_xy(p.x, mid.y)
+            let right = Point.from_xy(q.x, mid.y)
+            flatten(mut points, left, left, mid, false)
+            flatten(mut points, right, right, end, false)
+            return
+        }
+    }
     let reverse = start.y > end.y
     let a = if reverse { end } else { start }
     let b = if reverse { control2 } else { control }
@@ -136,8 +149,8 @@ priv fn curve_to(mut contour: Contour, b: Point, c: Point, d: Point, cubic: bool
     contour.curves.push(Curve { start, end, a, b, c, d, cubic })
 }
 
-priv fn conic(mut path: PathBuilder, a: Point, b: Point, c: Point, weight: f32, level: u64) {
-    if level == 0 { path.quad_to(b.x, b.y, c.x, c.y); return }
+priv fn conic(a: Point, b: Point, c: Point, weight: f32, level: u64, emit: (Point, Point) -> ()) {
+    if level == 0 { emit(b, c); return }
     let k = 1.0 / (1.0 + weight)
     let x = weight * b.x
     let y = weight * b.y
@@ -145,8 +158,8 @@ priv fn conic(mut path: PathBuilder, a: Point, b: Point, c: Point, weight: f32, 
     let bc = Point.from_xy((c.x + x) * k, (c.y + y) * k)
     let mid = Point.from_xy((a.x + 2.0 * x + c.x) * k * 0.5, (a.y + 2.0 * y + c.y) * k * 0.5)
     let w = (0.5 + weight * 0.5).sqrt()
-    conic(mut path, a, ab, mid, w, level - 1)
-    conic(mut path, mid, bc, c, w, level - 1)
+    conic(a, ab, mid, w, level - 1, emit)
+    conic(mid, bc, c, w, level - 1, emit)
 }
 
 pub fn PathBuilder.from_oval(r: R) -> Option<Path> {
@@ -163,7 +176,11 @@ pub fn PathBuilder.from_oval(r: R) -> Option<Path> {
     let error = (r.w * r.w + r.h * r.h).sqrt() * 0.5 * k.abs()
     let level: u64 = 0
     while level < 4 && error > 0.25 { level += 1; error *= 0.25 }
-    for i in 0..4 { conic(mut b, ends[(i + 3) % 4], corners[i], ends[i], weight, std.num.max(1, level)) }
+    for i in 0..4 {
+        conic(ends[(i + 3) % 4], corners[i], ends[i], weight, std.num.max(1, level)) { control, end =>
+            b.quad_to(control.x, control.y, end.x, end.y)
+        }
+    }
     b.close()
     PathBuilder.finish(move b)
 }
