@@ -1,0 +1,107 @@
+namespace mcp
+
+@derive(std.Json)
+pub struct ProjectView {
+    pub dir: str
+    pub live: bool
+    pub project: cue.Project
+}
+
+priv fn json<T: std.Json>(v: T) -> std.json.Value fails { Error } {
+    std.json.Value.parse(std.json.encode(v)) ?? fail error("Cannot serialize the result.")
+}
+
+pub fn structured<T: std.Json>(v: T) -> Output fails { Error } { Output { value: json(v)? } }
+
+pub fn merge_patch(target: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = patch else { return patch.clone() }
+    let out = std.json.object()
+    if target is .Object { keys: old_keys, values: old_values } {
+        for i in 0..old_keys.len() {
+            let key = old_keys[i]
+            if patch.get_view(key) is .Some(value) {
+                if !value.is_null() { out.push(key, merge_patch(old_values[i], value)) }
+            } else { out.push(key, old_values[i]) }
+        }
+    }
+    for i in 0..keys.len() {
+        if target.get_view(keys[i]).is_none() && !values[i].is_null() {
+            out.push(keys[i], merge_patch(.Null, values[i]))
+        }
+    }
+    out.finish()
+}
+
+pub fn Tool.is_edit(tool: Tool) -> bool {
+    match tool {
+        .ProjectPatch | .AppearanceSet | .CursorSet | .CameraSet | .ZoomSet |
+        .CameraClipAdd | .CameraClipUpdate | .CameraClipRemove | .TimelineEdit |
+        .AnnotationAdd | .AnnotationUpdate | .AnnotationRemove | .ZoomBlockAdd |
+        .ZoomBlockUpdate | .ZoomBlockRemove | .ZoomBlockAnimation | .ZoomBlockEnabled |
+        .KeyframeSet | .KeyframeSwap | .KeyframeEasing | .StillToMotion => true,
+        _ => false
+    }
+}
+
+priv fn edit(mut p: cue.Project, tool: Tool, args: std.json.Value) -> Option<u64> fails { Error } {
+    match tool {
+        .ProjectPatch => {
+            let next = merge_patch(json(p)?, field(args, "patch"))
+            p = from_json<cue.Project>(next, "The patch produced an invalid project")?
+        },
+        .AppearanceSet => appearance_set(mut p.appearance, args)?,
+        .CursorSet => cursor_set(mut p.cursor, args)?,
+        .CameraSet => camera_set(mut p.camera, args)?,
+        .CameraClipAdd | .CameraClipUpdate | .CameraClipRemove => camera_clip(mut p.camera, tool, args)?,
+        .ZoomSet => zoom_set(mut p.zoom, args)?,
+        .TimelineEdit => timeline_edit(mut p, args)?,
+        .AnnotationAdd => return .Some(annotation_add(mut p, args)?),
+        .AnnotationUpdate | .AnnotationRemove => annotation_edit(mut p, tool, args)?,
+        .ZoomBlockAdd => return .Some(zoom_add(mut p, args)?),
+        .ZoomBlockUpdate | .ZoomBlockRemove | .ZoomBlockAnimation | .ZoomBlockEnabled |
+        .KeyframeSet | .KeyframeSwap | .KeyframeEasing => zoom_edit(mut p.zoom, tool, args)?,
+        .StillToMotion => still_to_motion(mut p, args)?,
+        _ => fail error("Not a project edit.")
+    }
+    .None
+}
+
+priv fn summary(v: ProjectView, tool: Tool) -> Output fails { Error } {
+    let out = std.json.object()
+    out.push("dir", json(v.dir)?)
+    out.push("live", json(v.live)?)
+    if tool is .AnnotationsList {
+        out.push("annotations", json(v.project.annotations)?)
+    } else {
+        let timed = v.project.annotations.filter { a => a.time.is_some() }
+        out.push("annotations", json(timed)?)
+        out.push("mode", json(if v.project.mode is .Static { "static" } else { "motion" })?)
+        out.push("source", json(v.project.source)?)
+        out.push("out_duration", json(v.project.out_duration())?)
+        out.push("segments", json(v.project.segments)?)
+        out.push("zoom_blocks", json(v.project.zoom.blocks)?)
+        out.push("camera_clips", json(v.project.camera.clips)?)
+    }
+    Output { value: out.finish() }
+}
+
+/// The caller commits the resulting project once, as one undo step or one atomic save.
+pub fn project_command(mut v: ProjectView, command: Command) -> Output fails { Error } {
+    let tool = command.tool
+    validate(tool, command.args)?
+    if tool is .ProjectGet { return structured(v)? }
+    if tool is .AnnotationsList || tool is .TimelineGet { return summary(v, tool)? }
+    let next = v.project.clone()
+    let added = edit(mut next, tool, command.args)?
+    next.sanitize()
+    v.project = move next
+    if added is .Some(id) {
+        let out = std.json.object()
+        out.push("dir", json(v.dir)?)
+        out.push("live", json(v.live)?)
+        out.push("ok", json(true)?)
+        out.push(if tool is .AnnotationAdd { "id" } else { "block" }, json(id)?)
+        return Output { value: out.finish() }
+    }
+    structured(v)?
+}

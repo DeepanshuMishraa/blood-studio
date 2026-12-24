@@ -1,0 +1,341 @@
+namespace mcp
+
+@derive(Copy)
+priv enum Param { String, Any, Bool, F32, F64, Index, U8, U32, U64, Pair, Size, Span, Segments, Target }
+
+priv fn error(message: str) -> Error { Error { message: message.clone() } }
+
+priv fn invalid(message: str) -> Error { error("Invalid arguments: $message") }
+
+priv fn describe(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Str { .. } => "string ${v.encode()}",
+        .Bool { .. } => "boolean `${v.encode()}`",
+        .Number { .. } => {
+            if v.as_u64().is_some() || v.as_i64().is_some() { "integer `${v.encode()}`" }
+            else { "floating point `${v.encode()}`" }
+        },
+        .List { .. } => "sequence",
+        .Object { .. } => "map"
+    }
+}
+
+priv fn check_arg(args: std.json.Value, key: str, kind: Param, required: bool = false) fails { Error } {
+    let .Some(value) = args.get_view(key) else {
+        if required { fail invalid("missing field `$key`") }
+        return
+    }
+    if !required && value.is_null() { return }
+    check_value(value, kind)?
+}
+
+priv fn check_value(v: std.json.Value, kind: Param) fails { Error } {
+    let expected = match kind {
+        .Any => return,
+        .Bool => if v.is_bool() { return } else { "a boolean" },
+        .String => if v.is_str() { return } else { "a string" },
+        .F32 => if v.as_f64().is_some() { return } else { "f32" },
+        .F64 => if v.as_f64().is_some() { return } else { "f64" },
+        .U8 => if (v.as_u64() ?? 256) < 256 { return } else { "u8" },
+        .U32 => if (v.as_u64() ?? 4294967296) < 4294967296 { return } else { "u32" },
+        .U64 => if v.as_u64().is_some() { return } else { "u64" },
+        .Index => if v.as_u64().is_some() { return } else { "usize" },
+        .Pair | .Size | .Span => {
+            if v.is_array() {
+                if v.len() != 2 { fail invalid("invalid length ${v.len()}, expected an array of length 2") }
+                let elem: Param = if kind is .Size { .U32 } else if kind is .Span { .F64 } else { .F32 }
+                for i in 0..2 { check_value(item(v, i), elem)? }
+                return
+            }
+            "an array of length 2"
+        },
+        .Segments => {
+            if v.is_array() {
+                for i in 0..v.len() {
+                    let row = item(v, i)
+                    check_arg(row, "start", .F64, true)?
+                    check_arg(row, "end", .F64, true)?
+                    check_arg(row, "speed", .F32)?
+                    check_arg(row, "hide_cursor", .Bool)?
+                }
+                return
+            }
+            "a sequence"
+        },
+        .Target => {
+            check_arg(v, "kind", .String, true)?
+            match string(v, "kind") {
+                "display" => check_arg(v, "id", .U32)?,
+                "window" => check_arg(v, "id", .U32, true)?,
+                "area" => {
+                    check_arg(v, "display", .U32)?
+                    for key in ["x", "y", "w", "h"] { check_arg(v, key, .F32, true)? }
+                },
+                "phone" => check_arg(v, "id", .String)?,
+                other => fail invalid("unknown variant `$other`, expected one of `display`, `window`, `area`, `phone`")
+            }
+            return
+        }
+    }
+    if v.as_i64().is_some() || v.as_u64().is_some() {
+        if kind is .Index || kind is .U64 || kind is .U8 || kind is .U32 {
+            fail invalid("invalid value: ${describe(v)}, expected $expected")
+        }
+    }
+    fail invalid("invalid type: ${describe(v)}, expected $expected")
+}
+
+priv fn item(v: std.json.Value, index: u64) -> std.json.Value { v.at(index) ?? std.json.Value.Null }
+
+priv fn number(v: std.json.Value, key: str, fallback: f32 = 0.0) -> f32 {
+    (field(v, key).as_f64() ?? fallback.to_f64()).to_f32()
+}
+
+priv fn decimal(v: std.json.Value, key: str, fallback: f64 = 0.0) -> f64 {
+    field(v, key).as_f64() ?? fallback
+}
+
+priv fn boolean(v: std.json.Value, key: str, fallback: bool = false) -> bool {
+    field(v, key).as_bool() ?? fallback
+}
+
+priv fn integer(v: std.json.Value, key: str, fallback: u64 = 0) -> u64 {
+    field(v, key).as_u64() ?? fallback
+}
+
+priv fn vector(v: std.json.Value, fallback: f64 = 0.0) -> cue.V2 {
+    cue.V2 { x: (item(v, 0).as_f64() ?? fallback).to_f32(), y: (item(v, 1).as_f64() ?? fallback).to_f32() }
+}
+
+priv fn supplied(args: std.json.Value, key: str) -> bool {
+    if args.get_view(key) is .Some(v) { !v.is_null() } else { false }
+}
+
+priv fn none(v: std.json.Value) -> bool {
+    v.is_null() || (v.as_str() ?? "").eq_ignore_ascii_case("none")
+}
+
+pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
+    match tool {
+        .AppStatus | .DisplaysList | .WindowsList | .DevicesList | .PhonesList | .RecordingStatus | .RecordingPause | .RecordingResume => {
+        },
+        .CapturesList => {
+            check_arg(args, "kind", .String)?
+        },
+        .CaptureOpen | .ProjectGet | .TimelineGet | .AnnotationsList | .Undo | .Redo => {
+            check_arg(args, "dir", .String)?
+        },
+        .CaptureDelete => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "confirm", .Bool)?
+        },
+        .CaptureImport => {
+            check_arg(args, "path", .String, true)?
+            check_arg(args, "open_editor", .Bool)?
+        },
+        .ProjectPatch => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "patch", .Any, true)?
+        },
+        .AppearanceSet => {
+            check_arg(args, "dir", .String)?
+        },
+        .CursorSet => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "visible", .Bool)?
+            check_arg(args, "style", .String)?
+            check_arg(args, "size", .F32)?
+            check_arg(args, "rotate", .F32)?
+            check_arg(args, "always_pointer", .Bool)?
+            check_arg(args, "click_volume", .F32)?
+            check_arg(args, "click_ripple", .Bool)?
+            check_arg(args, "motion_blur", .Bool)?
+            check_arg(args, "motion_blur_amount", .F32)?
+            check_arg(args, "hide_idle", .Bool)?
+        },
+        .CameraSet => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "visible", .Bool)?
+            check_arg(args, "mirror", .Bool)?
+            check_arg(args, "hide_during_silence", .Bool)?
+            check_arg(args, "layout", .String)?
+            check_arg(args, "layout_variant", .U8)?
+            check_arg(args, "shape", .String)?
+            check_arg(args, "roundness", .F32)?
+            check_arg(args, "size", .F32)?
+            check_arg(args, "padding", .F32)?
+            check_arg(args, "anchor", .Pair)?
+        },
+        .CameraClipAdd => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "start", .F64, true)?
+            check_arg(args, "end", .F64, true)?
+            check_arg(args, "layout", .String)?
+            check_arg(args, "variant", .U8)?
+        },
+        .CameraClipUpdate => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "clip", .Index, true)?
+            check_arg(args, "start", .F64)?
+            check_arg(args, "end", .F64)?
+            check_arg(args, "layout", .String)?
+            check_arg(args, "variant", .U8)?
+        },
+        .CameraClipRemove => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "clip", .Index, true)?
+        },
+        .ZoomSet => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "mode", .String)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "position", .Pair)?
+            check_arg(args, "auto_scale", .F32)?
+            check_arg(args, "smoothing", .F32)?
+        },
+        .TimelineEdit => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "op", .String, true)?
+            check_arg(args, "mode", .String)?
+            check_arg(args, "seconds", .F64)?
+            check_arg(args, "segments", .Segments)?
+            check_arg(args, "start", .F64)?
+            check_arg(args, "end", .F64)?
+            check_arg(args, "at", .F64)?
+            check_arg(args, "segment", .Index)?
+            check_arg(args, "speed", .F32)?
+            check_arg(args, "hidden", .Bool)?
+        },
+        .AnnotationAdd => {
+            check_arg(args, "dir", .String)?
+        },
+        .AnnotationUpdate => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "id", .U64, true)?
+        },
+        .AnnotationRemove => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "id", .U64, true)?
+        },
+        .ZoomBlockAdd => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "start", .F64, true)?
+            check_arg(args, "end", .F64)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "position", .Pair)?
+            check_arg(args, "animation", .String)?
+            check_arg(args, "end_scale", .F32)?
+            check_arg(args, "end_position", .Pair)?
+            check_arg(args, "easing", .String)?
+            check_arg(args, "disabled", .Bool)?
+        },
+        .ZoomBlockUpdate => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+            check_arg(args, "start", .F64)?
+            check_arg(args, "end", .F64)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "position", .Pair)?
+            check_arg(args, "side", .String)?
+            check_arg(args, "easing", .String)?
+            check_arg(args, "disabled", .Bool)?
+            check_arg(args, "animation", .String)?
+        },
+        .ZoomBlockRemove => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+        },
+        .ZoomBlockAnimation => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+            check_arg(args, "animation", .String, true)?
+        },
+        .KeyframeSet => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+            check_arg(args, "side", .String)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "position", .Pair)?
+            check_arg(args, "hinge", .String)?
+        },
+        .KeyframeSwap => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+        },
+        .KeyframeEasing => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+            check_arg(args, "easing", .String, true)?
+        },
+        .ZoomBlockEnabled => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "block", .Index, true)?
+            check_arg(args, "enabled", .Bool, true)?
+        },
+        .StillToMotion => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "duration", .F64)?
+            check_arg(args, "start_scale", .F32)?
+            check_arg(args, "end_scale", .F32)?
+            check_arg(args, "easing", .String)?
+            check_arg(args, "open_editor", .Bool)?
+        },
+        .PreviewFrame => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "t", .F64)?
+            check_arg(args, "width", .U32)?
+            check_arg(args, "height", .U32)?
+        },
+        .PreviewSeek => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "t", .F64, true)?
+        },
+        .ExportImage => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "format", .String)?
+            check_arg(args, "path", .String)?
+        },
+        .ExportVideo => {
+            check_arg(args, "dir", .String)?
+            check_arg(args, "format", .String)?
+            check_arg(args, "fps", .U32)?
+            check_arg(args, "scale", .F32)?
+            check_arg(args, "path", .String)?
+        },
+        .JobStatus => {
+            check_arg(args, "job_id", .String, true)?
+        },
+        .JobCancel => {
+            check_arg(args, "job_id", .String, true)?
+        },
+        .Screenshot => {
+        },
+        .WebCapture => {
+            check_arg(args, "url", .String, true)?
+            check_arg(args, "width", .U32)?
+            check_arg(args, "height", .U32)?
+            check_arg(args, "full_page", .Bool)?
+            check_arg(args, "dark", .Bool)?
+            check_arg(args, "hide_chat", .Bool)?
+            check_arg(args, "hide_cookies", .Bool)?
+            check_arg(args, "open_editor", .Bool)?
+        },
+        .TextRecognize => {
+            check_arg(args, "target", .Target)?
+            check_arg(args, "copy", .Bool)?
+        },
+        .RecordingStart => {
+            check_arg(args, "target", .Target)?
+            check_arg(args, "camera", .String)?
+            check_arg(args, "mic", .String)?
+            check_arg(args, "system_audio", .Bool)?
+            check_arg(args, "keys", .Bool)?
+            check_arg(args, "fps", .U32)?
+        },
+        .RecordingStop => {
+            check_arg(args, "open_editor", .Bool)?
+        },
+    }
+}
