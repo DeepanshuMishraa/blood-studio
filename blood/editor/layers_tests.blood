@@ -79,6 +79,21 @@ test "pan, rotation, shadow and zoom controls remain distinguishable" {
     assert Param.ZoomScale.label() != Param.AutoZoomScale.label()
 }
 
+test "one canvas tile stays selected even when platforms use the same dimensions" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .CanvasPreset(2), mut cmds)
+    assert s.selected_preset() == .Some(2)
+    let square = s.project.appearance.aspect
+    on(mut s, .CanvasPreset(9), mut cmds)
+    assert s.selected_preset() == .Some(9)
+    assert s.project.appearance.aspect == square
+    on(mut s, .CanvasPreset(12), mut cmds)
+    assert s.selected_preset() == .Some(12)
+    on(mut s, .Undo, mut cmds)
+    assert s.selected_preset() == .Some(2)
+}
+
 test "appearance colors affect the named target without changing the other gradient endpoint" {
     let s = recording()
     let cmds = ui.Cmds.new<Msg>()
