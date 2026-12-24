@@ -142,3 +142,40 @@ test "atempo chains stages beyond its range" {
     assert atempo_chain(6.0) == "atempo=2.0,atempo=2.0,atempo=1.5000"
     assert atempo_chain(0.2) == "atempo=0.5,atempo=0.5,atempo=0.8000"
 }
+
+test "four-input seek matches the Rust graph byte for byte" {
+    let p = project(.Recording, true, true, 10.0)
+    p.segments = [cue.Segment { start: 4.0, end: 8.0, speed: 2.0, hide_cursor: false }]
+    p.audio.master.volume = 131.25
+    p.audio.system.volume = 87.5
+    p.audio.mic.volume = 62.5
+    p.audio.music = .Some(cue.Music { file: "local.wav", level: cue.Level { on: true, volume: 32.5 }, range: .None })
+    let inputs = AudioInputs { screen: .Some(3), clicks: .Some(5), music: .Some(8) }
+    let seek = audio_seek(p, 1.0)
+    assert seek == 5.0
+    let expected = "[3:a:0]aresample=async=1:first_pts=0,atrim=start=1.0000:end=3.0000,asetpts=PTS-STARTPTS,atempo=2.0000,apad=whole_dur=1.0000,atrim=end=1.0000[s0_0];[s0_0]concat=n=1:v=0:a=1,volume=0.875[a0];"
+    expected.push("[3:a:1]aresample=async=1:first_pts=0,atrim=start=1.0000:end=3.0000,asetpts=PTS-STARTPTS,atempo=2.0000,apad=whole_dur=1.0000,atrim=end=1.0000[s1_0];[s1_0]concat=n=1:v=0:a=1,highpass=f=70,volume=0.625[a1];")
+    expected.push("[5:a]atrim=start=1.0000,asetpts=PTS-STARTPTS[clk];")
+    expected.push("[8:a]aresample=48000[mi0];[mi0]atrim=start=0.0000:end=2.0000,asetpts=PTS-STARTPTS,atempo=1.0000,apad=whole_dur=2.0000,atrim=end=2.0000,afade=t=in:d=0.0400,afade=t=out:st=1.0000:d=1.0000[mc0];")
+    expected.push("[mc0]amix=inputs=1:normalize=0:duration=longest,volume=0.325[mus];[mus]atrim=start=1.0000,asetpts=PTS-STARTPTS[musf];")
+    expected.push("[a0][a1][clk][musf]amix=inputs=4:normalize=0:duration=longest,volume=1.312,alimiter=limit=0.98[aout]")
+    assert audio_graph_from(p, inputs, 1.0, seek).get()? == expected
+    p.audio.master.on = false
+    assert audio_graph_from(p, inputs, 1.0, seek).is_none()
+}
+
+test "seek includes reordered segments and short joins limit each fade to half" {
+    let p = project(.Recording, false, true, 60.0)
+    p.segments = [
+        cue.Segment { start: 30.0, end: 34.0, speed: 2.0, hide_cursor: false },
+        cue.Segment { start: 10.0, end: 10.125, speed: 4.0, hide_cursor: false },
+        cue.Segment { start: 15.0, end: 20.0, speed: 1.0, hide_cursor: false },
+    ]
+    assert audio_seek(p, 1.0) == 9.0
+    assert audio_seek(p, 2.015625) == 9.0625
+    assert audio_seek(p, 2.03125) == 14.0
+    assert audio_seek(p, p.out_duration()) == 0.0
+    assert join_fades(p, 1, 0.0) == ",afade=t=in:d=0.0156:curve=qsin,afade=t=out:st=0.0156:d=0.0156:curve=qsin"
+    assert join_fades(p, 1, 0.02) == ",afade=t=out:st=0.0000:d=0.0156:curve=qsin"
+    assert recorded_tracks(p) == [RecordedTrack { stream: 0, gain: 1.0, filter: .Some("highpass=f=70") }]
+}
