@@ -1,5 +1,5 @@
 Package {
-    name: "desktop"
+    name: "pointer"
     ffi: .Some { value: Ffi {
         symbols: [
             "cue_desktop_displays", "cue_desktop_window",

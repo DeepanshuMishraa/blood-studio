@@ -1,4 +1,4 @@
-namespace desktop
+namespace pointer
 
 /// Global capture coordinates in pixels, scale in pixels per point.
 @derive(Copy, std.Json)
