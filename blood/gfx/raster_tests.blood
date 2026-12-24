@@ -1,0 +1,61 @@
+namespace gfx
+
+priv fn frame(w: u32, h: u32) -> Pixmap {
+    let .Some(pm) = Pixmap.new(w, h) else { assert false; return Pixmap { w: 0, h: 0, px: [] } }
+    pm
+}
+
+priv fn noisy() -> Pixmap {
+    let src = frame(97, 61)
+    for i in 0..src.px.len() / 4 {
+        let v = (i * 2_654_435_761) >> 7
+        src.px[i * 4] = v.to_u8()
+        src.px[i * 4 + 1] = (v >> 8).to_u8()
+        src.px[i * 4 + 2] = (v >> 16).to_u8()
+        src.px[i * 4 + 3] = 255
+    }
+    src
+}
+
+test "blit_scaled_matches_tiny_skia_pattern_fill" {
+    let src = noisy()
+    let bg = frame(80, 50)
+    bg.fill(Color.from_rgba8(20, 120, 220, 255))
+    let rect = R.new(6.3, 4.7, 61.5, 38.2)
+    let scale = (rect.w / 97.0, rect.h / 61.0)
+    let off = (rect.x, rect.y)
+    let .Some(mask) = rounded_mask(80, 50, rect, 7.0) else { assert false; return }
+    let fast = bg.clone()
+    blit_scaled(mut fast, src, rect, scale, off, .Some(mask), .None)
+    let interior = bg.clone()
+    blit_scaled(mut interior, src, rect, scale, off, .Some(mask), .Some(R.new(10.0, 9.0, 54.0, 30.0)))
+    assert interior == fast
+    let slow = bg
+    let transform = Transform.from_row(scale.0, 0.0, 0.0, scale.1, off.0, off.1)
+    slow.fill_pattern(rect, src, PixmapPaint { quality: .Bilinear }, transform, .Some(mask), true)
+    let worst: i32 = 0
+    for i in 0..fast.px.len() {
+        worst = std.num.max(worst, (fast.px[i].to_i32() - slow.px[i].to_i32()).abs())
+    }
+    assert worst <= 3
+}
+
+test "clockwise and reversed contours produce holes" {
+    let b = PathBuilder.new()
+    b.move_to(1.0, 1.0)
+    b.line_to(7.0, 1.0)
+    b.line_to(7.0, 7.0)
+    b.line_to(1.0, 7.0)
+    b.close()
+    b.move_to(3.0, 3.0)
+    b.line_to(3.0, 5.0)
+    b.line_to(5.0, 5.0)
+    b.line_to(5.0, 3.0)
+    b.close()
+    let .Some(path) = PathBuilder.finish(move b) else { assert false; return }
+    let pm = frame(8, 8)
+    pm.fill_path(path, paint_color(Color.WHITE), .Winding, Transform.identity(), .None)
+    assert pm.pixel(0, 0) == .Some(Color.TRANSPARENT)
+    assert pm.pixel(2, 2) == .Some(Color.WHITE)
+    assert pm.pixel(3, 3) == .Some(Color.TRANSPARENT)
+}
