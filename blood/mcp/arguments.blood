@@ -118,8 +118,7 @@ priv fn none(v: std.json.Value) -> bool {
 
 pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
     match tool {
-        .AppStatus | .DisplaysList | .WindowsList | .DevicesList | .PhonesList | .RecordingStatus | .RecordingPause | .RecordingResume => {
-        },
+        .AppStatus | .DisplaysList | .WindowsList | .DevicesList | .PhonesList | .RecordingStatus | .RecordingPause | .RecordingResume => (),
         .CapturesList => {
             check_arg(args, "kind", .String)?
         },
@@ -140,6 +139,20 @@ pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
         },
         .AppearanceSet => {
             check_arg(args, "dir", .String)?
+            check_arg(args, "padding", .F32)?
+            check_arg(args, "blur", .F32)?
+            check_arg(args, "noise", .F32)?
+            check_arg(args, "radius", .F32)?
+            check_arg(args, "border_color", .String)?
+            check_arg(args, "border_thickness", .F32)?
+            check_arg(args, "shadow_opacity", .F32)?
+            check_arg(args, "shadow_blur", .F32)?
+            check_arg(args, "shadow_offset", .Pair)?
+            check_arg(args, "aspect", .Size)?
+            check_arg(args, "browser_chrome", .String)?
+            check_arg(args, "browser_size", .F32)?
+            check_arg(args, "browser_url", .String)?
+            check_arg(args, "browser_tab", .String)?
         },
         .CursorSet => {
             check_arg(args, "dir", .String)?
@@ -166,6 +179,7 @@ pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
             check_arg(args, "size", .F32)?
             check_arg(args, "padding", .F32)?
             check_arg(args, "anchor", .Pair)?
+            check_arg(args, "style", .String)?
         },
         .CameraClipAdd => {
             check_arg(args, "dir", .String)?
@@ -209,6 +223,9 @@ pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
         },
         .AnnotationAdd => {
             check_arg(args, "dir", .String)?
+            check_arg(args, "kind", .Any, true)?
+            check_arg(args, "rect", .Any, true)?
+            check_arg(args, "time", .Span)?
         },
         .AnnotationUpdate => {
             check_arg(args, "dir", .String)?
@@ -311,6 +328,8 @@ pub fn validate(tool: Tool, args: std.json.Value) fails { Error } {
             check_arg(args, "job_id", .String, true)?
         },
         .Screenshot => {
+            check_arg(args, "target", .Target)?
+            check_arg(args, "open_editor", .Bool)?
         },
         .WebCapture => {
             check_arg(args, "url", .String, true)?

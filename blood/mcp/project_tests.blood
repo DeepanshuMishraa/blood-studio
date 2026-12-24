@@ -125,4 +125,9 @@ test "malformed parameters report the missing field or exact invalid value" {
     assert (try run(mut v, .KeyframeSwap, "{}")).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `block`" })
     assert (try run(mut v, .ZoomBlockRemove, r#"{"block":-1}"#)).err() == .Some(mcp.Error { message: "Invalid arguments: invalid value: integer `-1`, expected usize" })
     assert (try run(mut v, .ZoomBlockRemove, r#"{"block":7}"#)).err() == .Some(mcp.Error { message: "No zoom block at index 7. The project has 0." })
+    assert (try run(mut v, .AnnotationAdd, r#"{"kind":{}}"#)).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `rect`" })
+    assert (try run(mut v, .AppearanceSet, r#"{"aspect":[-1,10]}"#)).is_err()
+    assert (try run(mut v, .CameraSet, r#"{"style":false}"#)).is_err()
+    let target = std.json.Value.parse(r#"{"target":{"kind":"area","x":10}}"#)?
+    assert (try mcp.validate(.Screenshot, target)).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `y`" })
 }
