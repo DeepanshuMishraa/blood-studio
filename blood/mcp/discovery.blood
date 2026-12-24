@@ -8,7 +8,9 @@ pub fn path() -> str needs { std.sys.Env } {
     } else {
         std.sys.config_dir() ?? (std.sys.home_dir() ?? std.sys.temp_dir())
     }
-    std.path.join(std.path.join(root, "cue"), "mcp.json")
+    let flavor = std.path.host_flavor()
+    let app = if std.os.target() is .MacOs { "cue" } else { "blood-studio" }
+    std.path.join_in(flavor, std.path.join_in(flavor, root, app), "mcp.json")
 }
 
 @derive(std.Json)
@@ -21,7 +23,7 @@ priv struct Discovery {
 }
 
 pub fn write_at(file: str, port: u16) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+    std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), file) ?? ".")?
     let body = Discovery {
         name: "cue", pid: std.os.current_pid(), port,
         url: mcp.url(port), version: mcp.VERSION
@@ -36,6 +38,8 @@ pub fn write(port: u16) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys
 }
 
 pub fn remove_if_ours(file: str) needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(file) ?? return
+    if !(meta.kind is .File) || meta.len > 4096 { return }
     let bytes = std.sys.Fs.read(file) ?? return
     let body = std.json.Value.parse_bytes(bytes) ?? return
     let pid = body.get("pid") ?? return

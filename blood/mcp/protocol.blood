@@ -36,12 +36,24 @@ priv fn result(id: str, body: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}"
 }
 
+priv fn local_header(req: http.Request, name: str, optional: bool) -> bool {
+    let lines = req.head.headers
+    let span = http.header_in(req.rx.view_of(), lines, name) ?? return optional
+    let start = span.off.to_u64()
+    let end = start + span.len.to_u64()
+    let value = std.bytes.to_str(req.rx.view_range(start, end)) ?? return false
+    if !loopback_authority(value) { return false }
+    let limit = lines.off.to_u64() + lines.len.to_u64()
+    let rest = std.bytes.Span { off: end.to_u32(), len: (limit - end).to_u32() }
+    (try http.header_in(req.rx.view_of(), rest, name)).is_err()
+}
+
 priv fn denied(req: http.Request) -> Option<http.Response> {
-    if !loopback_authority(req.header("host") ?? "") {
+    if !local_header(req, "host", false) {
         return .Some(plain(403, "MCP only accepts a loopback Host."))
     }
-    if req.header("origin") is .Some(origin) {
-        if !loopback_authority(origin) { return .Some(plain(403, "MCP rejects a non-loopback Origin.")) }
+    if !local_header(req, "origin", true) {
+        return .Some(plain(403, "MCP rejects a non-loopback Origin."))
     }
     .None
 }

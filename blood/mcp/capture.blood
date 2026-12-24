@@ -1,0 +1,175 @@
+namespace mcp
+
+@derive(std.Json)
+priv struct DisplayRow {
+    id: u32
+    name: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    scale: f32
+    top_inset: f32
+    pixel_width: u32
+    pixel_height: u32
+}
+
+@derive(std.Json)
+priv struct WindowRow {
+    id: u32
+    pid: i32
+    app: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+pub fn displays_list() -> Output needs { core.Desktop } fails { Error } {
+    let rows: Vec<DisplayRow> = []
+    for s in core.Screen.all() {
+        let (pw, ph) = s.pixels()
+        rows.push(DisplayRow {
+            id: s.id, name: s.name.clone(), x: s.frame.x, y: s.frame.y, w: s.frame.w, h: s.frame.h,
+            scale: s.scale, top_inset: s.top_inset, pixel_width: pw, pixel_height: ph
+        })
+    }
+    structured(rows)?
+}
+
+pub fn windows_list() -> Output needs { core.Desktop } fails { Error } {
+    let rows: Vec<WindowRow> = []
+    for w in core.windows() {
+        rows.push(WindowRow {
+            id: w.id, pid: w.pid, app: w.app.clone(), x: w.frame.x, y: w.frame.y, w: w.frame.w, h: w.frame.h
+        })
+    }
+    structured(rows)?
+}
+
+pub fn devices_list() -> Output needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let devices = media.list_devices() catch { e => fail error(e.message()) }
+    let out = std.json.object()
+    out.push("cameras", json(devices.cameras)?)
+    out.push("mics", json(devices.mics)?)
+    Output { value: out.finish() }
+}
+
+pub fn phones_list() -> Output needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    let phones = media.connected() catch { e => fail error(e.message()) }
+    let out = std.json.object()
+    out.push("phones", json(phones)?)
+    Output { value: out.finish() }
+}
+
+priv fn resolve_phone(phones: [media.DeviceInfo], id: Option<str>) -> media.Target fails { Error } {
+    if id is .Some(key) {
+        for phone in phones { if key == phone.id { return .Phone(key.clone()) } }
+        fail error("No connected iPhone or iPad has id `$key`. Call phones_list for the current ids.")
+    }
+    if !phones.is_empty() { return .Phone(phones[0].id.clone()) }
+    fail error("No iPhone or iPad is connected. Connect one with a cable, unlock it and tap Trust on its screen.")
+}
+
+priv fn screen(id: Option<u64>) -> core.Screen needs { core.Desktop } fails { Error } {
+    if id is .Some(key) {
+        for s in core.Screen.all() { if s.id.to_u64() == key { return s.clone() } }
+        fail error("No display with id $key.")
+    }
+    core.Screen.under_pointer() ?? fail error("No displays are connected.")
+}
+
+pub fn resolve_target(args: std.json.Value) -> media.Target
+    needs { core.Desktop, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    check_arg(args, "target", .Target)?
+    let v = field(args, "target")
+    match string(v, "kind") {
+        "window" => .Window(integer(v, "id").to_u32()),
+        "phone" => {
+            let phones = media.connected() catch { e => fail error(e.message()) }
+            resolve_phone(phones, field(v, "id").as_str())?
+        },
+        "area" => {
+            let display = screen(field(v, "display").as_u64())?
+            let w = number(v, "w")
+            let h = number(v, "h")
+            if w < 1.0 || h < 1.0 { fail error("Area width and height must be at least 1 point.") }
+            let x = number(v, "x").clamp(0.0, (display.frame.w - 1.0).max(0.0))
+            let y = number(v, "y").clamp(0.0, (display.frame.h - 1.0).max(0.0))
+            .Area {
+                display: display.id, x, y,
+                w: w.min(display.frame.w - x).max(1.0), h: h.min(display.frame.h - y).max(1.0)
+            }
+        },
+        _ => .Display(screen(field(v, "id").as_u64())?.id)
+    }
+}
+
+pub fn capture_import<A: Editors + ?Discard>(mut app: A, args: std.json.Value) -> Output
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let path = string(args, "path")
+    if !((try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .File) {
+        fail error("No file at $path. Pass an absolute path to an existing image or video.")
+    }
+    let dir = core.Upload.import(path) catch { e => fail error(e.message()) }
+    if boolean(args, "open_editor", true) { open_editor(mut app, dir)? }
+    ok_dir(dir)?
+}
+
+priv fn web_capture(url: str, dir: str, args: std.json.Value) -> (u32, u32)
+    needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let options = media.WebOptions {
+        width: std.num.max(integer(args, "width", 1920), 1).to_u32(),
+        height: std.num.max(integer(args, "height", 1080), 1).to_u32(),
+        full_page: boolean(args, "full_page"), dark: boolean(args, "dark"),
+        hide_chat: boolean(args, "hide_chat"), hide_cookies: boolean(args, "hide_cookies")
+    }
+    media.webshot(url, core.screenshot_file(dir), options) catch { e => fail error(e.message()) }
+}
+
+pub fn screenshot<A: Editors + ?Discard>(mut app: A, command: Command) -> Output
+    needs { core.Desktop, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let args = command.args
+    let web = command.tool is .WebCapture
+    let url = string(args, "url").trim()
+    if web && !url.starts_with("https://") && !url.starts_with("http://") {
+        fail error("`$url` is not an http or https URL. Pass the full address, e.g. https://example.com.")
+    }
+    let target: Option<media.Target> = if web { .None } else { .Some(resolve_target(args)?) }
+    let dir = core.new_capture_dir(.Screenshot) catch { e => fail error("Could not create the capture folder: $e") }
+    let framing: cue.Framing = .Framed
+    let out = std.json.object()
+    let (w, h) = if target is .Some(t) {
+        framing = t.framing()
+        out.push("target", json(t.spec())?)
+        media.screenshot(t, core.screenshot_file(dir)) catch { e => fail error(e.message()) }
+    } else { web_capture(url, dir, args)? }
+    let project = core.import_screenshot(dir, w, h, framing) catch {
+        e => {
+            if web { fail error("Saved the page but could not create its project: $e") }
+            fail error("Could not save the screenshot project: $e")
+        }
+    }
+    if boolean(args, "open_editor", true) { app.open(dir, move project) }
+    out.push("dir", json(dir)?)
+    out.push("height", json(h)?)
+    out.push("ok", json(true)?)
+    out.push("width", json(w)?)
+    Output { value: out.finish() }
+}
+
+pub fn text_recognize(args: std.json.Value) -> Output
+    needs { core.Desktop, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    let target = resolve_target(args)?
+    let raw = media.recognize_text(target) catch { e => fail error("Text recognition failed: ${e.message()}") }
+    let text = raw.trim()
+    let copied = boolean(args, "copy") && !text.is_empty()
+    if copied {
+        core.copy_string(text) catch { e => fail error("Recognized the text but could not copy it: ${e.message()}") }
+    }
+    let out = std.json.object()
+    out.push("copied", json(copied)?)
+    out.push("target", json(target.spec())?)
+    out.push("text", json(text)?)
+    Output { value: out.finish() }
+}

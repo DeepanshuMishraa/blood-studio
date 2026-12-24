@@ -6,7 +6,8 @@ pub const VERSION: str = "0.1.0"
 pub fn url(port: u16) -> str { "http://127.0.0.1:$port/mcp" }
 
 pub fn disabled() -> bool needs { std.sys.Env } {
-    match std.text.ascii_lower_str((std.sys.Env.var("CUE_MCP") ?? "").trim()) {
+    let setting = std.sys.Env.var("BLOOD_STUDIO_MCP") ?? std.sys.Env.var("CUE_MCP") ?? ""
+    match std.text.ascii_lower_str(setting.trim()) {
         "0" | "false" | "off" | "no" => true,
         _ => false
     }
