@@ -104,3 +104,11 @@ priv fn reveal_words(mode: cue.Reveal, count: u64, started: u64) -> Words {
         .Single => Words { first: active ?? 0, end: (active ?? 0) + 1, active },
     }
 }
+
+priv fn shown(style: cue.CaptionStyle, line: cue.Line, time: f64) -> Words {
+    let started: u64 = 0
+    for w in line.words {
+        if w.start <= time { started += 1 }
+    }
+    reveal_words(style.reveal, line.words.len(), started)
+}

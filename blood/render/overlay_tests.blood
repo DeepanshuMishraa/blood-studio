@@ -1,5 +1,30 @@
 namespace render
 
+priv fn caption_line() -> cue.Line {
+    cue.Line {
+        start: 0.0, end: 1.2,
+        words: [
+            cue.TimedWord { text: "a", start: 0.0, end: 0.3, index: 0 },
+            cue.TimedWord { text: "b", start: 0.4, end: 0.4 + 0.3, index: 0 },
+            cue.TimedWord { text: "c", start: 0.8, end: 0.8 + 0.3, index: 0 },
+        ],
+    }
+}
+
+test "reveal_picks_words_and_the_active_one" {
+    let line = caption_line()
+    let style = cue.Template.Clarity.style()
+    style.reveal = .Line
+    let all_words = shown(style, line, 0.5)
+    assert all_words.first == 0 && all_words.end == 3 && all_words.active is .Some(1)
+    style.reveal = .Word
+    let prefix = shown(style, line, 0.5)
+    assert prefix.first == 0 && prefix.end == 2
+    style.reveal = .Single
+    let word = shown(style, line, 0.9)
+    assert word.first == 2 && word.end == 3
+}
+
 test "keycap entrance, release, exit and early replacement" {
     for preset in cue.KEY_PRESET_ALL {
         let style = preset.style()
