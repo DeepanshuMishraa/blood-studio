@@ -1,0 +1,262 @@
+namespace core
+
+@derive(Copy, Eq, Ord, Hash, std.Json)
+pub enum SoundEvent { Screenshot, CountdownTick, RecordingStarted, RecordingStopped, ExportFinished, Copied }
+
+pub const SOUND_EVENT_ALL: [SoundEvent; 6] = [
+    SoundEvent.Screenshot, SoundEvent.CountdownTick, SoundEvent.RecordingStarted,
+    SoundEvent.RecordingStopped, SoundEvent.ExportFinished, SoundEvent.Copied,
+]
+
+pub fn SoundEvent.label(e: SoundEvent) -> str {
+    match e {
+        .Screenshot => "Screenshot taken"
+        .CountdownTick => "Countdown tick"
+        .RecordingStarted => "Recording started"
+        .RecordingStopped => "Recording stopped"
+        .ExportFinished => "Export finished"
+        .Copied => "Copied to clipboard"
+    }
+}
+
+pub const SOUND_CHOICES: [(str, str); 9] = [
+    ("Screenshot Sound 01.mp3", "Shutter"),
+    ("Screenshot Sound 02.mp3", "Shutter soft"),
+    ("Screenshot Sound 03.mp3", "Shutter snap"),
+    ("timer-tick.mp3", "Tick"),
+    ("Item Collide Hit 01.wav", "Tap"),
+    ("Item Collide Hit 02.wav", "Tap low"),
+    ("Lego build 1.wav", "Build"),
+    ("Lego build 2.wav", "Build short"),
+    ("Impact Particles.wav", "Sparkle"),
+]
+
+pub fn sound_name(file: str) -> str {
+    for item in SOUND_CHOICES { if item.0 == file { return item.1.clone() } }
+    file.clone()
+}
+
+pub fn SoundEvent.default_sound(e: SoundEvent) -> str {
+    let i: u64 = match e {
+        .Screenshot => 0
+        .CountdownTick => 3
+        .RecordingStarted => 4
+        .RecordingStopped => 5
+        .ExportFinished => 6
+        .Copied => 7
+    }
+    SOUND_CHOICES[i].0.clone()
+}
+
+// Serde writes BTreeMap in enum declaration order, not UI order. A null disables
+// a binding; a missing entry means the application added it since the last save.
+priv fn put_bindings<K: Eq + std.Hash + Ord + std.Json + Copy, V: std.Json>(entries: Map<K, Option<V>>, mut out: [u8], mut at: u64) {
+    let keys = entries.keys()
+    keys.sort()
+    std.json.put(mut out, mut at, "{")
+    let first = true
+    for k in keys {
+        if entries.get_view(k) is .Some(value) {
+            if !first { std.json.put(mut out, mut at, ",") }
+            first = false
+            std.Json.to_json(k, mut out, mut at)
+            std.json.put(mut out, mut at, ":")
+            std.Json.to_json(value, mut out, mut at)
+        }
+    }
+    std.json.put(mut out, mut at, "}")
+}
+priv fn read_bindings<K: Eq + std.Hash + std.Json + Copy, V: std.Json>(bytes: [u8], mut at: u64, depth: u64) -> Map<K, Option<V>> fails { std.json.Bad } {
+    if depth >= std.json.MAX_DEPTH { fail cue.codec.bad(at, "less nesting") }
+    let b: Map<K, Option<V>> = []
+    cue.codec.eat(bytes, mut at, '{', "bindings")?
+    while !cue.codec.peeks(bytes, at, '}') {
+        if !b.is_empty() { cue.codec.eat(bytes, mut at, ',', "`,`")? }
+        if !cue.codec.peeks(bytes, at, '"') { fail cue.codec.bad(at, "binding name") }
+        let k = std.Json.from_json_at<K>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ':', "`:`")?
+        b.insert(k, std.Json.from_json_at<Option<V>>(bytes, mut at, depth + 1)?)
+    }
+    cue.codec.close_tag(bytes, mut at)?
+    b
+}
+
+@derive(Eq)
+pub struct SoundBindings { priv entries: Map<SoundEvent, Option<str>> }
+
+pub fn SoundBindings.insert(mut b: SoundBindings, key: SoundEvent, move value: Option<str>) {
+    b.entries.insert(key, move value)
+}
+
+pub fn SoundBindings.get(b: SoundBindings, k: SoundEvent) -> Option<str> { b.entries.lookup(k) ?? .None }
+
+impl std.Json for SoundBindings {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { put_bindings(b.entries, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        SoundBindings { entries: read_bindings(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { SoundBindings { entries: [] } }
+}
+
+@derive(Eq)
+pub struct GlobalBindings { priv entries: Map<GlobalAction, Option<Shortcut>> }
+
+pub fn GlobalBindings.insert(mut b: GlobalBindings, key: GlobalAction, move value: Option<Shortcut>) {
+    b.entries.insert(key, move value)
+}
+
+pub fn GlobalBindings.get(b: GlobalBindings, k: GlobalAction) -> Option<Shortcut> { b.entries.lookup(k) ?? .None }
+
+impl std.Json for GlobalBindings {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { put_bindings(b.entries, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        GlobalBindings { entries: read_bindings(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { GlobalBindings { entries: [] } }
+}
+
+@derive(Eq)
+pub struct EditorBindings { priv entries: Map<EditorCommand, Option<Shortcut>> }
+
+pub fn EditorBindings.insert(mut b: EditorBindings, key: EditorCommand, move value: Option<Shortcut>) {
+    b.entries.insert(key, move value)
+}
+
+pub fn EditorBindings.get(b: EditorBindings, k: EditorCommand) -> Option<Shortcut> { b.entries.lookup(k) ?? .None }
+
+impl std.Json for EditorBindings {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { put_bindings(b.entries, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        EditorBindings { entries: read_bindings(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { EditorBindings { entries: [] } }
+}
+priv fn event_defaults() -> SoundBindings {
+    let b: SoundBindings = SoundBindings { entries: [] }
+    for e in SOUND_EVENT_ALL { b.insert(e, .Some(e.default_sound())) }
+    b
+}
+
+@derive(Eq, std.Json)
+pub struct Sounds {
+    pub enabled: bool = true
+    pub volume: f32 = 0.6
+    pub events: SoundBindings = event_defaults()
+}
+
+pub fn Sounds.file_for(s: Sounds, e: SoundEvent) -> Option<str> {
+    s.events.entries.lookup(e) ?? .Some(e.default_sound())
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum ThemePref { System, Light, Dark }
+
+@derive(Copy, Eq, std.Json)
+pub enum HudEdge { Right, Left }
+
+priv fn global_defaults() -> GlobalBindings {
+    let b: GlobalBindings = GlobalBindings { entries: [] }
+    for a in GLOBAL_ACTION_ALL { b.insert(a, .Some(a.default_shortcut())) }
+    b
+}
+
+priv fn editor_defaults() -> EditorBindings {
+    let b: EditorBindings = EditorBindings { entries: [] }
+    for c in EDITOR_COMMAND_ALL { b.insert(c, .Some(c.default_shortcut())) }
+    b
+}
+
+@derive(Eq, std.Json)
+pub struct Settings {
+    pub global: GlobalBindings = global_defaults()
+    pub editor: EditorBindings = editor_defaults()
+    pub sounds: Sounds = Sounds {}
+    pub countdown: u32 = 0
+    pub system_audio: bool = false
+    pub record_keys: bool = true
+    pub auto_copy_screenshot: bool = true
+    pub camera_preview: bool = true
+    pub show_dock_icon: bool = true
+    pub hud_edge: HudEdge = HudEdge.Right
+    pub theme: ThemePref = ThemePref.System
+    pub caption_styles: Vec<cue.SavedStyle> = []
+    pub prompter_on: bool = false
+    pub prompter_script: str = ""
+}
+
+pub struct AppSettings {
+    pub settings: Settings = Settings {}
+    pub problem: Option<str> = .None
+}
+
+pub fn Settings.editor_shortcut(s: Settings, c: EditorCommand) -> Option<Shortcut> { s.editor.get(c) }
+
+pub fn Settings.editor_command_for(s: Settings, mods: cue.Mods, key: str) -> Option<EditorCommand> {
+    for c in EDITOR_COMMAND_ALL {
+        if s.editor.entries.get_view(c) is .Some(.Some(k)) && k.matches(mods, key) { return .Some(c) }
+    }
+    .None
+}
+
+priv fn conflict<K: Eq + std.Hash + Ord + Copy>(b: Map<K, Option<Shortcut>>, s: Shortcut, except: K) -> Option<K> {
+    let found: Option<K> = .None
+    for k in b.keys_view() {
+        if k != except && b.get_view(k) is .Some(.Some(other)) && other == s {
+            if k <= (found ?? k) { found = .Some(k) }
+        }
+    }
+    found
+}
+
+pub fn Settings.global_conflict(s: Settings, key: Shortcut, except: GlobalAction) -> Option<GlobalAction> {
+    conflict(s.global.entries, key, except)
+}
+
+pub fn Settings.editor_conflict(s: Settings, key: Shortcut, except: EditorCommand) -> Option<EditorCommand> {
+    conflict(s.editor.entries, key, except)
+}
+
+pub fn Settings.reset_shortcuts(mut s: Settings) {
+    s.global = global_defaults()
+    s.editor = editor_defaults()
+}
+
+pub fn Settings.path() -> str needs { std.sys.Env } {
+    child(config_root(), "settings.json")
+}
+
+pub fn Settings.load() -> (Settings, Option<str>) needs { std.sys.Env, std.sys.Fs } {
+    load_settings(Settings.path())
+}
+
+priv fn load_settings(path: str) -> (Settings, Option<str>) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return (Settings {}, .None)
+        e => return (Settings {}, .Some("Could not read $path: $e. Using default settings."))
+    }
+    let s = std.json.decode_bytes<Settings>(bytes) catch {
+        e => return (Settings {}, .Some("$path is not valid (${e.format_in(bytes)}). Using default settings; the file is left as is until you change a setting."))
+    }
+    for a in GLOBAL_ACTION_ALL {
+        if !s.global.entries.contains(a) { s.global.insert(a, .Some(a.default_shortcut())) }
+    }
+    for c in EDITOR_COMMAND_ALL {
+        if !s.editor.entries.contains(c) { s.editor.insert(c, .Some(c.default_shortcut())) }
+    }
+    (s, .None)
+}
+
+@derive(Eq, Show)
+pub struct SettingsError { pub message: str }
+
+pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { SettingsError } {
+    let dir = config_root()
+    std.sys.Fs.make_dir_all(dir) catch { e => fail SettingsError { message: "Could not create $dir: $e" } }
+    let path = Settings.path()
+    std.sys.write_text(path, std.json.encode_pretty(s)) catch {
+        e => fail SettingsError { message: "Could not save settings to $path: $e. The change applies until Blood Studio quits." }
+    }
+}
