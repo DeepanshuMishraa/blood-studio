@@ -1,0 +1,136 @@
+namespace app
+
+pub enum BarAction {
+    Mode(u64), Display(u64), Begin, Tick(u64), Url(str), Size(u64), Full, Dark, Chat, Cookies
+}
+
+priv const WEB_SIZES: [(u32, u32); 3] = [(1280, 800), (1440, 900), (1920, 1080)]
+
+priv struct CaptureBar {
+    open: bool = false
+    mode: u64 = 0
+    devices: media.Devices = media.Devices { displays: [], cameras: [], mics: [] }
+    target: media.Target = .Display(0)
+    countdown: u32 = 0
+    serial: u64 = 0
+    hidden: bool = false
+    notice: str = ""
+    url: str = ""
+    size: u64 = 2
+    web: media.WebOptions = media.WebOptions { width: 1920, height: 1080, full_page: false, dark: false, hide_chat: false, hide_cookies: false }
+}
+
+priv fn open_bar(mut b: CaptureBar) needs { std.sys.Env, std.sys.Process } {
+    if b.open { return }
+    b.serial += 1
+    b.open = true
+    b.hidden = false
+    b.notice = ""
+    b.countdown = 0
+    b.devices = media.list_devices() catch { e => { b.notice = e.message(); return } }
+    b.target = media.Target.primary(b.devices)
+}
+
+priv fn capture_shell(b: CaptureBar, mut sh: ui.app.Shell<Window, Msg>) {
+    let h: f32 = if b.countdown > 0 { 112.0 } else if b.mode == 1 { 284.0 } else { 144.0 }
+    let w: f32 = if b.countdown > 0 { 200.0 } else { 790.0 }
+    sh.window_with(.Capture, "New Capture", ui.app.WindowSpec { screen_share_private: true, kind: .FloatingPanel {
+        size: ui.app.Size.new(w, h), visible: !b.hidden, focus: .Activating } })
+    sh.on_close(.Close(.Capture))
+}
+
+priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let b = s.bar
+    v.key(.Escape, ui.Mods {}, .Close(.Capture))
+    v.col("bar", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: 10.0, align: .Center, justify: .Center, style: panel(mut v, p, 28.0) }) { v =>
+        if b.countdown > 0 {
+            v.text("count", "${b.countdown}", type_of(mut v, p.text, 60.0, ui.FACE_TABULAR_MONO))
+            return
+        }
+        v.key(.Enter, ui.Mods {}, .Bar(.Begin))
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { v =>
+            tabs(mut v, p, "modes", ["Still", "Web"], b.mode, 86.0) { i => .Bar(.Mode(i)) }
+            v.spacer("spring", .Fill, .Fixed(1.0))
+            if b.mode == 0 {
+                let timer = s.settings.countdown
+                let index: u64 = match timer { 3 => 1, 5 => 2, 10 => 3, _ => 0 }
+                v.text("timer", "Timer", type_of(mut v, p.muted))
+                tabs(mut v, p, "times", ["Off", "3s", "5s", "10s"], index, 48.0) { i => .Pref(.Countdown(TIMES[i])) }
+            }
+            button(mut v, p, "start", if b.mode == 1 { "Capture page" } else { "Capture" }, .Bar(.Begin), true)
+            button(mut v, p, "close", "×", .Close(.Capture))
+        }
+        if b.mode == 1 {
+            field(mut v, p, "url", "Enter URL…", b.url) { move val => .Bar(.Url(move val)) }
+            tabs(mut v, p, "sizes", ["1280 × 800", "1440 × 900", "1920 × 1080"], b.size, 138.0) { i => .Bar(.Size(i)) }
+            v.row("web", ui.Box { gap: 8.0, justify: .Center }) { v =>
+                button(mut v, p, "full", "Full page", .Bar(.Full), b.web.full_page)
+                button(mut v, p, "dark", "Dark mode", .Bar(.Dark), b.web.dark)
+                button(mut v, p, "chat", "Hide chat widgets", .Bar(.Chat), b.web.hide_chat)
+                button(mut v, p, "cookies", "Hide cookie banners", .Bar(.Cookies), b.web.hide_cookies)
+            }
+        } else if b.notice.is_empty() {
+            v.row("displays", ui.Box { gap: 10.0, justify: .Center, align: .Center }) { v =>
+                if b.devices.displays.is_empty() { v.text("display", "Main display", type_of(mut v, p.text)) }
+                for i in 0..b.devices.displays.len() {
+                    let d = b.devices.displays[i]
+                    button(mut v, p, "display-$i", "Display ${i+1}  ·  ${d.width.to_u64()} × ${d.height.to_u64()}", .Bar(.Display(i)), b.target is .Display(id) && id == d.id)
+                }
+            }
+        }
+        if !b.notice.is_empty() { v.text_box("notice", b.notice, .Fill, .Hug, type_of(mut v, p.danger)) }
+    }
+}
+
+priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
+    let dir = core.new_capture_dir(.Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
+    let file = core.screenshot_file(dir)
+    let page = s.bar.mode == 1
+    let result = if page { try media.webshot(s.bar.url.trim(), file, s.bar.web) } else { try media.screenshot(s.bar.target, file) }
+    let (w, h) = match result {
+        .Ok(size) => size
+        .Err(e) => { s.bar.notice = e.message(); return }
+    }
+    let framing = if page { cue.Framing.Framed } else { s.bar.target.framing() }
+    if (try core.import_screenshot(dir, w, h, framing)) is .Err(e) { s.bar.notice = "Image saved to $file. Project write failed: $e"; return }
+    if s.settings.auto_copy_screenshot && (try std.sys.Fs.read(file)) is .Ok(bytes) {
+        if (try ui.desktop.clipboard_write_png(bytes)).is_err() { s.error = "Screenshot saved. Couldn’t copy the image to the clipboard." }
+    }
+    s.bar.open = false
+    refresh(mut s)
+    open_project(mut s, dir)
+}
+
+priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
+    if !s.bar.open { return }
+    s.bar.notice = ""
+    match move action {
+        .Mode(i) => s.bar.mode = i
+        .Display(i) => if i < s.bar.devices.displays.len() { s.bar.target = .Display(s.bar.devices.displays[i].id) }
+        .Url(text) => s.bar.url = move text
+        .Size(i) => { s.bar.size = i; s.bar.web.width = WEB_SIZES[i].0; s.bar.web.height = WEB_SIZES[i].1 }
+        .Full => s.bar.web.full_page = !s.bar.web.full_page
+        .Dark => s.bar.web.dark = !s.bar.web.dark
+        .Chat => s.bar.web.hide_chat = !s.bar.web.hide_chat
+        .Cookies => s.bar.web.hide_cookies = !s.bar.web.hide_cookies
+        .Begin => {
+            if s.bar.mode == 1 && s.bar.url.trim().is_empty() { s.bar.notice = "Enter a URL."; return }
+            s.bar.serial += 1
+            s.bar.countdown = if s.bar.mode == 1 { 0 } else { s.settings.countdown }
+            s.bar.hidden = s.bar.countdown == 0
+            cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(s.bar.serial)))
+        }
+        .Tick(serial) => {
+            if serial != s.bar.serial { return }
+            if s.bar.countdown > 0 {
+                s.bar.countdown -= 1
+                s.bar.hidden = s.bar.countdown == 0
+                cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(serial)))
+            } else {
+                s.bar.hidden = false
+                take_screenshot(mut s)
+            }
+        }
+    }
+}

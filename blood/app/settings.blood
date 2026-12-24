@@ -1,0 +1,240 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum Binding { Global(core.GlobalAction), Editor(core.EditorCommand) }
+
+pub enum Preference {
+    Page(u64), Theme(u64), Volume(f32), Sounds, SoundMenu(core.SoundEvent), Sound(core.SoundEvent, Option<str>)
+    Countdown(u32), Copy, Camera, Dock, Edge(core.HudEdge)
+    Record(Binding), Clear(Binding), Bind(core.Shortcut), Cancel, Reset
+}
+
+priv struct Preferences {
+    open: bool = false
+    page: u64 = 0
+    recording: Option<Binding> = .None
+    sound: Option<core.SoundEvent> = .None
+    notice: str = ""
+    path: str = ""
+    system_light: bool = false
+    dirty: bool = true
+}
+
+priv const TIMES: [u32; 4] = [0, 3, 5, 10]
+
+priv fn system_light() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(match std.os.target() { .MacOs => "/usr/bin/defaults", .Windows => "reg.exe", _ => "gsettings" })
+    cmd.args = match std.os.target() {
+        .MacOs => ["read", "-g", "AppleInterfaceStyle"]
+        .Windows => ["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"]
+        _ => ["get", "org.gnome.desktop.interface", "color-scheme"]
+    }
+    cmd.timeout_ns = 500000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = result else { return std.os.target() is .MacOs }
+    match std.os.target() {
+        .MacOs => !out.stdout.contains("Dark")
+        .Windows => out.stdout.contains("0x1")
+        _ => out.stdout.contains("prefer-light")
+    }
+}
+
+priv fn apply_theme(mut s: App) {
+    let light = s.settings.theme is .Light || (s.settings.theme is .System && s.prefs.system_light)
+    s.palette = if light { LIGHT } else { DARK }
+}
+
+priv fn bind_shortcut(mut s: App, move sc: core.Shortcut) -> bool {
+    let .Some(binding) = s.prefs.recording else { return false }
+    let problem: Option<str> = match binding {
+        .Global(a) => {
+            if sc.mods == (cue.Mods {}) {
+                .Some("Global shortcuts need ⌘, ⌥, ⌃ or ⇧ so they don't swallow typing in other apps.")
+            } else if s.settings.global_conflict(sc, a) is .Some(other) {
+                .Some("${sc.display()} is already used by “${other.label()}”.")
+            } else { .None }
+        }
+        .Editor(c) => if s.settings.editor_conflict(sc, c) is .Some(other) {
+            .Some("${sc.display()} is already used by “${other.label()}”.")
+        } else { .None }
+    }
+    if problem is .Some(msg) { s.prefs.notice = move msg; return false }
+    match binding {
+        .Global(a) => s.settings.global.insert(a, .Some(move sc))
+        .Editor(c) => s.settings.editor.insert(c, .Some(move sc))
+    }
+    s.prefs.recording = .None
+    true
+}
+
+priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env, std.sys.Fs } {
+    s.prefs.notice = ""
+    match move pref {
+        .Page(i) => { s.prefs.page = i; s.prefs.recording = .None; s.prefs.sound = .None; return }
+        .Theme(i) => s.settings.theme = match i { 1 => .Light, 2 => .Dark, _ => .System }
+        .Volume(level) => s.settings.sounds.volume = ui.clamp01(level)
+        .Sounds => s.settings.sounds.enabled = !s.settings.sounds.enabled
+        .SoundMenu(e) => { s.prefs.sound = if s.prefs.sound == .Some(e) { .None } else { .Some(e) }; return }
+        .Sound(e, file) => { s.settings.sounds.events.insert(e, move file); s.prefs.sound = .None }
+        .Countdown(secs) => s.settings.countdown = secs
+        .Copy => s.settings.auto_copy_screenshot = !s.settings.auto_copy_screenshot
+        .Camera => s.settings.camera_preview = !s.settings.camera_preview
+        .Dock => s.settings.show_dock_icon = !s.settings.show_dock_icon
+        .Edge(edge) => s.settings.hud_edge = edge
+        .Record(which) => { s.prefs.recording = .Some(which); return }
+        .Clear(which) => {
+            match which {
+                .Global(a) => s.settings.global.insert(a, .None)
+                .Editor(c) => s.settings.editor.insert(c, .None)
+            }
+            s.prefs.recording = .None
+        }
+        .Bind(sc) => if !bind_shortcut(mut s, move sc) { return }
+        .Cancel => { s.prefs.recording = .None; return }
+        .Reset => { s.settings.reset_shortcuts(); s.prefs.recording = .None }
+    }
+    apply_theme(mut s)
+    s.prefs.dirty = true
+    if (try s.settings.save()) is .Err(e) { s.prefs.notice = e.message }
+}
+
+priv fn shortcut_key(key: ui.KeyIn) -> str {
+    match key {
+        .Tab => "tab", .Enter => "enter", .Escape => "escape", .Backspace => "backspace", .Space => "space",
+        .Delete => "delete", .Home => "home", .End => "end", .PageUp => "pageup", .PageDown => "pagedown",
+        .Left => "left", .Right => "right", .Up => "up", .Down => "down", .F(n) => "f$n",
+        .Char(ch) => if ch < 128 { std.text.from_utf8([ch.to_u8()]) ?? "" } else { "" }
+        .Hotkey(_) => ""
+    }
+}
+
+priv fn record_key(ev: ui.InputEvent) -> ui.Reply<Msg> {
+    let key = match ev.kind {
+        .Key { key: .Escape, .. } if ev.mods == (ui.Mods {}) => return .Send(.Pref(.Cancel))
+        .Key { key, .. } => shortcut_key(key)
+        .Text(text) => text.clone()
+        _ => return .Pass
+    }
+    let mods = cue.Mods { ctrl: ev.mods.ctrl, alt: ev.mods.opt, cmd: ev.mods.cmd, shift: ev.mods.shift }
+    if core.Shortcut.from_keystroke(mods, key.lower()) is .Some(sc) { return .Send(.Pref(.Bind(move sc))) }
+    .Take
+}
+
+priv fn binding_row(s: App, mut v: ui.View<Msg>, which: Binding) {
+    let p = s.palette
+    let label = match which { .Global(a) => a.label(), .Editor(c) => c.label() }
+    let sc = match which { .Global(a) => s.settings.global.get(a), .Editor(c) => s.settings.editor.get(c) }
+    let recording = s.prefs.recording == .Some(which)
+    let caption = if recording { "Press keys…" } else if sc is .Some(k) {
+        if std.os.target() is .MacOs { k.display() } else { k.hotkey_string().replace("ctrl+", "Super+").replace("cmd+", "Ctrl+") }
+    } else { "Record shortcut" }
+    v.row(label, ui.Box { h: .Fixed(42.0), gap: 8.0, align: .Center }) { v =>
+        v.text_box("label", label, .Fill, .Fixed(19.0), type_of(mut v, p.text, 14.0))
+        button(mut v, p, "record", caption, .Pref(.Record(which)), recording)
+        if recording { v.on_input { move ev => record_key(ev) } }
+        if sc.is_some() { button(mut v, p, "clear", "Remove shortcut", .Pref(.Clear(which))) }
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, p: Palette, title: str, detail: str) {
+    v.col(title, ui.Box { gap: 6.0, pad: ui.Insets { top: 12.0 } }) { v =>
+        v.text("title", title, type_of(mut v, p.text, 18.0, ui.FACE_SEMIBOLD))
+        v.text("detail", detail, type_of(mut v, p.muted))
+    }
+}
+
+priv fn draw_sounds(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let sounds = s.settings.sounds
+    switch_row(mut v, p, "enabled", "Play sounds", sounds.enabled, .Pref(.Sounds))
+    v.text("about", "Shutter, countdown, recording and export cues.", type_of(mut v, p.muted))
+    slider(mut v, p, "volume", "Volume", sounds.volume, 500.0) { level => .Pref(.Volume(level)) }
+    section(mut v, p, "Sounds", "Choose what Blood Studio plays for each event.")
+    for e in core.SOUND_EVENT_ALL {
+        let label = e.label()
+        let file = sounds.events.get(e)
+        let name = if file is .Some(f) { core.sound_name(f) } else { "None" }
+        v.row(label, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("label", label, type_of(mut v, p.text, 14.0))
+            button(mut v, p, "pick", name, .Pref(.SoundMenu(e)), s.prefs.sound == .Some(e))
+        }
+        if s.prefs.sound == .Some(e) {
+            v.col("sounds", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, p) }) { v =>
+                for i in 0..2 {
+                    v.row_ix(i, ui.Box { gap: 5.0 }) { v =>
+                        for j in 0..5 {
+                            let n = i * 5 + j
+                            if n == 0 { button(mut v, p, "none", "None", .Pref(.Sound(e, .None)), file.is_none()) }
+                            else {
+                                let item = core.SOUND_CHOICES[n - 1]
+                                button(mut v, p, item.0, item.1, .Pref(.Sound(e, .Some(item.0.clone()))), file is .Some(f) && f == item.0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_capture_prefs(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let cfg = s.settings
+    section(mut v, p, "Capture", "Defaults for new captures.")
+    section(mut v, p, "Countdown before capture", "Also set from the Timer button in the capture bar.")
+    let index: u64 = match cfg.countdown { 3 => 1, 5 => 2, 10 => 3, _ => 0 }
+    tabs(mut v, p, "timer", ["Off", "3s", "5s", "10s"], index, 70.0) { i => .Pref(.Countdown(TIMES[i])) }
+    switch_row(mut v, p, "copy", "Copy screenshots automatically", cfg.auto_copy_screenshot, .Pref(.Copy))
+    v.text("copy-hint", "Every new screenshot goes straight to the clipboard.", type_of(mut v, p.muted))
+    switch_row(mut v, p, "cam", "Camera preview", cfg.camera_preview, .Pref(.Camera))
+    v.text("cam-hint", "Show a live, movable camera bubble when a camera is selected.", type_of(mut v, p.muted))
+    if std.os.target() is .MacOs {
+        switch_row(mut v, p, "dock", "Show in Dock", cfg.show_dock_icon, .Pref(.Dock))
+        v.text("dock-hint", "Off keeps Blood Studio in the menu bar only.", type_of(mut v, p.muted))
+    }
+    section(mut v, p, "Recording controls", "Screen edge for the recording indicator. You can drag it anywhere.")
+    tabs(mut v, p, "edge", ["Left", "Right"], if cfg.hud_edge is .Left { 0 } else { 1 }, 84.0) { i => .Pref(.Edge(if i == 0 { .Left } else { .Right })) }
+    section(mut v, p, "Settings file", s.prefs.path)
+}
+
+priv fn draw_preferences(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    if s.prefs.recording.is_none() { v.key(.Escape, ui.Mods {}, .Close(.Settings)) }
+    v.col("settings", ui.Box { h: .Fill, pad: ui.Insets.all(32.0), gap: 20.0, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+        v.text("title", "Settings", type_of(mut v, p.text, 32.0, ui.FACE_BOLD))
+        tabs(mut v, p, "pages", ["Appearance", "Shortcuts", "Sounds", "Capture"], s.prefs.page, 132.0) { i => .Pref(.Page(i)) }
+        if !s.prefs.notice.is_empty() { v.text("warning", s.prefs.notice, type_of(mut v, p.danger)) }
+        v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { v =>
+            match s.prefs.page {
+                0 => {
+                    let selected: u64 = match s.settings.theme { .System => 0, .Light => 1, .Dark => 2 }
+                    let showing = if p.desk == LIGHT.desk { "Light" } else { "Dark" }
+                    section(mut v, p, "Theme", if selected == 0 { "Following the system, showing $showing now." } else { "Blood Studio stays this way whatever your system is set to." })
+                    v.row("previews", ui.Box { gap: 20.0, pad: ui.Insets.xy(0.0, 16.0) }) { v =>
+                        for i in 0..3 {
+                            let swatch = if i == 0 { p } else if i == 1 { LIGHT } else { DARK }
+                            v.stack_ix(i, ui.Box { w: .Fixed(160.0), h: .Fixed(112.0), style: v.style(ui.Style { bg: .Some(hue(swatch.desk)), radius: 15.0, border_w: 1.5,
+                                border: .Some(if selected == i { hue(p.signal) } else { hue(p.text, 0.13) }), animate: true }) }) { v =>
+                                v.col("content", ui.Box { pad: ui.Insets.all(14.0), h: .Fill, gap: 12.0 }) { v =>
+                                    v.rect("bar", ui.Box { w: .Fixed(54.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(hue(swatch.text)), radius: 4.0 }) })
+                                    v.rect("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(swatch.key)), radius: 8.0 }) })
+                                }
+                                bare(mut v, "choose", "Theme", .Pref(.Theme(i)))
+                            }
+                        }
+                    }
+                    tabs(mut v, p, "theme", ["System", "Light", "Dark"], selected, 170.0) { i => .Pref(.Theme(i)) }
+                }
+                1 => {
+                    section(mut v, p, "Global", "Work from any app while Blood Studio is running.")
+                    for a in core.GLOBAL_ACTION_ALL { binding_row(s, mut v, .Global(a)) }
+                    section(mut v, p, "Editor", "Work while an editor window is focused.")
+                    for c in core.EDITOR_COMMAND_ALL { binding_row(s, mut v, .Editor(c)) }
+                    button(mut v, p, "restore", "Restore defaults", .Pref(.Reset))
+                }
+                2 => draw_sounds(s, mut v)
+                _ => draw_capture_prefs(s, mut v)
+            }
+        }
+    }
+}

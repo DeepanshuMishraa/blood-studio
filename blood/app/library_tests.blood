@@ -48,7 +48,7 @@ test "library scans valid projects and notices same sized atomic saves" {
         assert s.lib.cards[0].name == "Checkouts"
         assert s.lib.cards[0].duration == .Some(30.0)
         assert !scan(mut s.lib)?
-        assert (try load_project("/clips/b")) is .Err(.Invalid(_))
+        assert (try core.load("/clips/b")).is_err()
         std.sys.write_text("/clips/a/next", std.json.encode(stored_project("New name!")))?
         std.sys.Fs.rename("/clips/a/next", "/clips/a/project.json")?
         assert scan(mut s.lib)?
@@ -60,6 +60,6 @@ test "library scans valid projects and notices same sized atomic saves" {
         open_project(mut s, "/clips/a")
         open_project(mut s, "/clips/a")
         assert s.documents.len() == 1
-        assert s.documents[0].project == stored_project("New name!")
+        assert s.documents[0].model.project == stored_project("New name!")
     }
 }
