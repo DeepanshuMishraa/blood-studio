@@ -40,6 +40,14 @@ id cue_wait(CueReply *reply, NSError **error) {
     return [reply wait:error];
 }
 
+BOOL cue_allow_video(void) {
+    CueReply *reply = [CueReply new];
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+        [reply finish:@(granted) error:nil];
+    }];
+    return [[reply wait:NULL] boolValue];
+}
+
 CGImageRef cue_shot(SCContentFilter *filter, SCStreamConfiguration *config, NSError **error) {
     CueReply *reply = [CueReply new];
     [SCScreenshotManager captureImageWithFilter:filter configuration:config

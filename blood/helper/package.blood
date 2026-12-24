@@ -44,7 +44,8 @@ Package {
             "URLAssetWithURL:options:", "tracksWithMediaType:", "assetReaderWithAsset:error:",
             "assetReaderTrackOutputWithTrack:outputSettings:", "startReading", "copyNextSampleBuffer",
             "nominalFrameRate", "naturalSize", "setQualityLevel:", "setOutputPixelFormat:",
-            "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString"]
+            "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString",
+            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]

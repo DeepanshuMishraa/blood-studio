@@ -42,3 +42,18 @@ test "segmentation mask header is four little-endian u32 words" {
     assert reader.u32_le() == .Some(513)
     assert reader.u32_le() == .Some(30)
 }
+
+test "phone change grid rejects noise and weights the centroid by luma delta" {
+    assert grid_height(1280, 720) == 18
+    assert grid_height(720, 1280) == 57
+    assert grid_height(64, 400) == 96
+    assert grid_height(400, 64) == 8
+    let c = Changes {}
+    change(mut c, 0, 0, 20, 32)
+    assert activity(c, 32, 1.0).is_none()
+    change(mut c, 2, 3, 77, 37)
+    change(mut c, 6, 7, 20, 140)
+    assert activity(c, 32, 1.5) == .Some(Activity { t: 1.5, a: 2.0 / 1024.0,
+        x: 5.5 / 32.0, y: 6.5 / 32.0, w: 5.0 / 32.0, h: 5.0 / 32.0 })
+    assert std.mem.size_of<Property>() == 12
+}

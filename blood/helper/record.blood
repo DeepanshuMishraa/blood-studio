@@ -184,6 +184,7 @@ priv fn stopped(dir: str, count: u64) needs { std.sys.Stdio } {
 priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     let .Some(spec) = arg(args, "--target") else { fail error("record needs --target and --out") }
     let .Some(dir) = arg(args, "--out") else { fail error("record needs --target and --out") }
+    if spec.starts_with("phone:") { return phone_record(spec[6..], dir, args)? }
     let target = resolve(spec, true)?
     let fps = std.num.clamp(std.num.parse_i64(arg(args, "--fps") ?? "60") ?? 60, 1, 2147483647).to_i32()
     let system = args.contains("--system-audio")
