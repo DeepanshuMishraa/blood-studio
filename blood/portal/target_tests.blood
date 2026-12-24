@@ -1,0 +1,15 @@
+namespace portal
+
+test "Wayland restricts the source type and never treats a window ID as a PipeWire node" {
+    assert parse_target("display:0")? == .Display
+    assert parse_target("window:382")? == .Window
+    assert parse_target("area:0:1:2:33:44")? == .Area { left: 1, top: 2, size: Size { width: 33, height: 44 } }
+}
+
+test "invalid targets fail before opening the chooser" {
+    for target in ["", "display:1", "window:", "window:1:2", "area:2:0:0:1:1", "area:0:-1:2:3:4",
+                   "area:0:1:2:0:2", "area:0:1:2:3:4:5", "area:0:1:2:3:4!", "area:0:2147483647:2:3:4",
+                   "area:0:1:0:18446744073709551616:1"] {
+        assert (try parse_target(target)).is_err()
+    }
+}

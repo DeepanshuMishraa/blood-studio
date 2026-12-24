@@ -1,0 +1,42 @@
+namespace portal
+
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: u32
+    pub height: u32
+}
+
+@derive(Copy, Eq, Show)
+priv enum Target {
+    Display
+    Window
+    Area { left: u32, top: u32, size: Size }
+}
+
+priv fn coordinate(s: str) -> u32 fails { Error } {
+    let n = std.num.parse_u64(s) ?? 2147483648
+    if n > 2147483647 { fail Error { message: "Wayland area coordinates must be nonnegative pixel counts." } }
+    n.to_u32()
+}
+
+priv fn parse_target(target: str) -> Target fails { Error } {
+    if target == "display:0" { return .Display }
+    let parts = target.split(":")
+    if parts.len() == 2 && parts[0] == "window" && !parts[1].trim().is_empty() { return .Window }
+    if parts.len() != 6 || parts[0] != "area" || parts[1] != "0" {
+        fail Error { message: "Choose display:0, window:ID or area:0:x:y:w:h for Wayland capture." }
+    }
+    let left = coordinate(parts[2])?
+    let top = coordinate(parts[3])?
+    let width = coordinate(parts[4])?
+    let height = coordinate(parts[5])?
+    if width == 0 || height == 0 || left + width > 2147483647 || top + height > 2147483647 {
+        fail Error { message: "Choose a nonempty area inside the selected screen." }
+    }
+    .Area { left, top, size: Size { width, height } }
+}
