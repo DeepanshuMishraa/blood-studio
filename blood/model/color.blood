@@ -34,10 +34,11 @@ priv fn hex_value(c: u8) -> Option<u32> {
 }
 
 pub fn Rgb.parse(text: str) -> Option<Rgb> {
-    let s = text.trim()
+    let s = cue.text.trim(text)
     let from: u64 = 0
     while from < s.len() && s.byte(from) == '#' { from += 1 }
     if s.len() - from != 6 { return .None }
+    if s.byte(from) == '+' { from += 1 }
     let n: u32 = 0
     for i in from..s.len() {
         let .Some(d) = hex_value(s.byte(i)) else { return .None }

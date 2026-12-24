@@ -1,0 +1,144 @@
+namespace audioexport
+
+priv fn project(kind: cue.SourceKind, system: bool, mic: bool, duration: f64) -> cue.Project {
+    cue.Project.new("t", cue.Source {
+        kind, width: 10, height: 10, fps: 30.0, duration, has_camera: false, camera_offset: 0.0,
+        has_system_audio: system, has_mic: mic, points_w: 10.0, points_h: 10.0,
+    })
+}
+
+priv fn still() -> cue.Project {
+    let p = project(.Screenshot, false, false, 4.0)
+    p.mode = .Motion
+    p.ensure_still_timeline()
+    p
+}
+
+priv const SCREEN: AudioInputs = AudioInputs { screen: .Some(0) }
+priv const MUSIC: AudioInputs = AudioInputs { music: .Some(1) }
+
+test "atempo splits fast speeds" {
+    assert atempo_chain(1.0) == "atempo=1.0000"
+    assert atempo_chain(4.0) == "atempo=2.0,atempo=2.0000"
+}
+
+test "audio graph absent without audio or clicks" {
+    let p = project(.Recording, false, false, 5.0)
+    assert audio_graph(p, false).is_none()
+    let g = audio_graph(p, true).get()?
+    assert g.contains("[2:a]") && g.contains("amix=inputs=1")
+}
+
+test "audio graph pads late tracks and starts at offset" {
+    let p = project(.Recording, true, true, 5.0)
+    assert p.split_at(2.0)
+    let g = audio_graph_from(p, SCREEN, 1.5, 0.0).get()?
+    assert g.count("aresample=async=1:first_pts=0,atrim") == 4
+    assert g.contains("[0:a:0]") && g.contains("[0:a:1]") && !g.contains("[1:a")
+    assert g.count("atrim=start=1.5000:end=2.0000") == 2
+    assert g.count("apad=whole_dur=0.5000,atrim=end=0.5000") == 2
+    assert g.ends_with("amix=inputs=2:normalize=0:duration=longest[aout]")
+    assert !g.contains("afade")
+    let later = audio_graph_from(p, SCREEN, 2.5, 0.0).get()?
+    assert later.count("aresample=async=1:first_pts=0,atrim") == 2
+    assert later.count("atrim=start=2.5000:end=5.0000") == 2
+    assert audio_graph_from(p, SCREEN, 5.0, 0.0).is_none()
+    assert audio_seek(p, 0.0) == 0.0
+    assert (audio_seek(p, 2.5) - 1.5).abs() < 0.000000001
+    let sought = audio_graph_from(p, SCREEN, 2.5, 1.5).get()?
+    assert sought.count("atrim=start=1.0000:end=3.5000") == 2
+    assert p.split_at(3.0)
+    assert p.remove_segment(1)
+    let cut = audio_graph_from(p, SCREEN, 0.0, 0.0).get()?
+    assert cut.count("afade=t=out:st=1.9600:d=0.0400") == 2
+    assert cut.count("afade=t=in:d=0.0400") == 2
+}
+
+test "audio segments hold exact output length" {
+    let p = project(.Recording, true, false, 6.0)
+    assert p.split_at(2.0)
+    p.segments[1].speed = 4.0
+    let g = audio_graph(p, false).get()?
+    assert g.contains("atempo=1.0000,apad=whole_dur=2.0000,atrim=end=2.0000")
+    assert g.contains("atempo=2.0000,apad=whole_dur=1.0000,atrim=end=1.0000")
+}
+
+test "levels and voice mode shape the mix" {
+    let p = project(.Recording, true, true, 4.0)
+    p.audio.system.on = false
+    p.audio.mic.volume = 150.0
+    p.audio.voice = .Warm
+    p.audio.master.volume = 120.0
+    let g = audio_graph_from(p, SCREEN, 0.0, 0.0).get()?
+    assert !g.contains("[0:a:0]") && g.contains("[0:a:1]")
+    let warm = cue.VoiceMode.Warm.filter().get()?
+    assert g.contains("concat=n=1:v=0:a=1,${warm},volume=1.500[a0]")
+    assert g.ends_with("amix=inputs=1:normalize=0:duration=longest,volume=1.200,alimiter=limit=0.98[aout]")
+    p.audio.voice = .Off
+    p.audio.mic.volume = 100.0
+    p.audio.master.volume = 100.0
+    let flat = audio_graph_from(p, SCREEN, 0.0, 0.0).get()?
+    assert flat.contains("concat=n=1:v=0:a=1[a0]")
+    assert !flat.contains("volume=")
+    p.audio.master.on = false
+    assert audio_graph_from(p, SCREEN, 0.0, 0.0).is_none()
+}
+
+test "music plays under a still and fades out" {
+    let p = still()
+    assert audio_graph_from(p, MUSIC, 0.0, 0.0).is_none()
+    let total = p.out_duration()
+    assert total > 0.0
+    p.audio.music = .Some(cue.Music.new("music.mp3", cue.Level { on: true, volume: 40.0 }, total))
+    let g = audio_graph_from(p, MUSIC, 0.0, 0.0).get()?
+    assert g.starts_with("[1:a]aresample=48000[mi0];[mi0]atrim=start=0.0000:end=4.0000,asetpts=PTS-STARTPTS,atempo=1.0000,apad=whole_dur=4.0000,atrim=end=4.0000,afade=t=in:d=0.0400,afade=t=out:st=2.5000:d=1.5000[mc0];[mc0]amix=inputs=1:normalize=0:duration=longest,volume=0.400[mus];")
+    assert g.contains("[mus]amix=inputs=1")
+    assert recorded_tracks(p).is_empty()
+    p.audio.edit_music { mut m => m.level.on = false }
+    assert audio_graph_from(p, MUSIC, 0.0, 0.0).is_none()
+}
+
+test "music clips play their own stretch at their place and speed" {
+    let p = still()
+    let total = p.out_duration()
+    let m = cue.Music.new("music.mp3", cue.FULL_LEVEL, total)
+    assert m.split_at(2.0)
+    m.clips[1].speed = 2.0
+    m.trim(1, true, 2.5, total)
+    p.audio.music = .Some(move m)
+    let g = audio_graph_from(p, MUSIC, 0.0, 0.0).get()?
+    assert g.starts_with("[1:a]aresample=48000,asplit=2[mi0][mi1];")
+    assert g.contains("[mi0]atrim=start=0.0000:end=2.0000,")
+    assert g.contains("[mi1]atrim=start=3.0000:end=6.0000,asetpts=PTS-STARTPTS,atempo=2.0000,")
+    assert g.contains(",adelay=2500:all=1[mc1];")
+    assert g.contains("[mc0][mc1]amix=inputs=2")
+}
+
+test "a chosen song range is cut out and looped" {
+    let p = still()
+    let m = cue.Music.new("music.mp3", cue.FULL_LEVEL, p.out_duration())
+    m.range = .Some(cue.SongRange { start: 30.0, end: 42.5 })
+    p.audio.music = .Some(move m)
+    let g = audio_graph_from(p, MUSIC, 0.0, 0.0).get()?
+    assert g.starts_with("[1:a]aresample=48000,atrim=start=30.0000:end=42.5000,asetpts=PTS-STARTPTS,aloop=loop=-1:size=600000[mi0];")
+    assert g.contains("[mi0]atrim=start=0.0000:")
+}
+
+test "song range fits inside the file" {
+    assert cue.SongRange.fit(0.0, 60.0, 60.0).is_none()
+    assert cue.SongRange.fit(50.0, 10.0, 60.0) == .Some(cue.SongRange { start: 10.0, end: 50.0 })
+    let r = cue.SongRange.fit(59.8, 70.0, 60.0).get()?
+    assert r.start == 59.0 && r.end == 60.0
+    assert cue.SongRange.fit(0.0, 0.5, 0.8).is_none()
+    let m = cue.Music.new("m.mp3", cue.FULL_LEVEL, 5.0)
+    m.range = .Some(cue.SongRange { start: 10.0, end: 20.0 })
+    let range = m.playback_range(60.0)
+    assert range.file_pos(3.0) == 13.0
+    assert range.file_pos(12.0) == 12.0
+}
+
+test "atempo chains stages beyond its range" {
+    assert atempo_chain(1.5) == "atempo=1.5000"
+    assert atempo_chain(6.0) == "atempo=2.0,atempo=2.0,atempo=1.5000"
+    assert atempo_chain(0.2) == "atempo=0.5,atempo=0.5,atempo=0.8000"
+}
