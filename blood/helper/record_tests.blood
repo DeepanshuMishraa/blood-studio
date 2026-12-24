@@ -56,3 +56,17 @@ test "window pill detector and antialiasing" {
     assert mix(0, 255, 0.5) == 128
     assert mix(251, 10, 1.0) == 10
 }
+
+test "only consented non-secure presses contribute labels, without repeats" {
+    let state = InputState { clock: NIL, events: NIL, keys: 0 }
+    assert !key_changed(mut state, 0, true, false)
+    state.keys = 1
+    assert !key_changed(mut state, 55, true, false)
+    assert !key_changed(mut state, 11, true, true)
+    assert !key_changed(mut state, 11, false, false)
+    assert key_changed(mut state, 123, true, false)
+    assert !key_changed(mut state, 123, true, false)
+    assert key_changed(mut state, 123, false, false)
+    assert special(123) == .Some("left")
+    assert special(99) == .Some("F3")
+}

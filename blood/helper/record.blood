@@ -31,10 +31,6 @@ priv extern service Stream {
     fn capture(stream: Obj, start: u8) -> Option<Obj> = "cue_stream"
     fn preflight() -> u8 = "CGPreflightListenEventAccess"
     fn request() -> u8 = "CGRequestListenEventAccess"
-    fn monitor(clock: Obj, keys: u8) -> Obj = "cue_monitor"
-    fn stop_monitor(monitor: Obj) -> u64 = "cue_stop_monitor"
-    fn event(monitor: Obj, index: u64) -> Event = "cue_event"
-    fn label(code: u16) -> Option<Obj> = "cue_label"
 }
 
 @derive(Copy)
@@ -53,14 +49,21 @@ priv fn control(mut pause: Pause, cmd: str, at: f64) -> bool {
     true
 }
 
-priv fn await_stop(clock: Obj) needs { Mac, Stream } {
+priv fn await_stop(clock: Obj, monitor: Option<Monitor>) needs { Native } {
     Mac.interrupt()
     let pause = Pause {}
     loop {
         let pool = Mac.pool()
         defer Mac.pop(pool)
-        let .Some(line) = Mac.line() else { break }
-        if !control(mut pause, text(line), now()) { break }
+        let reply = Mac.read()
+        if monitor is .Some(m) && m.tap.is_none() {
+            while Mac.done(reply) == 0 {
+                spin(0.016)
+                if pause.start.is_none() { poll_input(m.state, now() - pause.offset) }
+            }
+        }
+        let .Some(cmd) = line(reply) else { break }
+        if !control(mut pause, cmd, now()) { break }
         Stream.update(clock, if pause.start.is_some() { 1 } else { 0 }, pause.offset)
     }
 }
@@ -135,19 +138,6 @@ priv fn special(code: u16) -> Option<str> {
     })
 }
 
-priv fn labels() -> Vec<str> needs { Stream, Mac } {
-    let result: Vec<str> = []
-    for i in 0..128 {
-        let code = i.to_u16()
-        if special(code) is .Some(label) {
-            result.push(label)
-        } else if Stream.label(code) is .Some(label) {
-            result.push(text(label))
-        } else { result.push("") }
-    }
-    result
-}
-
 priv fn modifiers(flags: u64) -> Vec<str> {
     let mods: Vec<str> = []
     if flags & (1 << 18) != 0 { mods.push("ctrl") }
@@ -213,16 +203,16 @@ priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     storage.write(track)
     let granted = keys && (Stream.preflight() != 0 || Stream.request() != 0)
     let names: Vec<str> = if granted { labels() } else { [] }
-    let monitor = Stream.monitor(clock, if granted { 1 } else { 0 })
+    let monitor = start_monitor(clock, granted)
     let streams = start_streams(target, fps, sink, system, mic) catch {
         Error { message } => {
-            let _ = Stream.stop_monitor(monitor)
+            stop_monitor(monitor)
             fail error("Could not start recording: $message")
         }
     }
     emit("{\"event\":\"started\",\"width\":${target.width},\"height\":${target.height},\"excluded_apps\":${target.excluded}}")
-    await_stop(clock)
-    let count = Stream.stop_monitor(monitor)
+    await_stop(clock, .Some(monitor))
+    stop_monitor(monitor)
     let _ = Stream.capture(streams.0, 0)
     if streams.1 is .Some(a) { let _ = Stream.capture(a, 0) }
     Stream.drain(sink)
@@ -230,7 +220,11 @@ priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     finish(track)?
     let t0 = Writer.seconds(track.start)
     let events = Events {}
-    for i in 0..count { log_event(mut events, Stream.event(monitor, i), t0, target.frame, names) }
+    let count = Input.length(monitor.events) / std.mem.size_of<Event>()
+    if count > 0 {
+        let items = Input.events(monitor.events)
+        for i in 0..count { log_event(mut events, items.read_at(i), t0, target.frame, names) }
+    }
     let meta = Meta { width: target.width, height: target.height, scale: target.scale, fps,
         points_w: target.frame.w, points_h: target.frame.h, has_system_audio: system, has_mic: mic.is_some() }
     let access: Option<bool> = if keys { .Some(granted) } else { .None }

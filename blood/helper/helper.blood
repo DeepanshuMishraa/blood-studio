@@ -33,7 +33,10 @@ priv extern service Mac {
     @objc_class("NSFileManager") fn file_manager() -> Obj
     @objc("defaultManager") fn manager(cls: Obj) -> Obj
     @objc("removeItemAtURL:error:") fn remove(manager: Obj, url: Obj, mut err: Option<Obj>) -> u8
-    fn line() -> Option<Obj> = "cue_line"
+    fn read() -> Obj = "cue_read"
+    @objc("done") fn done(reply: Obj) -> u8
+    @c_symbol("kCFRunLoopDefaultMode") fn mode() -> std.ffi.Ptr<Obj>
+    fn spin(mode: Obj, seconds: f64, once: u8) -> i32 = "CFRunLoopRunInMode"
     fn interrupt() = "cue_interrupt"
     @objc("alloc") fn alloc(cls: Obj) -> Obj
     @objc("new") fn new(cls: Obj) -> Obj
@@ -44,7 +47,15 @@ priv extern service Mac {
     fn pop(pool: Obj) = "objc_autoreleasePoolPop"
 }
 
-priv bundle Native = { Mac, Screen, Devices, Writer, Stream, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+
+priv fn spin(seconds: f64) needs { Mac, std.Unsafe } { let _ = Mac.spin(Mac.mode().read(), seconds, 1) }
+
+priv fn line(reply: Obj) -> Option<str> needs { Screen, Mac } {
+    let err: Option<Obj> = .None
+    let .Some(s) = Screen.wait(reply, mut err) else { return .None }
+    .Some(text(s))
+}
 
 priv fn now() -> f64 needs { Mac } { Mac.uptime(Mac.process(Mac.info())) }
 priv fn dict() -> Obj needs { Mac } { Mac.dict(Mac.dictionary()) }
@@ -109,7 +120,7 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        provide { Mac, Screen, Devices, Writer, Stream, std.Unsafe } {
+        provide { Mac, Screen, Devices, Writer, Stream, Input, std.Unsafe } {
             let pool = Mac.pool()
             defer Mac.pop(pool)
             let _ = Mac.policy(Mac.shared(Mac.app()), 2)

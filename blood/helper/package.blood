@@ -20,7 +20,9 @@ Package {
             "markAsFinished", "isReadyForMoreMediaData", "appendSampleBuffer:", "kVT*",
             "initWithFilter:configuration:delegate:", "addStreamOutput:type:sampleHandlerQueue:error:",
             "setCapturesAudio:", "setSampleRate:", "setChannelCount:", "setCaptureMicrophone:",
-            "setMicrophoneCaptureDeviceID:"]
+            "setMicrophoneCaptureDeviceID:", "TIS*", "LMGetKbdType", "UCKeyTranslate",
+            "IsSecureEventInputEnabled", "kTIS*", "kCF*", "dataWithLength:", "mutableBytes",
+            "data", "appendBytes:length:", "length", "offset", "paused", "done"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]
