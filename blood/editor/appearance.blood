@@ -139,7 +139,7 @@ fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
             }
         }
         v.row("custom", ui.Box { gap: 8.0, align: .Center }) { v =>
-            v.field("hex", "Hex", s.hex, ui.FieldSpec { w: .Fixed(120.0) }) { move value => .Hex(move value) }
+            v.field("hex", "Hex", s.hex, ui.FieldSpec { w: .Fixed(120.0), style: field_style(mut v) }) { move value => .Hex(move value) }
             pill(mut v, "done", "Done", true, .CloseColor)
         }
     }
@@ -262,11 +262,11 @@ fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
                             let rh = p.h.to_f32() * k
                             at(mut v, "shape", (42.0 - rw) / 2.0, (38.0 - rh) / 2.0, rw, rh, v.style(ui.Style { radius: 3.0, bg: .Some(if on { blood() } else { hue(0x573A40, 1.0) }) })) { _ => {} }
                             v.col("ratio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
-                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, bone(), 9.0, ui.FACE_SEMIBOLD))
+                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, bone(), 9.0, typeface.SEMIBOLD))
                             }
                         }
-                        v.text("name", p.label, type_of(mut v, bone(), 11.5, ui.FACE_SEMIBOLD))
-                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, dust(), 10.0, ui.FACE_REGULAR))
+                        v.text("name", p.label, type_of(mut v, bone(), 11.5, typeface.SEMIBOLD))
+                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, dust(), 10.0, typeface.REGULAR))
                     }
                     hit(mut v, "pick", "${p.group} ${p.label}", 11.0, .CanvasPreset(i))
                 }

@@ -40,7 +40,7 @@ priv fn dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                     v.col("label", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
                         let near = v.spring("near", if s.panel == p { 1.0 } else { 0.0 }, ui.motion.SNAP)
                         let size: f32 = if cell < 78.0 { 11.0 } else { 13.0 }
-                        v.text("t", title, type_of(mut v, ui.Color.mix_srgb(dust(), bone(), ui.clamp01(near)), size, ui.FACE_SEMIBOLD))
+                        v.text("t", title, type_of(mut v, ui.Color.mix_srgb(dust(), bone(), ui.clamp01(near)), size, typeface.SEMIBOLD))
                     }
                     hit(mut v, "b", title, 16.0, .Panel(p))
                 }
@@ -184,7 +184,7 @@ priv fn workspace(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
                 v.row("tools", ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 2.0), align: .Center, gap: 6.0 }) { v =>
-                    v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, ui.FACE_SEMIBOLD))
+                    v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, typeface.SEMIBOLD))
                     pill(mut v, "crop", "Crop", false, .Crop)
                     pill(mut v, "remove", "Delete capture", false, .Confirm(.Delete))
                     if s.project.source.kind is .Screenshot {

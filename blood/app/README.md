@@ -1,5 +1,7 @@
 # Blood Studio desktop
 
+The native interface uses [Allo 1.2.5](https://allo.joshpuckett.me/) by Josh Puckett for sans-serif text. Regular, Medium, SemiBold and Bold are bundled unmodified from the [official release](https://allo.joshpuckett.me/downloads/Allo-1.2.5.zip) under the [SIL Open Font License](../../assets/fonts/allo/OFL.txt). No system font installation is needed. Monospaced readouts and the fonts saved in capture projects are independent of the interface.
+
 Run from the workspace root using Blood 0.0.22:
 
 ```sh

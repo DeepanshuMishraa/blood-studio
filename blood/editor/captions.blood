@@ -99,7 +99,7 @@ priv fn transcript_view(s: Model, mut v: ui.View<Msg>) {
     if s.captions.draft is .Some(draft) {
         note(mut v, "Words you keep stay in time.")
         note(mut v, "Changed words replace the original words.")
-        v.field("transcript", "Edit transcript", draft, ui.FieldSpec { h: .Fixed(100.0) }) { move text => .Caption(.Draft(move text)) }
+        v.field("transcript", "Edit transcript", draft, ui.FieldSpec { h: .Fixed(100.0), style: field_style(mut v) }) { move text => .Caption(.Draft(move text)) }
         v.row("actions", ui.Box { gap: 6.0 }) { v =>
             pill(mut v, "cancel", "Cancel", false, .Caption(.Cancel))
             pill(mut v, "save", "Save", true, .Caption(.Save))
@@ -112,7 +112,7 @@ priv fn transcript_view(s: Model, mut v: ui.View<Msg>) {
     }
     pill(mut v, "again", "Transcribe again", false, .Host(.Transcribe))
     pill(mut v, "delete", "Delete transcript", false, .CaptionLook(.Delete))
-    v.field("search", "Search", s.captions.query, ui.FieldSpec {}) { move q => .Caption(.Query(move q)) }
+    v.field("search", "Search", s.captions.query, ui.FieldSpec { style: field_style(mut v) }) { move q => .Caption(.Query(move q)) }
     let filtered = !s.captions.query.trim().is_empty()
     let count = if filtered { s.captions.matches.len() } else { t.words.len() }
     let first = s.captions.page * 36
@@ -137,7 +137,7 @@ priv fn transcript_view(s: Model, mut v: ui.View<Msg>) {
             pill(mut v, "${index}", "${fmt_time(pos)}    ${word}", live, .Seek(pos))
         } else {
             v.stack_at("cut", index, ui.Box { w: .Fill, h: .Fixed(20.0) }) { v =>
-                let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                let font = ui.Font.sized(13.0, typeface.MEDIUM)
                 let width = v.measure_text(word, font)
                 note(mut v, word)
                 v.canvas("strike", ui.Size { w: width, h: 20.0 }) { mut g, _ =>
@@ -153,7 +153,7 @@ priv fn sample(mut v: ui.View<Msg>, style: cue.CaptionStyle, time: f64) {
     let index = std.num.min((time.rem_euclid(2.4) / 0.6).to_u64(), 2)
     let size = (style.size * 0.4).clamp(13.0, 26.0)
     let bg = if style.backdrop is .Some(b) { hue(b.color.u32(), b.opacity / 100.0) } else { ui.Color.clear() }
-    let face = match style.font { .Bold => ui.FACE_BOLD, .Mono => ui.FACE_MONO, _ => ui.FACE_MEDIUM }
+    let face = match style.font { .Bold => typeface.BOLD, .Mono => ui.FACE_MONO, _ => typeface.MEDIUM }
     v.row("sample", ui.Box { h: .Fixed(58.0), gap: size * 0.28, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: size * 0.3, clip_children: true }) }) { v =>
         for i in 0..3 {
             if style.reveal is .Word && i > index { continue }
@@ -221,7 +221,7 @@ priv fn style_view(s: Model, mut v: ui.View<Msg>, w: f32) {
     }
     note(mut v, "Position")
     grid(s, mut v, .Captions, w)
-    v.field("name", "Style name", s.captions.name, ui.FieldSpec {}) { move name => .Caption(.StyleName(move name)) }
+    v.field("name", "Style name", s.captions.name, ui.FieldSpec { style: field_style(mut v) }) { move name => .Caption(.StyleName(move name)) }
     pill(mut v, "save", "Save", true, .Caption(.SaveStyle))
 }
 

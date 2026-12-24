@@ -56,7 +56,7 @@ fn confirm_view(s: Model, mut v: ui.View<Msg>, c: Confirmation) {
         let st = ui.Style { bg: .Some(plate()), radius: 22.0, pad: ui.Insets.all(22.0), animate: true, fade_enter: true, enter_dy: 28.0 }
         v.col("card", ui.Box { w: .Fixed(530.0), h: .Hug, gap: 14.0, style: v.style(st) }) { v =>
             let title = if deleting { "Delete “${s.project.name}”?" } else { "Annotations will be applied" }
-            v.text("title", title, type_of(mut v, bone(), 20.0, ui.FACE_SEMIBOLD))
+            v.text("title", title, type_of(mut v, bone(), 20.0, typeface.SEMIBOLD))
             if deleting {
                 note(mut v, "The capture and all of its edits are removed from your library.")
                 note(mut v, "This can't be undone.")

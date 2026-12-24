@@ -129,7 +129,7 @@ priv fn vial(mut v: ui.View<Msg>, fraction: f32, w: f32) {
             }
         }
         v.col("value", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
-            v.text("percent", "${(fraction * 100.0).to_u32()}%", type_of(mut v, bone(), 15.0, ui.FACE_BOLD))
+            v.text("percent", "${(fraction * 100.0).to_u32()}%", type_of(mut v, bone(), 15.0, typeface.BOLD))
         }
     }
 }
@@ -155,7 +155,7 @@ fn export_sheet(s: Model, mut v: ui.View<Msg>, amount: f32) {
                         .Done => if s.export_options.clipboard { "Copied to clipboard" } else { "Exported" }
                         _ => "Export"
                     }
-                    v.text("title", title, type_of(mut v, bone(), 22.0, ui.FACE_BOLD))
+                    v.text("title", title, type_of(mut v, bone(), 22.0, typeface.BOLD))
                     match s.export_ui {
                         .Settings => settings(s, mut v)
                         .Running { done, total, bytes, remaining, .. } => {
