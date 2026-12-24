@@ -1,0 +1,152 @@
+namespace app
+
+@derive(Copy, Eq)
+priv enum Mark { Search, Library, Settings, Record, Image, Film, Sort, Play }
+
+priv fn glyph(mut v: ui.View<Msg>, mark: Mark, ink: ui.Color, phase: f32 = 0.0) {
+    v.canvas("glyph", ui.Size { w: 20.0, h: 20.0 }) { g, _ =>
+        let pen = thread(1.6, ink)
+        match mark {
+            .Search => {
+                g.arc(pt(8.5, 8.5), 5.9, 0.0, 6.284, pen)
+                g.line(pt(12.9, 12.9), pt(17.2 + phase, 17.2 + phase), pen)
+            }
+            .Library => {
+                g.line(pt(2.0, 4.0), pt(7.0, 4.0), pen)
+                g.line(pt(7.0, 4.0), pt(9.0, 6.0), pen)
+                g.line(pt(9.0, 6.0), pt(17.0, 6.0), pen)
+                g.line(pt(17.0, 6.0), pt(17.0, 9.0), pen)
+                g.line(pt(2.0, 4.0), pt(2.0, 16.0), pen)
+                g.line(pt(2.0, 16.0), pt(16.0, 16.0), pen)
+                let y = 9.0 - 1.5 * phase
+                g.line(pt(16.0, 16.0), pt(18.5, y), pen)
+                g.line(pt(18.5, y), pt(5.0, y), pen)
+                g.line(pt(5.0, y), pt(2.0, 16.0), pen)
+            }
+            .Settings => {
+                for i in 0..2 {
+                    let y = 6.0 + i.to_f32() * 8.0
+                    let x = if i == 0 { 7.0 + phase * 4.0 } else { 13.0 - phase * 4.0 }
+                    g.line(pt(2.0, y), pt(x - 2.5, y), pen)
+                    g.line(pt(x + 2.5, y), pt(18.0, y), pen)
+                    g.arc(pt(x, y), 2.3, 0.0, 6.284, pen)
+                }
+            }
+            .Record => {
+                g.arc(pt(10.0, 10.0), 7.5, 0.0, 6.284, thread(1.5, ink))
+                g.line(pt(10.0, 10.0), pt(10.01, 10.0), thread(7.5 + 2.0 * phase, ink))
+            }
+            .Sort => {
+                let y = 4.5 + 11.0 * phase
+                g.line(pt(2.0, 4.5), pt(17.0, 4.5), pen)
+                g.line(pt(2.0, 10.0), pt(12.0, 10.0), pen)
+                g.line(pt(2.0, 15.5), pt(7.0, 15.5), pen)
+                g.line(pt(17.0, y), pt(17.01, y), thread(3.6, ink))
+            }
+            .Play => g.tri(pt(5.5, 2.5), pt(17.5, 10.0), pt(5.5, 17.5), ink, ink, ink, 0)
+            .Image | .Film => {
+                let left = 2.5
+                let right = if mark is .Film { 13.0 } else { 17.5 }
+                let thin = thread(1.35, ink)
+                g.line(pt(left, 4.0), pt(right, 4.0), thin)
+                g.line(pt(left, 4.0), pt(left, 16.0), thin)
+                g.line(pt(left, 16.0), pt(right, 16.0), thin)
+                g.line(pt(right, 4.0), pt(right, 16.0), thin)
+                if mark is .Film {
+                    g.line(pt(right, 9.0), pt(18.0, 6.0), thin)
+                    g.line(pt(18.0, 6.0), pt(18.0, 14.0), thin)
+                    g.line(pt(18.0, 14.0), pt(right, 11.0), thin)
+                } else {
+                    g.line(pt(left, 14.0), pt(7.5, 9.5), thin)
+                    g.line(pt(7.5, 9.5), pt(14.0, 16.0), thin)
+                    g.line(pt(13.3, 8.0), pt(13.31, 8.0), thread(2.5, ink))
+                }
+            }
+        }
+    }
+}
+
+priv fn logotype(mut v: ui.View<Msg>, p: Palette) {
+    v.row("wordmark", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { v =>
+        let near = v.spring("near", if v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, LIFT)
+        v.canvas("pulse", ui.Size { w: 34.0, h: 34.0 }) { g, _ =>
+            let bars: [f32; 5] = [4.25, 9.0, 13.0, 9.0, 4.25]
+            for i in 0..5 {
+                let h = bars[i] + near * (if i % 2 == 0 { 1.8 } else { -3.2 })
+                let x = 5.0 + 6.0 * i.to_f32()
+                let shade = ui.Color.mix_srgb(hue(0xff424b), hue(0xe20e35), i.to_f32() / 4.0)
+                g.line(pt(x + h * 0.25, 17.0 - h), pt(x - h * 0.25, 17.0 + h), thread(4.4, shade))
+            }
+        }
+        v.text("title", "Blood Studio", type_of(mut v, p.text, 18.0, ui.FACE_BOLD))
+    }
+}
+
+priv fn tool_button(mut v: ui.View<Msg>, p: Palette, key: str, mark: Mark, label: str, w: f32, move action: Msg, compact: bool = false) {
+    let record = mark is .Record
+    let fg = if record { p.on_signal } else { p.text }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(38.0) }) { v =>
+        let over = v.hover_within(v.scope_id())
+        let progress = v.spring("hot", if over { 1.0 } else { 0.0 }, LIFT)
+        let q = ui.clamp01(progress)
+        let bg = if record { hue(p.signal) } else { ui.Color.mix_srgb(hue(p.plate), hue(p.key), q) }
+        let surface = ui.Style { radius: 11.0, bg: .Some(bg), border_w: 1.0,
+            border: .Some(hue(fg, if record { 0.16 } else { 0.085 + q * 0.10 })) }
+        if record {
+            surface.gradient = .Some(ui.Gradient {
+                from: ui.Color.mix_srgb(hue(0xff3349), hue(0xff4b59), q), to: hue(0xcf0d28), vertical: true
+            })
+            surface.shadow_alpha = 0.20 + 0.14 * q
+            surface.shadow_blur = 12.0 + q * 5.0
+            surface.shadow_dy = 4.0
+        }
+        v.row("face", ui.Box { h: .Fill, gap: 8.0, style: v.style(surface), align: .Center, justify: .Center }) { v =>
+            let ink = if record { hue(fg) } else { ui.Color.mix_srgb(hue(p.muted), hue(fg), q) }
+            glyph(mut v, mark, ink, progress)
+            if !compact {
+                v.text("label", label, type_of(mut v, if mark is .Search { p.muted } else { fg }, 13.0, ui.FACE_SEMIBOLD))
+                if mark is .Search {
+                    v.rect("space", ui.Box { w: .Fixed(8.0) })
+                    v.row("key", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.075)), radius: 5.0 }) }) { v =>
+                        v.text("keycap", if std.os.target() is .MacOs { "⌘K" } else { "Ctrl K" }, type_of(mut v, p.muted, 11.0))
+                    }
+                }
+            }
+        }
+        bare(mut v, "action", label, move action)
+    }
+}
+
+priv fn library_toolbar(mut v: ui.View<Msg>, p: Palette) {
+    let compact = v.width() < 970.0
+    v.row("toolbar", ui.Box { gap: 10.0, align: .Center }) { v =>
+        logotype(mut v, p)
+        v.rect("space", ui.Box { w: .Fill })
+        tool_button(mut v, p, "search", .Search, "Search captures", if compact { 40.0 } else { 220.0 }, .Search, compact)
+        tool_button(mut v, p, "choose", .Library, "Open library", 40.0, .ChooseLibrary, true)
+        tool_button(mut v, p, "settings", .Settings, "Settings", 40.0, .Settings, true)
+        tool_button(mut v, p, "capture", .Record, "New capture", 144.0, .Capture)
+    }
+}
+
+priv fn empty_art(mut v: ui.View<Msg>, p: Palette) {
+    v.stack("arrange", ui.Box { w: .Fixed(252.0), h: .Fixed(132.0) }) { v =>
+        let near = v.spring("stack", if v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, GROW)
+        for i in 0..3 {
+            let x = if i == 0 { 17.0 - near * 12.0 } else if i == 1 { 109.0 + near * 12.0 } else { 63.0 }
+            let y = if i == 2 { 30.0 - 10.0 * near } else { 20.0 + 10.0 * near }
+            let st = ui.Style { bg: .Some(hue(p.key)), radius: 14.0, shadow_alpha: 0.25, shadow_blur: 18.0,
+                shadow_dy: 6.0, border_w: 1.0, border: .Some(hue(p.text, 0.125)) }
+            if i == 2 { st.gradient = .Some(ui.Gradient { from: hue(0xf33342), to: hue(0xb50425), vertical: true }) }
+            at(mut v, "sheet-$i", x, y, 126.0, 82.0, v.style(st)) { v =>
+                if i == 2 {
+                    v.canvas("signal", ui.Size { w: 126.0, h: 82.0 }) { g, _ =>
+                        g.arc(pt(63.0, 41.0), 19.0 + 3.0 * near, 0.0, 6.284, thread(3.0, hue(0xffffff)))
+                        g.line(pt(63.0, 41.0), pt(63.01, 41.0), thread(19.0, hue(0xffffff)))
+                    }
+                }
+            }
+        }
+        bare(mut v, "first", "New capture", .Capture)
+    }
+}
