@@ -98,3 +98,45 @@ test "all editor drawers declare real project controls" {
         assert v.node_count() > 60
     }
 }
+
+test "editing selected video and music clips supports custom speeds and split" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.select(.Segment(0))
+    on(mut s, .Menu, mut cmds)
+    on(mut s, .SpeedInput("0x"), mut cmds)
+    on(mut s, .Clip(.Custom), mut cmds)
+    assert s.menu && !s.notice.is_empty() && s.speed() == 1.0
+    on(mut s, .SpeedInput("1.5x"), mut cmds)
+    on(mut s, .Clip(.Custom), mut cmds)
+    assert !s.menu && s.speed() == 1.5 && s.duration() == 16.0
+    s.set_music("track.wav")
+    s.select(.Music(0))
+    s.seek(3.0)
+    on(mut s, .Clip(.SplitMusic), mut cmds)
+    let .Some(m) = s.project.audio.music else { assert false; return }
+    assert m.clips.len() == 2 && m.clips[1].offset == 3.0
+    on(mut s, .Clip(.FullLength), mut cmds)
+    on(mut s, .Delete, mut cmds)
+    assert s.project.audio.music is .None
+}
+
+test "pasting copies framing but keeps block timing" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = s.add_zoom(1.0)
+    on(mut s, .Keyframed, mut cmds)
+    on(mut s, .Clip(.Copy), mut cmds)
+    let _ = s.add_zoom(3.0)
+    let start = s.project.zoom.blocks[1].start
+    on(mut s, .Clip(.Paste), mut cmds)
+    assert s.project.zoom.blocks[1].start == start
+    assert s.project.zoom.blocks[1].to == s.project.zoom.blocks[0].to
+    on(mut s, .Clip(.DisableAll), mut cmds)
+    assert s.project.zoom.blocks[0].disabled && s.project.zoom.blocks[1].disabled
+    on(mut s, .Clip(.Restore), mut cmds)
+    assert s.project.zoom.blocks.len() == 2
+    s.clicks = .Some([5.0, 5.5])
+    on(mut s, .Clip(.Restore), mut cmds)
+    assert s.project.zoom.blocks.len() == 1 && s.project.zoom.blocks[0].start == 4.3
+}
