@@ -1,0 +1,42 @@
+namespace device.glb
+
+test "meshopt vertex streams use the tail predictor and wrap deltas by component" {
+    let out = Vec.filled<u8>(8, 0)
+    let data = Vec.filled<u8>(41, 0)
+    data[0] = 0xa0
+    data[1] = 1
+    data[2] = 0x60
+    data[37] = 0
+    data[38] = 10
+    data[39] = 20
+    data[40] = 30
+    decode_vertices(data, 2, 4, mut out)?
+    assert out == [255, 10, 20, 30, 0, 10, 20, 30]
+    let v1 = Vec.filled<u8>(26, 0)
+    v1[0] = 0xa1
+    v1[1] = 0xaa
+    v1[21] = 13
+    v1[25] = 1
+    decode_vertices(v1, 2, 4, mut out)?
+    assert out == [13, 0, 0, 0, 13, 0, 0, 0]
+}
+
+test "meshopt triangle edges and dual-baseline index sequences" {
+    let out = Vec.filled<u8>(12, 0)
+    let data = Vec.filled<u8>(19, 0)
+    data[0] = 0xe1
+    data[1] = 0xf0
+    decode_triangles(data, 6, 2, mut out)?
+    assert out == [0, 0, 1, 0, 2, 0, 0, 0, 2, 0, 3, 0]
+    decode_sequence(b"\xd1\x08\x05\x02\x00\x00\x00\x00", 3, 4, mut out)?
+    assert out == [2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    assert (try decode_triangles(b"\xe1", 6, 2, mut out)).is_err()
+}
+
+namespace device
+
+test "ease settles at both ends" {
+    assert ease(0.0) == 0.0
+    assert ease(1.0) == 1.0
+    assert (ease(0.5) - 0.5).abs() < 1e-6
+}

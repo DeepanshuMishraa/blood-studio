@@ -1,0 +1,45 @@
+namespace render
+
+@derive(Copy)
+priv struct Tap { a: u64, b: u64, mix: f32 }
+
+priv fn mask_tap(i: u64, size: u64, n: u64) -> Tap {
+    let x = (i.to_f32() + 0.5) / size.to_f32() * n.to_f32() - 0.5
+    let x0 = x.floor()
+    Tap { a: std.num.min(x0.to_u64(), n - 1), b: std.num.min((x0 + 1.0).to_u64(), n - 1), mix: x - x0 }
+}
+
+@inline
+priv fn mask_row(row: [u8], t: Tap) -> f32 {
+    let a = row[t.a].to_f32()
+    a + (row[t.b].to_f32() - a) * t.mix
+}
+
+/// Bilinear sampling at pixel centres, followed by smoothstep through the inset edge.
+/// The input is premultiplied, so coverage multiplies all four channels.
+priv fn apply_matte(mut rgba: [u8], size: (u32, u32), mask: [u8], mask_size: (u32, u32), softness: f32, inset: f32) -> bool {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let (mw, mh) = (mask_size.0.to_u64(), mask_size.1.to_u64())
+    if mw == 0 || mh == 0 || mw * mh > mask.len() || w * h > rgba.len() / 4 { return false }
+    let lo = (0.35 + inset / 100.0 * 0.4).clamp(0.0, 0.95)
+    let width = (0.04 + softness / 100.0 * 0.5).clamp(0.02, 0.6)
+    let first = lo - width / 2.0
+    let last = lo + width / 2.0
+    let cols = Vec.with_capacity<Tap>(w)
+    for x in 0..w { cols.push(mask_tap(x, w, mw)) }
+    for y in 0..h {
+        let row = mask_tap(y, h, mh)
+        let top = mask[row.a * mw..(row.a + 1) * mw]
+        let bot = mask[row.b * mw..(row.b + 1) * mw]
+        for x in 0..w {
+            let a = mask_row(top, cols[x])
+            let b = mask_row(bot, cols[x])
+            let v = (a + (b - a) * row.mix) / 255.0
+            let t = ((v - first) / (last - first)).clamp(0.0, 1.0)
+            let alpha = t * t * (3.0 - 2.0 * t)
+            let i = (y * w + x) * 4
+            for c in 0..4 { rgba[i + c] = (rgba[i + c].to_f32() * alpha).to_u8() }
+        }
+    }
+    true
+}

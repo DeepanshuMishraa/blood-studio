@@ -1,0 +1,46 @@
+namespace render
+
+test "following_zoom_on_a_window_never_doubles_back" {
+    let last: f32 = 0.0
+    for i in 0..=200 {
+        let z: f32 = 1.0 + i.to_f32() * 0.01
+        let t = axis(0.0, 1600.0, 500.0, 600.0, .Some(560.0), false, z, (z - 1.0).min(1.0)).pan
+        assert t >= last - 0.001
+        last = t
+    }
+    assert last > 0.0
+}
+
+test "zoom_on_a_window_starts_from_rest" {
+    for place in [false, true] {
+        let x = axis(0.0, 1600.0, 500.0, 600.0, .Some(560.0), place, 1.001, 0.001)
+        let y = axis(0.0, 900.0, 50.0, 800.0, .Some(450.0), place, 1.001, 0.001)
+        assert x.pan.abs() < 1.0 && y.pan.abs() < 1.0
+    }
+}
+
+test "zoomed_background_always_covers_the_area" {
+    let zooms: [f32; 5] = [1.05, 1.2, 1.5, 2.0, 3.0]
+    for z in zooms {
+        let x = backdrop_axis(axis(0.0, 1600.0, 500.0, 600.0, .Some(500.0), true, z, 1.0), 0.0, 1600.0)
+        let y = backdrop_axis(axis(0.0, 900.0, 50.0, 800.0, .Some(50.0), true, z, 1.0), 0.0, 900.0)
+        assert projected(x, 0.0) <= 0.001 && projected(y, 0.0) <= 0.001
+        assert projected(x, 0.0) + x.z * 1600.0 >= 1599.999
+        assert projected(y, 0.0) + y.z * 900.0 >= 899.999
+    }
+}
+
+test "flush edges cover rounding gaps and do not discard overscan" {
+    let (x, w) = flush_edge(31.0, 959.5, 0.0, 960.0)
+    assert x == -2.0 && w == 964.0
+    let (p, span) = flush_edge(-140.0, 1100.0, 0.0, 960.0)
+    assert p == -140.0 && span == 1100.0
+}
+
+test "tilt shrinks the far edge" {
+    let q = rotate_quad(480.0, 270.0, cue.Rotation3d { y: 30.0, ..cue.NO_ROTATION })
+    assert q[0].1 < 0.0 && q[1].1 > 0.0
+    assert q[2].1 < 270.0 && q[3].1 > 270.0
+    let flat = rotate_quad(480.0, 270.0, cue.NO_ROTATION)
+    assert flat[0].0 == 0.0 && flat[2].1 == 270.0
+}
