@@ -105,71 +105,72 @@ priv fn scan(mut lib: Library) -> bool needs { std.sys.Fs, std.sys.Clock } fails
 }
 
 priv fn draw_card(c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
-    let h = width * 0.625
+    let h = (width * 0.5625).round()
     let over = v.hover_within(v.scope_id())
     let up = v.spring("lift", if over { 1.0 } else { 0.0 }, LIFT)
-    let st = v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 16.0, clip_children: true, border: .Some(hue(p.text, 0.12 + 0.7 * ui.clamp01(up))),
-        border_w: 1.0, shadow_alpha: 0.35, shadow_blur: 10.0 + 24.0 * up, shadow_dy: 4.0 + 8.0 * up })
+    let q = ui.clamp01(up)
+    let st = v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 14.0 - 3.0 * q, clip_children: true, border: .Some(hue(p.text, 0.05 + 0.55 * q)),
+        border_w: 1.0, shadow_alpha: 0.16 + 0.18 * q, shadow_blur: 10.0 + 18.0 * q, shadow_dy: 4.0 + 6.0 * q,
+        fade_enter: true, enter_dy: 10.0, transition: .Curve(GROW.enter) })
     v.stack("picture", ui.Box { w: .Fixed(width), h: .Fixed(h), style: st }) { v =>
         if !c.image.is_none() { v.image("image", ui.Size { w: width, h }, c.image) }
         else {
             v.col("placeholder", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                v.text("kind", if c.duration.is_some() { "Recording" } else { "Still" }, type_of(mut v, p.muted))
+                glyph(mut v, if c.duration.is_some() { .Film } else { .Image }, hue(p.muted))
             }
         }
         if c.duration is .Some(d) {
-            at(mut v, "length", 10.0, h - 34.0, 76.0, 24.0, v.style(ui.Style { bg: .Some(hue(0, 0.58)), radius: 12.0 })) { v =>
-                v.row("duration", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { v =>
-                    v.rect("lamp", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(hue(p.signal)) }) })
+            at(mut v, "length", 10.0, h - 36.0 - 3.0 * up, if d < 3600.0 { 76.0 } else { 100.0 }, 26.0, v.style(ui.Style { bg: .Some(hue(0, 0.68)), radius: 8.0 })) { v =>
+                v.row("duration", ui.Box { h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { v =>
+                    glyph(mut v, .Play, hue(0xffffff))
                     v.text("time", core.format_duration(d), type_of(mut v, 0xffffff, 11.5, ui.FACE_TABULAR_MONO))
                 }
             }
         }
         bare(mut v, "open", c.name, .Open(c.dir.clone()))
         if over {
-            at(mut v, "options", width - 43.0, 8.0, 34.0, 30.0, ui.StyleId.none()) { v =>
+            at(mut v, "options", width - 43.0, 3.0 + 6.0 * up, 34.0, 30.0, ui.StyleId.none()) { v =>
                 v.button_box("more", "…", .Fill, .Fill, v.style(ui.Style { bg: .Some(hue(0, 0.63)), radius: 15.0,
                     color: .Some(hue(0xffffff)), text_align: .Some(.Center), pad: ui.Insets.xy(0.0, 5.0), fade_enter: true }), .More(c.dir.clone()))
             }
         }
     }
     v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { v =>
-        v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text, 14.0))
+        glyph(mut v, if c.duration.is_some() { .Film } else { .Image }, ui.Color.mix_srgb(hue(p.muted), hue(p.danger), q))
+        v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text, 14.0, ui.FACE_SEMIBOLD))
         v.text("time", c.time, type_of(mut v, p.muted, 12.0, ui.FACE_TABULAR_MONO))
     }
 }
 
 priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
-    let width = (v.width() - 84.0).max(240.0)
-    let cols = std.num.clamp((width / 240.0).to_u64(), 2, 6)
+    let margin = if v.width() < 970.0 { 26.0 } else { 42.0 }
+    let width = (v.width() - 2.0 * margin).max(240.0)
+    let cols = std.num.clamp((width / 246.0).to_u64(), 2, 6)
     let card_width = (width + 20.0) / cols.to_f32() - 20.0
     v.key(.Char('k'), ui.Mods { cmd: true }, .Search)
     v.key(.Char('o'), ui.Mods { cmd: true }, .ChooseLibrary)
-    v.col("library", ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.xy(42.0, 24.0), style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
-        v.row("toolbar", ui.Box { gap: 10.0, align: .Center }) { v =>
-            v.text_box("location", lib.root, .Fill, .Fixed(24.0), type_of(mut v, p.muted, 12.0))
-            button(mut v, p, "choose", "Open library…", .ChooseLibrary)
-            button(mut v, p, "search", if std.os.target() is .MacOs { "Search captures   ⌘K" } else { "Search captures   Ctrl K" }, .Search)
-            button(mut v, p, "settings", "Settings", .Settings)
-            button(mut v, p, "capture", "+ New Capture", .Capture, true)
-        }
+    v.col("library", ui.Box { h: .Fill, gap: 23.0, pad: ui.Insets.xy(margin, 24.0), style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+        library_toolbar(mut v, p)
+        v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.085)) }) })
         v.row("header", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
-            v.text("heading", "Captures", type_of(mut v, p.text, 38.0, ui.FACE_BOLD))
+            v.text("heading", "Captures", type_of(mut v, p.text, 34.0, ui.FACE_BOLD))
             if !lib.cards.is_empty() {
                 let stills: u64 = 0
                 for c in lib.cards { if c.duration.is_none() { stills += 1 } }
                 v.row("filters", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { v =>
-                    button(mut v, p, "sort", if lib.oldest { "Oldest first ↑" } else { "Newest first ↓" }, .Sort)
                     let labels: [str; 3] = ["All  ${lib.cards.len()}", "Stills  $stills", "Recordings  ${lib.cards.len() - stills}"]
-                    tabs(mut v, p, "kinds", labels, lib.kind, 112.0) { i => .Kind(i) }
+                    tabs(mut v, p, "kinds", labels, lib.kind, 110.0) { i => .Kind(i) }
+                    tool_button(mut v, p, "sort", .Sort, if lib.oldest { "Oldest first" } else { "Newest first" }, 136.0, .Sort)
                 }
             }
         }
         let rows = sheet_rows(lib.cards, order(lib, false), cols, lib.today)
         if lib.cards.is_empty() {
             v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
-                v.text("title", "The stage is empty.", type_of(mut v, p.text, 36.0, ui.FACE_BOLD))
-                v.text("hint", "Capture a still or a recording, or import one you already have.", type_of(mut v, p.muted, 15.0))
+                empty_art(mut v, p)
+                v.text("title", "No captures yet", type_of(mut v, p.text, 26.0, ui.FACE_BOLD))
+                v.text("hint", "Start a capture or open a library to see your work here.", type_of(mut v, p.muted, 15.0))
+                tool_button(mut v, p, "open", .Library, "Open library", 154.0, .ChooseLibrary)
             }
         } else if rows.is_empty() {
             v.text("none", if lib.kind == 1 { "No stills yet." } else { "No recordings yet." }, type_of(mut v, p.muted))
@@ -179,8 +180,13 @@ priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
                     v.row_ix(i, ui.Box { gap: 20.0, align: .Center }) { v =>
                         match rows[i] {
                             .Day { label, count } => {
-                                v.text("day", label, type_of(mut v, p.text, 17.0, ui.FACE_SEMIBOLD))
-                                v.text("count", "$count", type_of(mut v, p.muted, 13.0, ui.FACE_TABULAR_MONO))
+                                v.row("group", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { v =>
+                                    v.text("day", label, type_of(mut v, p.text, 16.0, ui.FACE_SEMIBOLD))
+                                    v.row("number", ui.Box { w: .Hug, pad: ui.Insets.xy(7.0, 3.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.07)), radius: 7.0 }) }) { v =>
+                                        v.text("count", "$count", type_of(mut v, p.muted, 11.0, ui.FACE_TABULAR_MONO))
+                                    }
+                                }
+                                v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.065)) }) })
                             }
                             .Cards(ids) => for id in ids {
                                 v.col_ix(id, ui.Box { w: .Fixed(card_width), gap: 9.0 }) { v => draw_card(lib.cards[id], mut v, p, card_width) }
