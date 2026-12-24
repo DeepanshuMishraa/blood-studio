@@ -141,6 +141,28 @@ test "zoom_scales_device_beyond_canvas" {
     assert sample(out, 5, 5)?.b == 255
 }
 
+test "placed_zoom_at_a_corner_reaches_that_corner" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = demo_project()
+        p.appearance.background.fill = .Color(cue.BLACK)
+        p.appearance.background.padding = 20.0
+        p.appearance.shadow.opacity = 0.0
+        let screen = solid(480, 270, 0x0000ff)?
+        let scene = cue.Scene.still()
+        scene.focus = .Some(cue.V2 { x: 0.0, y: 0.0 })
+        scene.aim = .Place
+        scene.zoom_amount = 1.0
+        scene.zoom = 2.0
+        let big = test_frame(p, screen, (480, 270), scene)?
+        assert sample(big, 2, 2)?.b == 255
+        assert sample(big, 470, 260)?.b == 255
+        scene.zoom = 1.2
+        let small = test_frame(p, screen, (480, 270), scene)?
+        assert sample(small, 2, 2)?.b == 255
+        assert sample(small, 470, 260)?.b == 0
+    }
+}
+
 test "rotation_leaves_background_visible_at_corners" {
     let p = demo_project()
     p.appearance.background.fill = .Color(cue.rgb(0x050505))
