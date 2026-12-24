@@ -1,0 +1,188 @@
+namespace gfx
+
+priv struct Contour { points: Vec<Point>, closed: bool = false }
+pub struct Path { priv contours: Vec<Contour> }
+pub struct PathBuilder { priv contours: Vec<Contour> }
+
+pub fn PathBuilder.new() -> PathBuilder { PathBuilder { contours: [] } }
+
+pub fn PathBuilder.move_to(mut b: PathBuilder, x: f32, y: f32) {
+    b.contours.push(Contour { points: [Point.from_xy(x, y)] })
+}
+
+priv fn active(mut b: PathBuilder) -> u64 {
+    if b.contours.is_empty() { b.move_to(0.0, 0.0) }
+    let i = b.contours.len() - 1
+    if b.contours[i].closed {
+        let p = b.contours[i].points[0]
+        b.move_to(p.x, p.y)
+    }
+    b.contours.len() - 1
+}
+
+pub fn PathBuilder.line_to(mut b: PathBuilder, x: f32, y: f32) {
+    let i = active(mut b)
+    b.contours[i].points.push(Point.from_xy(x, y))
+}
+
+pub fn PathBuilder.close(mut b: PathBuilder) {
+    if b.contours.is_empty() { return }
+    let i = b.contours.len() - 1
+    b.contours[i].closed = true
+}
+
+pub fn PathBuilder.finish(move b: PathBuilder) -> Option<Path> {
+    let contours = b.contours
+    contours.retain { c => c.points.len() > 1 }
+    if contours.is_empty() { return .None }
+    .Some(Path { contours })
+}
+
+pub fn PathBuilder.from_rect(r: R) -> Path {
+    Path { contours: [Contour { closed: true, points: [
+        Point.from_xy(r.x, r.y), Point.from_xy(r.x + r.w, r.y),
+        Point.from_xy(r.x + r.w, r.y + r.h), Point.from_xy(r.x, r.y + r.h)
+    ] }] }
+}
+
+/// tiny-skia advances monotonically down each curve in 16.16, rounding
+/// endpoints to 26.6 on a four-times supersampled grid before scanning.
+@derive(Copy)
+priv struct Steps { p: i64, d: i64, dd: i64, ddd: i64, shift: i64, next: i64 }
+
+priv fn Steps.step(mut s: Steps) -> f32 {
+    s.p += s.d >> s.shift
+    s.d += s.dd >> s.next
+    s.dd += s.ddd
+    (s.p >> 10).to_f32() / 256.0
+}
+
+priv fn fixed(v: f32) -> i64 { (v * 256.0).to_i32().to_i64() }
+
+priv fn subdivisions(dx: i64, dy: i64, cubic: bool) -> i64 {
+    let d = std.num.max(dx.abs(), dy.abs()) + (std.num.min(dx.abs(), dy.abs()) >> 1)
+    let bits = 64 - ((d + 16) >> 5).to_u64().leading_zeros()
+    let extra: i64 = if cubic { 1 } else { 0 }
+    std.num.clamp(bits.to_i64() / 2 + extra, 1, 6)
+}
+
+priv fn delta(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let u = ((8 * a - 15 * b + 6 * c + d) * 19) >> 9
+    let v = ((a + 6 * b - 15 * c + 8 * d) * 19) >> 9
+    std.num.max(u.abs(), v.abs())
+}
+
+priv fn cubic_steps(x0: i64, x1: i64, x2: i64, x3: i64, shift: i64) -> Steps {
+    let up = std.num.max(6, 10 - shift)
+    let b = (3 * (x1 - x0)) << up
+    let c = (3 * (x0 - x1 - x1 + x2)) << up
+    let d = (x3 + 3 * (x1 - x2) - x0) << up
+    let ddd = (3 * d) >> (shift - 1)
+    Steps { p: x0 << 10, d: b + (c >> shift) + (d >> (shift * 2)), dd: 2 * c + ddd,
+        ddd, shift: shift + up - 10, next: shift }
+}
+
+priv fn quad_steps(x0: i64, x1: i64, x2: i64, shift: i64) -> Steps {
+    let a = (x0 - 2 * x1 + x2) << 9
+    Steps { p: x0 << 10, d: ((x1 - x0) << 10) + (a >> shift), dd: a >> (shift - 1),
+        ddd: 0, shift: shift - 1, next: 0 }
+}
+
+priv fn flatten(mut points: Vec<Point>, control: Point, control2: Point, end: Point, cubic: bool) {
+    let start = points[points.len() - 1]
+    let reverse = start.y > end.y
+    let a = if reverse { end } else { start }
+    let b = if reverse { control2 } else { control }
+    let c = if reverse { control } else { control2 }
+    let d = if reverse { start } else { end }
+    let (x0, y0) = (fixed(a.x), fixed(a.y))
+    let (x1, y1) = (fixed(b.x), fixed(b.y))
+    let (x2, y2) = (fixed(c.x), fixed(c.y))
+    let (x3, y3) = (fixed(d.x), fixed(d.y))
+    let s = if cubic {
+        subdivisions(delta(x0, x1, x2, x3), delta(y0, y1, y2, y3), true)
+    } else {
+        subdivisions((2 * x1 - x0 - x3) >> 2, (2 * y1 - y0 - y3) >> 2, false)
+    }
+    let xs = if cubic { cubic_steps(x0, x1, x2, x3, s) } else { quad_steps(x0, x1, x3, s) }
+    let ys = if cubic { cubic_steps(y0, y1, y2, y3, s) } else { quad_steps(y0, y1, y3, s) }
+    let n: u64 = 1 << s.to_u64()
+    let begin = points.len()
+    for _ in 1..n { points.push(Point.from_xy(xs.step(), ys.step())) }
+    if reverse {
+        for i in 0..(n - 1) / 2 { points.swap(begin + i, begin + n - 2 - i) }
+    }
+    points.push(end)
+}
+
+pub fn PathBuilder.cubic_to(mut b: PathBuilder, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    let i = active(mut b)
+    flatten(mut b.contours[i].points, Point.from_xy(x1, y1), Point.from_xy(x2, y2), Point.from_xy(x, y), true)
+}
+
+pub fn PathBuilder.quad_to(mut b: PathBuilder, x1: f32, y1: f32, x: f32, y: f32) {
+    let i = active(mut b)
+    let c = Point.from_xy(x1, y1)
+    flatten(mut b.contours[i].points, c, c, Point.from_xy(x, y), false)
+}
+
+priv fn conic(mut path: PathBuilder, a: Point, b: Point, c: Point, weight: f32, level: u64) {
+    if level == 0 { path.quad_to(b.x, b.y, c.x, c.y); return }
+    let k = 1.0 / (1.0 + weight)
+    let x = weight * b.x
+    let y = weight * b.y
+    let ab = Point.from_xy((a.x + x) * k, (a.y + y) * k)
+    let bc = Point.from_xy((c.x + x) * k, (c.y + y) * k)
+    let mid = Point.from_xy((a.x + 2.0 * x + c.x) * k * 0.5, (a.y + 2.0 * y + c.y) * k * 0.5)
+    let w = (0.5 + weight * 0.5).sqrt()
+    conic(mut path, a, ab, mid, w, level - 1)
+    conic(mut path, mid, bc, c, w, level - 1)
+}
+
+pub fn PathBuilder.from_oval(r: R) -> Option<Path> {
+    let x = r.x + r.w
+    let y = r.y + r.h
+    let cx = r.x * 0.5 + x * 0.5
+    let cy = r.y * 0.5 + y * 0.5
+    let corners: [Point; 4] = [Point.from_xy(x, y), Point.from_xy(r.x, y), Point.from_xy(r.x, r.y), Point.from_xy(x, r.y)]
+    let ends: [Point; 4] = [Point.from_xy(cx, y), Point.from_xy(r.x, cy), Point.from_xy(cx, r.y), Point.from_xy(x, cy)]
+    let b = PathBuilder.new()
+    b.move_to(x, cy)
+    let weight: f32 = 0.7071067811865476
+    let k = (weight - 1.0) / (4.0 * (1.0 + weight))
+    let error = (r.w * r.w + r.h * r.h).sqrt() * 0.5 * k.abs()
+    let level: u64 = 0
+    while level < 4 && error > 0.25 { level += 1; error *= 0.25 }
+    for i in 0..4 { conic(mut b, ends[(i + 3) % 4], corners[i], ends[i], weight, std.num.max(1, level)) }
+    b.close()
+    PathBuilder.finish(move b)
+}
+
+pub fn PathBuilder.from_circle(x: f32, y: f32, r: f32) -> Option<Path> {
+    if r <= 0.0 || !r.is_finite() { return .None }
+    PathBuilder.from_oval(R.new(x - r, y - r, r * 2.0, r * 2.0))
+}
+
+pub fn ellipse_path(r: R) -> Option<Path> { PathBuilder.from_oval(r.skia()?) }
+
+pub fn rounded_rect_path(r: R, radius: f32) -> Option<Path> {
+    let rad = radius.clamp(0.0, r.w.min(r.h).max(0.0) / 2.0)
+    if rad < 0.5 { return .Some(PathBuilder.from_rect(r.skia()?)) }
+    let k = rad * 0.55228475
+    let x = r.x
+    let y = r.y
+    let right = x + r.w
+    let bottom = y + r.h
+    let b = PathBuilder.new()
+    b.move_to(x + rad, y)
+    b.line_to(right - rad, y)
+    b.cubic_to(right - rad + k, y, right, y + rad - k, right, y + rad)
+    b.line_to(right, bottom - rad)
+    b.cubic_to(right, bottom - rad + k, right - rad + k, bottom, right - rad, bottom)
+    b.line_to(x + rad, bottom)
+    b.cubic_to(x + rad - k, bottom, x, bottom - rad + k, x, bottom - rad)
+    b.line_to(x, y + rad)
+    b.cubic_to(x, y + rad - k, x + rad - k, y, x + rad, y)
+    b.close()
+    PathBuilder.finish(move b)
+}

@@ -1,0 +1,67 @@
+namespace render
+
+@derive(Copy, Eq)
+pub struct Panes { pub host: gfx.R, pub paired: gfx.R, pub paired_on_top: bool }
+
+pub fn content_aspect(p: cue.Project) -> f32 {
+    let crop = crop_or_full(p.appearance)
+    let w = std.num.max(p.source.width, 1).to_f32() * crop.w.max(0.01)
+    let h = std.num.max(p.source.height, 1).to_f32() * crop.h.max(0.01)
+    (w / h).clamp(0.1, 10.0)
+}
+
+pub fn drawn_aspect(p: cue.Project, look: cue.PairLook) -> f32 {
+    if look is .Shared { return content_aspect(p) }
+    let a = p.solo_canvas_aspect()
+    (std.num.max(a.w, 1).to_f32() / std.num.max(a.h, 1).to_f32()).clamp(0.1, 10.0)
+}
+
+priv fn sized(inner: gfx.R, pct: f32, aspect: f32, max_w: f32) -> (f32, f32) {
+    let h = inner.h * (pct / 100.0).min(1.0)
+    let w = (h * aspect).min(inner.w * max_w)
+    (w, w / aspect)
+}
+
+pub fn panes(pair: cue.Pair, canvas: (f32, f32), host_aspect: f32, pair_aspect: f32) -> Panes {
+    let (w, h) = canvas
+    let gap = pair.gap / 100.0 * w.min(h)
+    let margin = pair.margin / 100.0 * w.min(h)
+    let inner = gfx.R.new(margin, margin, (w - margin * 2.0).max(2.0), (h - margin * 2.0).max(2.0))
+    let (a1, a2) = if pair.swap { (pair_aspect, host_aspect) } else { (host_aspect, pair_aspect) }
+    let s1 = (-pair.balance / 100.0).exp2()
+    let s2 = (pair.balance / 100.0).exp2()
+    let along: f32 = match pair.align { .Start => 0.0, .Center => 0.5, .End => 1.0 }
+    let (first, second) = match pair.arrangement {
+        .Side => {
+            let (w1, w2) = (s1 * a1, s2 * a2)
+            let f = ((inner.w - gap).max(2.0) / (w1 + w2)).min(inner.h / s1.max(s2))
+            let band = f * s1.max(s2)
+            let x = inner.cx() - (f * (w1 + w2) + gap) / 2.0
+            let y = inner.cy() - band / 2.0
+            (gfx.R.new(x, y + (band - f * s1) * along, f * w1, f * s1),
+                gfx.R.new(x + f * w1 + gap, y + (band - f * s2) * along, f * w2, f * s2))
+        }
+        .Stack => {
+            let (h1, h2) = (s1 / a1, s2 / a2)
+            let f = ((inner.h - gap).max(2.0) / (h1 + h2)).min(inner.w / s1.max(s2))
+            let band = f * s1.max(s2)
+            let x = inner.cx() - band / 2.0
+            let y = inner.cy() - (f * (h1 + h2) + gap) / 2.0
+            (gfx.R.new(x + (band - f * s1) * along, y, f * s1, f * h1),
+                gfx.R.new(x + (band - f * s2) * along, y + f * h1 + gap, f * s2, f * h2))
+        }
+        .Front => {
+            let (pw, ph) = sized(inner, pair.size, a2, 0.9)
+            let x = inner.x + (inner.w - pw) * pair.place.x
+            let y = inner.y + (inner.h - ph) * pair.place.y
+            (inner.fit(a1), gfx.R.new(x, y, pw, ph))
+        }
+        .Cascade => {
+            let (w1, h1) = sized(inner, pair.size * s1, a1, 0.8)
+            let (w2, h2) = sized(inner, pair.size * s2, a2, 0.8)
+            (gfx.R.new(inner.x, inner.y, w1, h1), gfx.R.new(inner.x + inner.w - w2, inner.y + inner.h - h2, w2, h2))
+        }
+    }
+    let (host, paired) = if pair.swap { (second, first) } else { (first, second) }
+    Panes { host, paired, paired_on_top: if pair.arrangement is .Front { !pair.swap } else { !pair.host_on_top } }
+}
