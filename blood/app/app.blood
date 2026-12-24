@@ -8,7 +8,7 @@ pub enum Msg {
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
     Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
-    Record(RecordAction), Pulse
+    Record(RecordAction), Pulse, Pump
 }
 
 priv struct Document {
@@ -17,6 +17,7 @@ priv struct Document {
     model: editorui.Model
     saved: u64 = 0
     checked: bool = false
+    rendered: Option<FrameKey> = .None
 }
 
 pub struct App {
@@ -29,6 +30,7 @@ pub struct App {
     priv prefs: Preferences = Preferences {}
     priv bar: CaptureBar = CaptureBar {}
     priv hud: RecordingHud = RecordingHud {}
+    priv rendering: Option<u64> = .None
     priv error: str = ""
     priv location: str = ""
     priv choosing: bool = false
@@ -43,7 +45,9 @@ priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
 priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
     for d in s.documents { if d.dir == dir { return } }
     let project = core.load(dir) catch { e => { s.error = e.message; return } }
-    s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move project) })
+    let model = editorui.Model.open(move project)
+    model.captions.saved = s.settings.caption_styles.clone()
+    s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: move model })
     s.next_id += 1
 }
 
@@ -61,6 +65,7 @@ priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
 
 priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
     sh.on_quit(.Quit)
+    sh.every("pump", std.time.millis(if s.rendering.is_some() { 12 } else { 80 }), .Pump)
     if s.library_open {
         sh.window_with(.Library, "Blood Studio", ui.app.WindowSpec { kind: .Standard {
             initial_size: ui.app.Size.new(1180.0, 780.0), min: .Some(ui.app.Size.new(820.0, 480.0)) } })
@@ -198,16 +203,22 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Bar(action) => on_bar(mut s, move action, mut cmds)
         .Record(action) => s.hud.action = .Some(action)
         .Pulse => update_elapsed(mut s.hud)
+        .Pump => ()
         .Save(ix, revision) => for d in mut s.documents {
             if d.id == ix && revision == d.model.revision && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}." }
         }
         .Edit(ix, event) => for d in mut s.documents {
             if d.id != ix { continue }
             let revision = d.model.revision
+            let styles = d.model.captions.saved_revision
             let child = ui.Cmds.new<editorui.Msg>()
             editorui.on(mut d.model, move event, mut child)
             child.drain { move effect => cmds.push(effect.map(|move sub: editorui.Msg| -> Msg { .Edit(ix, move sub) })) }
             if d.model.revision != revision { cmds.after(std.time.millis(350), .Save(ix, d.model.revision)) }
+            if d.model.captions.saved_revision != styles {
+                s.settings.caption_styles = d.model.captions.saved.clone()
+                if (try s.settings.save()) is .Err(e) { d.model.toast(e.message) }
+            }
             if d.model.request is .Some(.Back) {
                 d.model.request = .None
                 s.library_open = true
@@ -292,7 +303,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         core.migrate()
         let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { core.root() }
@@ -307,19 +318,36 @@ pub fn main() -> u8 {
             else if args[0] == "--capture-bar" { open_bar(mut s.bar) }
             else { browse(mut s, args[0]) }
         }
+        let worker = preview.Previewer.new()
+        defer preview.Previewer.release(move worker)
+        let status: u8 = 0
+        scope {
+            let backend = fork { provide { std.sys.Env.Snapshot } { render_worker(worker) } }
+            status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native } {
+                run_windows(mut s, worker)
+            }
+            worker.stop()
+            std.tasks.Task.join_ok(move backend)
+        }
+        status
+    }
+}
+
+priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native } {
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
         let recording: Option<media.Recording> = .None
         defer close_recording(move recording)
+        let assets = gfx.Resources.new()
+        defer gfx.Resources.release(move assets)
         while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
             if runner.open_error_count() > 0 {
                 std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
                 return 2
             }
-            sync_images(mut runner, mut s)
+            sync_images(mut runner, mut s, worker, assets)
             if sync_recording(mut recording, mut s) { runner.invalidate_all(); runner.wake_now() }
         }
         0
-    }
 }
