@@ -1,0 +1,50 @@
+namespace render
+
+test "camera_backdrop_blur_matches_whole_canvas_blur" {
+    let .Some(cam) = gfx.Pixmap.new(64, 36) else { fail NotFound {} }
+    for i in 0..cam.px.len() / 4 {
+        cam.px[i * 4] = (i * 7 % 256).to_u8()
+        cam.px[i * 4 + 1] = (i * 13 % 256).to_u8()
+        cam.px[i * 4 + 2] = (i % 256).to_u8()
+        cam.px[i * 4 + 3] = 255
+    }
+    for rect in [gfx.R.new(100.5, 60.25, 90.0, 70.0), gfx.R.new(0.0, 0.0, 120.0, 90.0), gfx.R.new(250.0, 150.0, 70.0, 50.0)] {
+        let xf = camera_transform(rect, cam, false)
+        let .Some(mask) = gfx.rounded_mask(320, 200, rect, 12.0) else { fail NotFound {} }
+        let .Some(whole) = gfx.Pixmap.new(320, 200) else { fail NotFound {} }
+        whole.draw_pixmap(0, 0, cam, gfx.PixmapPaint { quality: .Bilinear }, xf, .Some(mask))
+        gfx.blur(mut whole, 6.4)
+        let .Some(bg) = blurred_backdrop(cam, xf, rect, 12.0, 6.4, (320, 200)) else { fail NotFound {} }
+        let (x0, y0, layer) = bg
+        for y in 0..200 {
+            for x in 0..320 {
+                let lx = x.to_i32() - x0
+                let ly = y.to_i32() - y0
+                let inside = lx >= 0 && ly >= 0 && lx.to_u32() < layer.w && ly.to_u32() < layer.h
+                for c in 0..4 {
+                    let want = whole.px[(y * 320 + x) * 4 + c]
+                    let got: u8 = if inside { layer.px[(ly.to_u64() * layer.w.to_u64() + lx.to_u64()) * 4 + c] } else { 0 }
+                    assert (got.to_i32() - want.to_i32()).abs() <= 1
+                }
+            }
+        }
+    }
+}
+
+test "fallback fills and cached backgrounds retain their opacity" {
+    provide { std.sys.Host } {
+        let r = Renderer.new(gfx.Resources.at("/not-present"))
+        defer Renderer.release(move r)
+        let .Some(clear) = r.fill_pixmap(.None, 20, 16, false) else { fail NotFound {} }
+        assert clear.px[3] == 0
+        let .Some(dark) = r.fill_pixmap(.Image("not-present.png"), 20, 16, false) else { fail NotFound {} }
+        assert dark.px[0] == 28 && dark.px[2] == 31 && dark.px[3] == 255
+        let app = cue.Appearance.standard()
+        let .Some(a) = background(r, app, (20, 16)) else { fail NotFound {} }
+        defer Shared.release(move a)
+        let .Some(b) = background(r, app, (20, 16)) else { fail NotFound {} }
+        defer Shared.release(move b)
+        assert a.strong_count() == 3
+        assert b.with({ pm => pm.px[3] == 255 && pm.px[0] != pm.px[pm.px.len() - 4] })
+    }
+}

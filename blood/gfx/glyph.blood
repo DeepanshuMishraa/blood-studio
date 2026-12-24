@@ -1,0 +1,106 @@
+namespace gfx
+
+@inline
+priv fn add_area(mut area: [f32], index: i64, height: f32, mid_x: f32) {
+    if index < 0 || index.to_u64() + 1 >= area.len() { return }
+    let i = index.to_u64()
+    let m = height * mid_x
+    area[i] += height - m
+    area[i + 1] += m
+}
+
+/// Each piece of a line inside a pixel contributes signed trapezoid area
+/// to a difference buffer. One prefix sum over the glyph gives coverage.
+priv fn trace(mut area: [f32], w: i64, line: Segment, g: Glyph, scale: f32, ox: f32, oy: f32) {
+    let a = if g.area > 0.0 { line.b } else { line.a }
+    let b = if g.area > 0.0 { line.a } else { line.b }
+    let ax = a.x - g.left
+    let ay = (a.y - g.top).abs()
+    let bx = b.x - g.left
+    let by = (b.y - g.top).abs()
+    let x0 = ax * scale + ox
+    let y0 = ay * scale + oy
+    let x1 = bx * scale + ox
+    let y1 = by * scale + oy
+    let ix = if bx < ax { x0.ceil().to_i64() - 1 } else { x0.to_i64() }
+    let iy = if by < ay { y0.ceil().to_i64() - 1 } else { y0.to_i64() }
+    let ex = if bx > ax { x1.ceil().to_i64() - 1 } else { x1.to_i64() }
+    let ey = if by > ay { y1.ceil().to_i64() - 1 } else { y1.to_i64() }
+    let sx: i64 = if bx < ax { -1 } else { 1 }
+    let sy: i64 = if by < ay { -1 } else { 1 }
+    let tx = if sx > 0 { ix.to_f32() + 1.0 } else { ix.to_f32() }
+    let ty = if sy > 0 { iy.to_f32() + 1.0 } else { iy.to_f32() }
+    let mut_index = ix + iy * w
+    let x = x0
+    let y = y0
+    if bx == ax {
+        for _ in 0..(ey - iy).abs().to_u64() {
+            add_area(mut area, mut_index, y - ty, x.fract())
+            mut_index += sy * w
+            y = ty
+            ty += sy.to_f32()
+        }
+    } else {
+        let dx = (bx - ax) * scale
+        let dy = (by - ay) * scale
+        let rx = (1.0 / (bx - ax)) * (1.0 / scale)
+        let ry = (1.0 / (by - ay)) * (1.0 / scale)
+        let mx = rx * (tx - x0)
+        let my = ry * (ty - y0)
+        for _ in 0..((ex - ix).abs() + (ey - iy).abs()).to_u64() {
+            let index = mut_index
+            let prev_x = x
+            let prev_y = y
+            if mx < my {
+                y = mx * dy + y0
+                x = tx
+                mx += rx.abs()
+                tx += sx.to_f32()
+                mut_index += sx
+            } else {
+                y = ty
+                x = my * dx + x0
+                my += ry.abs()
+                ty += sy.to_f32()
+                mut_index += sy * w
+            }
+            add_area(mut area, index, prev_y - y, ((prev_x + x) * 0.5).fract())
+        }
+    }
+    add_area(mut area, ex + ey * w, y - y1, ((x + x1) * 0.5).fract())
+}
+
+priv fn bitmap(area: [f32], n: u64) -> Vec<u8> {
+    let result = Vec.filled<u8>(n, 0)
+    let offset: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let ab = area[i + 1] + area[i]
+        let bc = area[i + 2] + area[i + 1]
+        let cd = area[i + 3] + area[i + 2]
+        let prefix = std.simd.f32x4.from_array([area[i], ab, bc + area[i], cd + ab]) + std.simd.f32x4.splat(offset)
+        offset = prefix.lane(3)
+        let coverage = (prefix * std.simd.f32x4.splat(255.9)).abs().to_array()
+        for j in 0..std.num.min(4, n - i) { result[i + j] = coverage[j].to_u8() }
+        i += 4
+    }
+    result
+}
+
+pub fn Font.rasterize(font: Font, ch: u32, px: f32) -> (Metrics, Vec<u8>) {
+    if px <= 0.0 || !px.is_finite() { return (Metrics {}, []) }
+    let index = font.lookup_glyph_index(ch)
+    let g = glyph(font, index)
+    let scale = px / font.em
+    let (m, ox, oy) = layout(g, scale, advance(font, index, px))
+    if m.width == 0 || m.height == 0 { return (m, []) }
+    if m.width > 16384 || m.height > 16384 || m.width * m.height > 16_777_216 {
+        return (Metrics { advance_width: m.advance_width }, [])
+    }
+    let n = m.width * m.height
+    let values = Vec.filled<f32>(n + 3, 0.0)
+    let area = values.view_of_mut()
+    for s in g.vertical { trace(mut area, m.width.to_i64(), s, g, scale, ox, oy) }
+    for s in g.lines { trace(mut area, m.width.to_i64(), s, g, scale, ox, oy) }
+    (m, bitmap(area, n))
+}

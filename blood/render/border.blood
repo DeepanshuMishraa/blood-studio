@@ -1,0 +1,57 @@
+namespace render
+
+priv fn draw_camera(r: Renderer, mut canvas: gfx.Pixmap, cam: cue.Camera, scene: cue.Scene,
+    inp: Inputs, place: Placement) needs { std.sys.Fs } {
+    let .Some(pixels) = inp.camera else { return }
+    let .Some(cp) = place.camera else { return }
+    let .Some(mask) = gfx.rounded_mask(canvas.w, canvas.h, cp.rect, cp.radius) else { return }
+    draw_camera_image(r, mut canvas, cam, scene, inp, cp, pixels, mask)
+    let .Some(b) = cam.border else { return }
+    let s = std.num.min(canvas.w, canvas.h).to_f32() / 1080.0
+    let outline = cp.rect.inset(b.thickness * s / 2.0)
+    let .Some(path) = gfx.rounded_rect_path(outline, cp.radius) else { return }
+    let width = (b.thickness * s).max(1.0)
+    match b.preset {
+        1 => {
+            border_stroke(mut canvas, path, b.color, 1.0, width * 0.5, .Butt)
+            if gfx.rounded_rect_path(cp.rect.inset(width * 1.4), (cp.radius - width).max(0.0)) is .Some(inner) {
+                border_stroke(mut canvas, inner, b.color, 0.7, width * 0.5, .Butt)
+            }
+        },
+        2 => {
+            for i in 0..4 { border_stroke(mut canvas, path, b.color, 0.18, width * (1.0 + i.to_f32()), .Butt) }
+        },
+        3 => draw_live_border(mut canvas, path, outline, cp.radius, width, b.color, scene.time),
+        _ => border_stroke(mut canvas, path, b.color, 1.0, width, .Butt),
+    }
+}
+
+priv fn border_stroke(mut canvas: gfx.Pixmap, path: gfx.Path, tint: cue.Rgb, alpha: f32, width: f32, cap: gfx.LineCap) {
+    let stroke = gfx.Stroke { width, line_cap: cap }
+    canvas.stroke_path(path, gfx.paint_color(gfx.color(tint, alpha)), stroke, gfx.Transform.identity(), .None)
+}
+
+priv fn draw_live_border(mut canvas: gfx.Pixmap, path: gfx.Path, outline: gfx.R, radius: f32, width: f32, tint: cue.Rgb, time: f64) {
+    border_stroke(mut canvas, path, tint, 0.28, width, .Round)
+    border_stroke(mut canvas, path, cue.WHITE, 0.22, (width * 0.25).max(1.0), .Round)
+    let lap = time / 3.2
+    let head = (lap - lap.floor()).to_f32()
+    let glow = tint.lerp(cue.WHITE, 0.8)
+    for j in 0..18 {
+        let k = j.to_f32() / 18.0
+        let start = head - 0.32 * (1.0 - k)
+        let pb = gfx.PathBuilder.new()
+        for i in 0..49 {
+            let u = start + (head - start) * i.to_f32() / 48.0
+            let (x, y) = gfx.rounded_rect_point(outline, radius, u)
+            if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+        }
+        let .Some(band) = gfx.PathBuilder.finish(move pb) else { continue }
+        if j >= 9 { border_stroke(mut canvas, band, glow, 0.05, width * 3.0, .Round) }
+        border_stroke(mut canvas, band, tint.lerp(cue.WHITE, 0.3 + 0.5 * k), 0.16, (width * (0.5 + 0.5 * k)).max(1.0), .Round)
+    }
+    let (x, y) = gfx.rounded_rect_point(outline, radius, head)
+    if gfx.PathBuilder.from_circle(x, y, (width * 0.7).max(1.0)) is .Some(dot) {
+        canvas.fill_path(dot, gfx.paint_color(gfx.color(cue.WHITE, 0.95)), .Winding, gfx.Transform.identity(), .None)
+    }
+}

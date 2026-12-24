@@ -1,0 +1,70 @@
+namespace render
+
+pub fn Renderer.compose_paired(r: Renderer, p: cue.Project, out: (u32, u32), inp: Inputs, scene: cue.Scene,
+    side: Option<PairSide>) -> Option<gfx.Pixmap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Some(cfg) = p.pair else { return r.compose(p, out, inp, scene) }
+    let .Some(other) = side else { return r.compose(p, out, inp, scene) }
+    let canvas = if backdrop(r, p.appearance, out) is .Some(bg) { bg } else { gfx.Pixmap.new(out.0, out.1)? }
+    let size = (out.0.to_f32(), out.1.to_f32())
+    let panes = core.panes(cfg, size, core.drawn_aspect(p, cfg.look), core.drawn_aspect(other.project, cfg.look))
+    let host = PairSide { project: p, inputs: inp, scene }
+    if panes.paired_on_top {
+        place_pane(r, mut canvas, cfg, host, panes.host, true)
+        place_pane(r, mut canvas, cfg, other, panes.paired, false)
+    } else {
+        place_pane(r, mut canvas, cfg, other, panes.paired, false)
+        place_pane(r, mut canvas, cfg, host, panes.host, true)
+    }
+    draw_tracks(r, mut canvas, p, scene)
+    .Some(canvas)
+}
+
+priv fn place_pane(r: Renderer, mut canvas: gfx.Pixmap, cfg: cue.Pair, side: PairSide, rect: core.Rect,
+    host: bool) needs { std.sys.Fs, std.tasks.Tasks } {
+    let edited = cfg.look == .AsEdited
+    let pane = gfx.R.new(rect.x, rect.y, rect.w, rect.h)
+    if !edited && side.project.appearance.background.padding <= 0.0 && side.project.appearance.browser.chrome == .None {
+        pane = pane.fit(core.content_aspect(side.project))
+    }
+    let along = if cfg.arrangement == .Front && cfg.swap == host { cfg.place } else { cue.V2 { x: 0.5, y: 0.5 } }
+    let layer = Layer { backdrop: edited, text: !host }
+    let .Some(placed) = layer_in(r, side, pane, layer, along) else { return }
+    let (pm, x, y) = placed
+    if edited { draw_card(mut canvas, pm, x, y) } else { stamp(mut canvas, pm, x, y, 1.0, .None) }
+}
+
+priv fn pane_size(rect: gfx.R, k: f32) -> (u32, u32) {
+    ((rect.w * k).round().max(2.0).to_u32(), (rect.h * k).round().max(2.0).to_u32())
+}
+
+priv fn layer_in(r: Renderer, side: PairSide, rect: gfx.R, layer: Layer, along: cue.V2)
+    -> Option<(gfx.Pixmap, i32, i32)> needs { std.sys.Fs, std.tasks.Tasks } {
+    let pm = compose_layer(r, side.project, pane_size(rect, 1.0), side.inputs, side.scene, layer)?
+    let (x, y) = (rect.x.round().to_i32(), rect.y.round().to_i32())
+    if layer.backdrop { return .Some((pm, x, y)) }
+    let .Some(b) = opaque_bounds(pm) else { return .Some((pm, x, y)) }
+    let k = (rect.w / b.w).min(rect.h / b.h).min(4.0)
+    if k > 1.01 {
+        pm = compose_layer(r, side.project, pane_size(rect, k), side.inputs, side.scene, layer)?
+        b = opaque_bounds(pm) ?? gfx.R.new(b.x * k, b.y * k, b.w * k, b.h * k)
+    }
+    let left = rect.x + (rect.w - b.w) * along.x - b.x
+    let top = rect.y + (rect.h - b.h) * along.y - b.y
+    .Some((pm, left.round().to_i32(), top.round().to_i32()))
+}
+
+priv fn draw_card(mut canvas: gfx.Pixmap, card: gfx.Pixmap, x: i32, y: i32) {
+    let (cw, ch) = (card.w.to_f32(), card.h.to_f32())
+    let radius = (cw.min(ch) * 0.045).max(4.0)
+    let (w, h) = (canvas.w, canvas.h)
+    let short = std.num.min(w, h).to_f32()
+    if gfx.Pixmap.new((w + 3) / 4, (h + 3) / 4) is .Some(sh) {
+        let rect = gfx.R.new(x.to_f32() / 4.0, (y.to_f32() + short * 0.012) / 4.0, cw / 4.0, ch / 4.0)
+        gfx.fill_rounded(mut sh, rect, radius / 4.0, gfx.paint_color(gfx.Color.BLACK), .None)
+        gfx.blur(mut sh, short * 0.02 / 4.0)
+        canvas.draw_pixmap(0, 0, sh, gfx.PixmapPaint { opacity: 0.35, quality: .Bilinear }, gfx.Transform.from_scale(4.0, 4.0), .None)
+    }
+    if gfx.rounded_mask(w, h, gfx.R.new(x.to_f32(), y.to_f32(), cw, ch), radius) is .Some(mask) {
+        stamp(mut canvas, card, x, y, 1.0, .Some(mask))
+    } else { stamp(mut canvas, card, x, y, 1.0, .None) }
+}

@@ -1,0 +1,153 @@
+namespace render
+
+priv struct FlatBase {
+    dev: gfx.R
+    radius: f32
+    background: cue.Background
+    shadow: cue.Shadow
+    pixels: gfx.Pixmap
+    mask: gfx.Mask
+}
+
+priv fn shadow_offset(shadow: cue.Shadow, w: f32, h: f32) -> (f32, f32) {
+    (shadow.offset.x * 0.05 * w, shadow.offset.y * 0.05 * h + 0.012 * h)
+}
+
+priv fn draw_shadow(mut layer: gfx.Pixmap, shadow: cue.Shadow, f: Flat, ring: [gfx.R]) {
+    if shadow.opacity <= 0.0 || ring.is_empty() { return }
+    let qw = std.num.max(layer.w / 4, 1)
+    let qh = std.num.max(layer.h / 4, 1)
+    let .Some(pm) = gfx.Pixmap.new(qw, qh) else { return }
+    let (w, h) = (layer.w.to_f32(), layer.h.to_f32())
+    let (x, y) = shadow_offset(shadow, w, h)
+    let rect = gfx.R.new((f.dev.x + x) / 4.0, (f.dev.y + y) / 4.0, f.dev.w / 4.0, f.dev.h / 4.0)
+    gfx.fill_rounded(mut pm, rect, f.radius / 4.0, gfx.paint_color(gfx.color(cue.BLACK, shadow.opacity / 100.0)), .None)
+    gfx.blur_passes(mut pm, (shadow.blur / 100.0 * w.min(h) * 0.05 / 4.0).max(0.0), 2)
+    for part in ring {
+        gfx.blit_scaled(mut layer, pm, part, (w / qw.to_f32(), h / qh.to_f32()), (0.0, 0.0), .None, .None)
+    }
+}
+
+priv fn draw_screen(mut layer: gfx.Pixmap, screen: gfx.Pixmap, f: Flat, mask: Option<view gfx.Mask>, opaque: Option<gfx.R>) {
+    let rect = gfx.R.new(f.dev.x, f.dev.y + f.chrome_h, f.dev.w, f.dev.h - f.chrome_h)
+    let sx = rect.w / f.px.2
+    let sy = rect.h / f.px.3
+    gfx.blit_scaled(mut layer, screen, rect, (sx, sy), (rect.x - f.px.0 * sx, rect.y - f.px.1 * sy), mask, opaque)
+}
+
+priv fn flat_base(mut slot: Option<Shared<FlatBase>>, r: Renderer, app: cue.Appearance, size: (u32, u32), f: Flat,
+    ring: [gfx.R]) -> Option<Shared<FlatBase>> needs { std.sys.Fs } {
+    if slot is .Some(entry) {
+        let hit = entry.with { old =>
+            old.pixels.w == size.0 && old.pixels.h == size.1 && old.dev == f.dev && old.radius == f.radius
+                && old.background == app.background && old.shadow == app.shadow
+        }
+        if hit { return .Some(entry.share()) }
+    }
+    let pixels = backdrop(r, app, size)?
+    let mask = gfx.rounded_mask(size.0, size.1, f.dev, f.radius)?
+    draw_shadow(mut pixels, app.shadow, f, ring)
+    let base = Shared.new(FlatBase { dev: f.dev, radius: f.radius, background: app.background.clone(), shadow: app.shadow, pixels, mask })
+    if std.mem.replace(mut slot, .Some(base.share())) is .Some(old) { Shared.release(move old) }
+    .Some(base)
+}
+
+priv fn draw_surround(r: Renderer, mut layer: gfx.Pixmap, app: cue.Appearance, f: Flat,
+    area: gfx.R, ring: [gfx.R]) -> bool needs { std.sys.Fs } {
+    let .Some(bg) = background(r, app, (layer.w, layer.h)) else { return false }
+    defer Shared.release(move bg)
+    let xf = background_transform(f.cam, area)
+    bg.with { pm =>
+        copy_ring(mut layer, pm, ring)
+        for part in ring {
+            layer.fill_pattern(part, pm, gfx.PixmapPaint { quality: .Bilinear }, xf, .None, false)
+        }
+    }
+    true
+}
+
+priv fn draw_flat(r: Renderer, mut layer: gfx.Pixmap, p: cue.Project, scene: cue.Scene, screen: gfx.Pixmap,
+    area: gfx.R, f: Flat, fast: bool) -> bool needs { std.sys.Fs } {
+    let (w, h) = (layer.w.to_f32(), layer.h.to_f32())
+    let hidden: Option<gfx.R> = if fast || p.source.kind == .Recording {
+        .Some(hidden_rect(f.dev, f.radius, w, h))
+    } else { .None }
+    let ring = surround(hidden, w, h)
+    if fast && ring.is_empty() {
+        return draw_content(r, mut layer, p, scene, screen, f, .None, hidden)
+    }
+    if fast && f.cam.z <= 1.0 {
+        let size = (layer.w, layer.h)
+        let entry = Shared.with_mutex(r.flat) { mut slot => flat_base(mut slot, r, p.appearance, size, f, ring) }
+        let .Some(base) = move entry else { return false }
+        defer Shared.release(move base)
+        return base.with { bg =>
+            copy_ring(mut layer, bg.pixels, ring)
+            draw_content(r, mut layer, p, scene, screen, f, .Some(bg.mask), hidden)
+        }
+    }
+    if fast && !draw_surround(r, mut layer, p.appearance, f, area, ring) { return false }
+    draw_shadow(mut layer, p.appearance.shadow, f, ring)
+    let .Some(mask) = gfx.rounded_mask(layer.w, layer.h, f.dev, f.radius) else { return false }
+    draw_content(r, mut layer, p, scene, screen, f, .Some(mask), if fast { hidden } else { .None })
+}
+
+priv fn draw_content(r: Renderer, mut layer: gfx.Pixmap, p: cue.Project, scene: cue.Scene, screen: gfx.Pixmap,
+    f: Flat, mask: Option<view gfx.Mask>, hidden: Option<gfx.R>) -> bool needs { std.sys.Fs } {
+    draw_screen(mut layer, screen, f, mask, hidden)
+    let s = std.num.min(layer.w, layer.h).to_f32() / 1080.0
+    let k = s * f.cam.z
+    if f.chrome_h > 0.0 {
+        let .Some(m) = mask else { return false }
+        draw_chrome(r, mut layer, p.appearance.browser, gfx.R.new(f.dev.x, f.dev.y, f.dev.w, f.chrome_h), m, k)
+    }
+    if p.cursor.visible && scene.cursor is .Some(c) {
+        let rect = gfx.R.new(f.dev.x, f.dev.y + f.chrome_h, f.dev.w, f.dev.h - f.chrome_h)
+        if p.cursor.click_ripple {
+            for ripple in c.ripples {
+                let (x, y) = cursor_position(rect, f.crop, ripple.x, ripple.y)
+                let rad = (10.0 + 38.0 * ripple.age) * k
+                if gfx.ellipse_path(gfx.R.new(x - rad, y - rad, rad * 2.0, rad * 2.0)) is .Some(path) {
+                    let paint = gfx.paint_color(gfx.color(cue.WHITE, 0.7 * (1.0 - ripple.age)))
+                    layer.stroke_path(path, paint, gfx.Stroke { width: 3.0 * k }, gfx.Transform.identity(), mask)
+                }
+            }
+        }
+        draw_pointer(mut layer, r.assets, p.cursor, c, rect, mask, k, f.crop)
+    }
+    let b = p.appearance.border
+    let width = b.thickness * s * f.cam.z
+    if b.thickness > 0.0 && gfx.rounded_rect_path(f.dev.inset(width / 2.0), f.radius) is .Some(path) {
+        layer.stroke_path(path, gfx.paint_color(gfx.color(b.color, 1.0)), gfx.Stroke { width }, gfx.Transform.identity(), .None)
+    }
+    true
+}
+
+priv fn draw_chrome(r: Renderer, mut layer: gfx.Pixmap, b: cue.Browser, bar: gfx.R, mask: gfx.Mask, k: f32) {
+    let dark = b.chrome == .Dark || b.chrome == .Slate
+    let bg = if b.chrome == .Slate { cue.rgb(0x1f2937) } else if dark { cue.rgb(0x2a2b2e) } else { cue.rgb(0xeeeef0) }
+    let fg = if dark { cue.rgb(0xe8e8ea) } else { cue.rgb(0x303034) }
+    let pill = if dark { cue.rgb(0x3b3c40) } else { cue.WHITE }
+    layer.fill_rect(bar.skia() ?? gfx.R.new(0.0, 0.0, 1.0, 1.0), gfx.paint_color(gfx.color(bg, 1.0)), gfx.Transform.identity(), .Some(mask))
+    let cy = bar.cy()
+    let dot = 6.0 * k
+    let colors = [cue.rgb(0xff5f57), cue.rgb(0xfebc2e), cue.rgb(0x28c840)]
+    for i in 0..3 {
+        let rect = gfx.R.new(bar.x + (14.0 + i.to_f32() * 20.0) * k, cy - dot, dot * 2.0, dot * 2.0)
+        if gfx.ellipse_path(rect) is .Some(path) {
+            layer.fill_path(path, gfx.paint_color(gfx.color(colors[i], 1.0)), .Winding, gfx.Transform.identity(), .Some(mask))
+        }
+    }
+    if b.chrome == .Minimal || b.chrome == .Plain { return }
+    let rect = gfx.R.new(bar.x + 90.0 * k, cy - 11.0 * k, (bar.w - 130.0 * k).max(10.0), 22.0 * k)
+    gfx.fill_rounded(mut layer, rect, 11.0 * k, gfx.paint_color(gfx.color(pill, 1.0)), .Some(mask))
+    r.fonts.with { fonts =>
+        if fonts.regular is .Some(f) {
+            let url: view str = if b.url.is_empty() { "Search or enter URL" } else { b.url }
+            gfx.draw_text(mut layer, f, url, rect.x + 12.0 * k, cy + 4.5 * k, 12.5 * k, fg, 0.75)
+            if b.chrome == .Tabs && !b.tab.is_empty() {
+                gfx.draw_text(mut layer, f, b.tab, bar.x + 90.0 * k, bar.y + 14.0 * k, 10.0 * k, fg, 0.6)
+            }
+        }
+    }
+}
