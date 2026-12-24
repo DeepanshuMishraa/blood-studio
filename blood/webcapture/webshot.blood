@@ -38,9 +38,9 @@ priv fn endpoint(profile: str) -> Option<(u16, str)> needs { std.sys.Fs } {
     .Some((port.to_u16(), lines[1].clone()))
 }
 
-priv fn stop(move child: std.sys.IoChild) needs { std.sys.Process } {
-    let _ = try child.wait_within(2_000_000_000)
-    std.sys.IoChild.abort(move child)
+priv fn stop(move child: std.sys.IoChild) needs { std.sys.Process } fails { std.sys.IoError } {
+    defer std.sys.IoChild.abort(move child)
+    let _ = child.wait_within(2_000_000_000)?
 }
 
 priv fn render(page: Page) -> Vec<u8> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, CaptureError } {
@@ -62,7 +62,7 @@ priv fn render(page: Page) -> Vec<u8> needs { std.sys.Host } fails { std.sys.IoE
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
     })?
-    defer stop(move child)
+    defer stop(move child)?
     let (port, path) = loop {
         if child.try_wait()?.is_some() {
             fail CaptureError { message: "Chromium exited before starting DevTools. Check the browser and its sandbox." }
@@ -74,7 +74,7 @@ priv fn render(page: Page) -> Vec<u8> needs { std.sys.Host } fails { std.sys.IoE
         std.sys.Clock.sleep(std.time.millis(25))
     }
     let browser = connect(port, path, now + cmd.timeout_ns)?
-    defer close_browser(move browser)
+    defer close_browser(move browser)?
     capture(mut browser, page)?
 }
 

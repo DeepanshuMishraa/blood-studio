@@ -93,5 +93,9 @@ test "Chromium viewport and full scroll preserve layout, theme, overlays and OCR
         assert !scroll.contains("CHAT")
         assert scroll.contains("COOKIE BANNER")
         assert scroll.contains("SCROLL COMPLETE")
+        let saved = std.sys.Fs.read(path)?
+        let bad = try webshot("http://127.0.0.1:1/", path, 800, 480, false, false, false, false)
+        assert bad.is_err()
+        assert std.sys.Fs.read(path)? == saved
     }
 }
