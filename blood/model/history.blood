@@ -1,0 +1,64 @@
+namespace cue
+
+priv const HISTORY_LIMIT: u64 = 200
+
+pub struct History {
+    priv slots: Vec<Option<Project>> = []
+    priv oldest: u64 = 0
+    priv past: u64 = 0
+    priv future: u64 = 0
+}
+
+pub fn History.new() -> History { History {} }
+pub fn History.can_undo(h: History) -> bool { h.past > 0 }
+pub fn History.can_redo(h: History) -> bool { h.future > 0 }
+
+pub fn History.snapshot(mut h: History, p: Project) {
+    let next = (h.oldest + h.past) % HISTORY_LIMIT
+    for i in 0..h.future { h.slots[(next + i) % HISTORY_LIMIT] = .None }
+    h.future = 0
+    if next == h.slots.len() {
+        h.slots.push(.Some(p.clone()))
+    } else {
+        h.slots[next] = .Some(p.clone())
+    }
+    if h.past == HISTORY_LIMIT {
+        h.oldest = (h.oldest + 1) % HISTORY_LIMIT
+    } else {
+        h.past += 1
+    }
+}
+
+priv fn History.exchange(mut h: History, mut p: Project, offset: u64) {
+    let slot = (h.oldest + offset) % HISTORY_LIMIT
+    let .Some(stored) = std.mem.take(mut h.slots[slot]) else { assert false; return }
+    h.slots[slot] = .Some(std.mem.replace(mut p, move stored))
+}
+
+pub fn History.undo(mut h: History, mut p: Project) -> bool {
+    if !h.can_undo() { return false }
+    h.past -= 1
+    h.exchange(mut p, h.past)
+    h.future += 1
+    true
+}
+
+pub fn History.redo(mut h: History, mut p: Project) -> bool {
+    if !h.can_redo() { return false }
+    h.exchange(mut p, h.past)
+    h.past += 1
+    h.future -= 1
+    true
+}
+
+pub fn preview_pixels(w: f32, h: f32, aspect: f32, density: f32) -> AspectRatio {
+    let height = (w / aspect).min(h)
+    let width = if w / aspect > h { h * aspect } else { w }
+    let px = width * density
+    let py = height * density
+    let scale = (4096.0 / px.max(py)).min(1.0)
+    AspectRatio {
+        w: std.num.max(160, (px * scale).round().to_u32()) & 0xFFFFFFFE,
+        h: std.num.max(90, (py * scale).round().to_u32()) & 0xFFFFFFFE,
+    }
+}
