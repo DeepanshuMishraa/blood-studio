@@ -1,4 +1,4 @@
-namespace desktop
+namespace pointer
 
 @derive(std.Json)
 priv struct Event {

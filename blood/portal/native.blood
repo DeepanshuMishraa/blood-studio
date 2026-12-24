@@ -1,5 +1,7 @@
 namespace portal
 
+priv const RTLD_NOW_NODELETE: i32 = 4098
+
 @target(os: "linux")
 pub extern service Native {
     fn open(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
@@ -38,7 +40,7 @@ pub extern service Native {
 }
 
 priv fn library(name: std.ffi.CStr) -> u64 needs { Native } fails { Error } {
-    let handle = Native.open(name, 4098)
+    let handle = Native.open(name, RTLD_NOW_NODELETE)
     if handle == 0 { fail Error { message: "Wayland capture requires ${name.to_str() ?? "a desktop library"}. Install libportal and GStreamer." } }
     handle
 }
@@ -55,12 +57,16 @@ priv struct Pending {
     priv result: u64 = 0
 }
 
+priv fn deliver(data: u64, result: u64, retain: (u64, u64) -> u64) {
+    let _ = std.hot.try_with_box_mut<Pending, ()>(data, { mut slot =>
+        if slot.result == 0 { slot.result = retain(slot.retain, result) }
+    })
+}
+
 @target(os: "linux")
 @c_fn("cue_portal_ready")
 priv fn ready(_source: u64, result: u64, data: u64) {
     provide { std.Unsafe } { provide { Native } {
-        let slot = std.hot.box_take<Pending>(data)
-        slot.result = Native.get(slot.retain, result)
-        std.hot.box_put(data, move slot)
+        deliver(data, result, { retain, value => Native.get(retain, value) })
     } }
 }

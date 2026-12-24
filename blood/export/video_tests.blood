@@ -1,0 +1,74 @@
+namespace export
+
+test "cancelling at the last frame preserves the destination" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (try media.output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let dir = beside(std.path.join(std.sys.temp_dir(), "cancel"), "test")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let out = std.path.join(dir, "existing.gif")
+        std.sys.Fs.write_atomic(out, "keep")?
+        let still = gfx.Pixmap.new(10, 10).get()?
+        still.fill(gfx.Color.WHITE)
+        assert still.save_png(core.screenshot_file(dir))
+        let p = project(.Screenshot)
+        p.appearance.background.fill = .None
+        p.play_still_for(1.0)
+        let cancel = std.sync.Atomic.new(false)
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let settings = VideoSettings { format: .Gif, fps: 10, scale: 0.05 }
+        let result = try export_video(r, dir, p, settings, out, cancel, { pr =>
+            if pr.done == pr.total { cancel.store(true, .Relaxed) }
+        })
+        let saved = std.sys.Fs.read_text(out)?
+        let files = std.sys.Fs.list(dir)?.len()
+        std.sys.Fs.remove_tree(dir)?
+        assert result is .Err(.Cancelled)
+        assert saved == "keep" && files == 2
+    }
+}
+
+test "record import preview and export round trip MP4 GIF PNG JPEG" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (try media.output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let dir = beside(std.path.join(std.sys.temp_dir(), "roundtrip"), "test")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let cmd = media.command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:d=2", "-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-c:a", "aac", core.screen_video(dir)])
+        assert media.output(cmd)?.status == .Code(0)
+        let p = core.import_recording(dir, true, false, .Bare)?
+        assert p.source.duration > 1.0
+        p.segments[0].speed = 2.0
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        let previewed = preview.render_frame(r, dir, p, 0.0, (320, 180))?
+        assert previewed.bgra.len() == 320 * 180 * 4
+        let still = render_still(r, dir, p, (320, 180))?
+        assert still.save_png(core.screenshot_file(dir))
+        let sp = core.import_screenshot(dir, 320, 180, .Bare)?
+        let png = std.path.join(dir, "still.png")
+        export_image(r, dir, sp, 0.5, .Png, png)?
+        assert std.sys.Fs.stat(png)?.len > 10000
+        let jpeg = std.path.join(dir, "still.jpg")
+        export_image(r, dir, sp, 0.5, .Jpeg, jpeg)?
+        let decoded = gfx.Pixmap.open(jpeg).get()?
+        assert decoded.w == 960 && decoded.h == 540
+        let cancel = std.sync.Atomic.new(false)
+        let out = std.path.join(dir, "out.mp4")
+        let settings = VideoSettings { format: .Mp4, fps: 30, scale: 0.5 }
+        let last: Option<Progress> = .None
+        export_video(r, dir, p, settings, out, cancel, { pr => last = .Some(pr) })?
+        assert last is .Some(report) && report.done == report.total && report.total == 30
+        let info = media.probe(out)?
+        assert info.width == 960 && info.height == 540
+        assert (info.duration - p.out_duration()).abs() < 0.35
+        assert media.audio_stream_count(out) == 1 && info.colorimetry == .Some(.Bt709)
+        let gif = std.path.join(dir, "out.gif")
+        export_video(r, dir, p, VideoSettings { format: .Gif, fps: 10, scale: 0.05 }, gif, cancel, { pr => last = .Some(pr) })?
+        assert last is .Some(done) && done.done == done.total && done.total == 10
+        let g = media.probe(gif)?
+        assert g.width == 96 && g.height == 54 && g.fps == 10.0
+        assert media.audio_stream_count(gif) == 0
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

@@ -1,6 +1,17 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+#import <Speech/Speech.h>
+
+#define CUE_INFO "<plist version=\"1.0\"><dict>" \
+    "<key>CFBundleName</key><string>Blood Studio</string>" \
+    "<key>NSCameraUsageDescription</key><string>Capture your chosen camera or connected iPhone screen.</string>" \
+    "<key>NSMicrophoneUsageDescription</key><string>Record the selected microphone or follow your voice in the teleprompter.</string>" \
+    "<key>NSSpeechRecognitionUsageDescription</key><string>Recognize speech on this Mac for captions and the teleprompter.</string>" \
+    "</dict></plist>"
+__attribute__((used, section("__TEXT,__info_plist")))
+static const char cue_info[sizeof(CUE_INFO) - 1] = CUE_INFO;
 
 // Blood 0.0.22 cannot use objc's external ClassBuilder (requires std.Unsafe).
 // Keep block lifetimes and the main run loop here; return +0 objects, +1 CG images.
@@ -106,6 +117,7 @@ typedef void (*SampleHandler)(void *, CMSampleBufferRef, NSInteger, double);
 @property(nonatomic, weak) AVCaptureOutput *phoneAudio;
 @property(nonatomic, weak) AVCaptureOutput *microphone;
 @property(nonatomic) BOOL previewWhilePaused;
+@property(atomic, strong) SFSpeechAudioBufferRecognitionRequest *request;
 @end
 
 @implementation CueOutput
@@ -213,3 +225,55 @@ BOOL cue_preview_submit(CuePreview *pump, CVPixelBufferRef pixel) {
 }
 
 void cue_preview_drain(CuePreview *pump) { dispatch_sync(pump.queue, ^{}); }
+
+@interface CueNavigation : CueReply <WKNavigationDelegate>
+@end
+@implementation CueNavigation
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    [self finish:@YES error:nil];
+}
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self finish:nil error:error];
+}
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self finish:nil error:error];
+}
+@end
+
+CueReply *cue_navigate(WKWebView *web, NSURL *url) {
+    CueNavigation *navigation = [CueNavigation new];
+    web.navigationDelegate = navigation;
+    [web loadRequest:[NSURLRequest requestWithURL:url]];
+    return navigation;
+}
+
+CueReply *cue_js(WKWebView *web, NSString *script, NSDictionary *args) {
+    CueReply *reply = [CueReply new];
+    [web callAsyncJavaScript:script arguments:args inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) { [reply finish:result error:error]; }];
+    return reply;
+}
+
+CueReply *cue_snapshot(WKWebView *web, WKSnapshotConfiguration *config) {
+    CueReply *reply = [CueReply new];
+    [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+        [reply finish:image error:error];
+    }];
+    return reply;
+}
+
+NSInteger cue_speech_authorization(void) {
+    CueReply *reply = [CueReply new];
+    [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
+        [reply finish:@(status) error:nil];
+    }];
+    return [[reply wait:NULL] integerValue];
+}
+
+CueReply *cue_reply(void) { return [CueReply new]; }
+
+SFSpeechRecognitionTask *cue_recognize(SFSpeechRecognizer *recognizer, SFSpeechRecognitionRequest *request, CueReply *reply) {
+    return [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
+        [reply finish:result error:error];
+    }];
+}

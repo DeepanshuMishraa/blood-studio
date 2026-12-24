@@ -1,0 +1,302 @@
+namespace helper
+
+@derive(Copy)
+@repr(C)
+priv struct Version { major: i64, minor: i64 = 0, patch: i64 = 0 }
+
+priv extern service Speech {
+    @objc("isOperatingSystemAtLeastVersion:") fn version(process: Obj, move version: Version) -> u8
+    @objc("currentLocale") fn current(cls: Obj) -> Obj
+    @objc("localeWithLocaleIdentifier:") fn locale(cls: Obj, id: Obj) -> Obj
+    @objc("localeIdentifier") fn id(locale: Obj) -> Obj
+    @objc("languageCode") fn language(locale: Obj) -> Option<Obj>
+    @objc_class("SFSpeechRecognizer") fn cls() -> Obj
+    @objc("initWithLocale:") fn init(recognizer: Obj, locale: Obj) -> Option<Obj>
+    @objc("locale") fn selected(recognizer: Obj) -> Obj
+    @objc("isAvailable") fn available(recognizer: Obj) -> u8
+    @objc("supportsOnDeviceRecognition") fn local(recognizer: Obj) -> u8
+    @objc_class("SFSpeechAudioBufferRecognitionRequest") fn request_cls() -> Obj
+    @objc("setRequiresOnDeviceRecognition:") fn on_device(request: Obj, flag: u8)
+    @objc("setShouldReportPartialResults:") fn partial(request: Obj, flag: u8)
+    @objc("setAddsPunctuation:") fn punctuation(request: Obj, flag: u8)
+    @objc("setTaskHint:") fn hint(request: Obj, kind: i64)
+    @objc("setContextualStrings:") fn vocabulary(request: Obj, hints: Obj)
+    @objc("appendAudioSampleBuffer:") fn sample(request: Obj, buffer: Obj)
+    @objc("appendAudioPCMBuffer:") fn pcm(request: Obj, buffer: Obj)
+    @objc("endAudio") fn end(request: Obj)
+    @objc("cancel") fn cancel(task: Obj)
+    @objc("bestTranscription") fn best(result: Obj) -> Obj
+    @objc("formattedString") fn formatted(transcript: Obj) -> Obj
+    @objc("segments") fn segments(transcript: Obj) -> Obj
+    @objc("substring") fn word(segment: Obj) -> Obj
+    @objc("timestamp") fn start(segment: Obj) -> f64
+    @objc("duration") fn duration(segment: Obj) -> f64
+    @objc("isFinal") fn settled(result: Obj) -> u8
+    @objc("code") fn code(err: Obj) -> i64
+    @objc_class("AVAudioFile") fn file() -> Obj
+    @objc("initForReading:error:") fn open(file: Obj, url: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("length") fn length(file: Obj) -> i64
+    @objc("processingFormat") fn format(file: Obj) -> Obj
+    @objc("sampleRate") fn rate(format: Obj) -> f64
+    @objc_class("AVAudioPCMBuffer") fn buffer() -> Obj
+    @objc("initWithPCMFormat:frameCapacity:") fn init_buffer(buf: Obj, format: Obj, frames: u32) -> Option<Obj>
+    @objc("readIntoBuffer:error:") fn read(file: Obj, buffer: Obj, mut err: Option<Obj>) -> u8
+    @objc("frameLength") fn frames(buffer: Obj) -> u32
+    @objc("defaultDeviceWithMediaType:") fn default_mic(cls: Obj, media: Obj) -> Option<Obj>
+    @objc("setAudioSettings:") fn settings(output: Obj, settings: Obj)
+    @c_symbol("AVLinearPCMBitDepthKey") fn depth() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVLinearPCMIsFloatKey") fn float_pcm() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVLinearPCMIsNonInterleaved") fn planar() -> std.ffi.Ptr<Obj>
+    fn data(sample: Obj) -> Option<Obj> = "CMSampleBufferGetDataBuffer"
+    fn count(sample: Obj) -> i64 = "CMSampleBufferGetNumSamples"
+    fn copy_bytes(data: Obj, offset: u64, length: u64, @ptr mut samples: [f32]) -> i32 = "CMBlockBufferCopyDataBytes"
+    @c_symbol("cue_mic_sample") fn callback() -> std.ffi.CFn<fn(std.ffi.MutPtr<MicState>, Obj, i64, f64) -> ()>
+    fn output(clock: Obj, callback: std.ffi.CFn<fn(std.ffi.MutPtr<MicState>, Obj, i64, f64) -> ()>, size: u64) -> Obj = "cue_output"
+    fn storage(sink: Obj) -> std.ffi.MutPtr<MicState> = "cue_storage"
+    @objc("bytes") fn bytes(snapshot: Obj) -> std.ffi.Ptr<MicState>
+    @objc("setRequest:") fn route(sink: Obj, request: Option<Obj>)
+    @objc("request") fn request(sink: Obj) -> Option<Obj>
+    @objc("setDone:") fn reset(reply: Obj, value: u8)
+    fn authorize() -> i64 = "cue_speech_authorization"
+    fn reply() -> Obj = "cue_reply"
+    fn recognize(recognizer: Obj, request: Obj, reply: Obj) -> Obj = "cue_recognize"
+}
+
+priv fn matching_recognizer(locale: Obj) -> Option<Obj> needs { Speech, Mac } {
+    let lang = Speech.language(locale)?
+    let recognizer = Mac.auto(Speech.init(Mac.alloc(Speech.cls()), locale)?)
+    let selected = Speech.language(Speech.selected(recognizer))?
+    if text(selected) != text(lang) { return .None }
+    .Some(recognizer)
+}
+
+priv fn recognizer(args: [str], live: bool) -> Obj needs { Native, Speech } fails { Error } {
+    if Speech.version(Mac.process(Mac.info()), Version { major: 26 }) == 0 {
+        if live { fail error("The teleprompter needs macOS 26 or later to follow your voice.") }
+        fail error("Transcripts need macOS 26 or later; this Mac's speech model is too old.")
+    }
+    if Speech.authorize() != 3 {
+        fail error("Grant Speech Recognition access in System Settings > Privacy & Security.")
+    }
+    let wanted = if arg(args, "--locale") is .Some(id) {
+        Speech.locale(Vision.locale(), ns(id))
+    } else { Speech.current(Vision.locale()) }
+    let candidate = matching_recognizer(wanted)
+    if live && candidate.is_none() { candidate = matching_recognizer(Speech.locale(Vision.locale(), ns("en-US"))) }
+    let .Some(recognizer) = candidate else {
+        let id = text(Speech.id(wanted))
+        if live { fail error("Speech recognition doesn't support $id, so the teleprompter can't follow your voice.") }
+        fail error("Speech recognition doesn't support $id. Pick another language and try again.")
+    }
+    if Speech.local(recognizer) == 0 || Speech.available(recognizer) == 0 {
+        fail error("On-device speech recognition isn't available on this Mac.")
+    }
+    recognizer
+}
+
+priv fn speech_request(live: bool) -> Obj needs { Mac, Speech } {
+    let req = Mac.auto(Mac.new(Speech.request_cls()))
+    Speech.on_device(req, 1)
+    Speech.partial(req, if live { 1 } else { 0 })
+    Speech.punctuation(req, if live { 0 } else { 1 })
+    Speech.hint(req, 1)
+    req
+}
+
+priv fn speech_result(reply: Obj, prefix: str) -> Option<Obj> needs { Mac, Speech, Screen, Vision } fails { Error } {
+    let err: Option<Obj> = .None
+    let result = Screen.wait(reply, mut err)
+    Speech.reset(reply, 0)
+    if err is .Some(e) {
+        if Speech.code(e) == 1110 && text(Vision.domain(e)) == "kAFAssistantErrorDomain" { return .None }
+        fail error("$prefix: ${message(err)}")
+    }
+    result
+}
+
+@derive(std.Json)
+priv struct Word { text: str, start: f64, end: f64 }
+
+@derive(std.Json)
+priv struct Transcript { event: str = "transcript", locale: str, words: Vec<Word> }
+
+priv fn timed_word(raw: str, offset: f64, timestamp: f64, duration: f64) -> Option<Word> {
+    let word = raw.trim()
+    if word.is_empty() { return .None }
+    let start = offset + timestamp
+    .Some(Word { text: word.clone(), start, end: start + duration })
+}
+
+priv const SPEECH_SECONDS: f64 = 50.0
+
+priv fn transcribe(args: [str]) needs { Native, Speech } fails { Error } {
+    let .Some(path) = arg(args, "--in") else { fail error("transcribe needs --in AUDIO") }
+    let engine = recognizer(args, false)?
+    let locale = text(Speech.id(Speech.selected(engine)))
+    let err: Option<Obj> = .None
+    let .Some(file) = Speech.open(Mac.alloc(Speech.file()), file_url(path), mut err) else {
+        fail error("Transcription failed: ${message(err)}")
+    }
+    defer Mac.release(file)
+    let format = Speech.format(file)
+    let rate = Speech.rate(format)
+    let length = Speech.length(file)
+    if rate <= 0.0 || length < 0 { fail error("Transcription failed: Invalid audio format.") }
+    let total = length.to_f64() / rate
+    let words: Vec<Word> = []
+    let at: i64 = 0
+    while at < length {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let frames = std.num.min(length - at, (SPEECH_SECONDS * rate).to_i64()).to_u32()
+        let .Some(buf) = Speech.init_buffer(Mac.alloc(Speech.buffer()), format, frames) else {
+            fail error("Transcription failed: Cannot allocate an audio buffer.")
+        }
+        defer Mac.release(buf)
+        if Speech.read(file, buf, mut err) == 0 { fail error("Transcription failed: ${message(err)}") }
+        if Speech.frames(buf) == 0 { break }
+        let offset = at.to_f64() / rate
+        at += Speech.frames(buf).to_i64()
+        let req = speech_request(false)
+        let reply = Speech.reply()
+        let task = Speech.recognize(engine, req, reply)
+        defer Speech.cancel(task)
+        Speech.pcm(req, buf)
+        Speech.end(req)
+        let .Some(result) = speech_result(reply, "Transcription failed")? else { continue }
+        let segments = Speech.segments(Speech.best(result))
+        for i in 0..Mac.count(segments) {
+            let seg = Mac.at(segments, i)
+            let .Some(word) = timed_word(text(Speech.word(seg)), offset, Speech.start(seg), Speech.duration(seg)) else { continue }
+            let fraction = (word.end / total).min(1.0)
+            emit("{\"event\":\"progress\",\"stage\":\"transcribe\",\"fraction\":$fraction}")
+            words.push(move word)
+        }
+    }
+    emit(std.json.encode(Transcript { locale, words }))
+}
+
+@derive(Copy)
+@repr(C)
+priv struct MicState { sink: Obj, level: f64 = 0.0, updated: f64 = 0.0 }
+
+priv fn meter(samples: [f32]) -> f64 {
+    if samples.len() == 0 { return 0.0 }
+    let sum: f32 = 0.0
+    for sample in samples { sum += sample * sample }
+    let rms = (sum / samples.len().to_f32()).sqrt()
+    let db = 20.0 * rms.max(0.000001).log10()
+    ((db + 55.0) / 45.0).max(0.0).min(1.0).to_f64()
+}
+
+@c_fn("cue_mic_sample")
+pub fn mic_sample(storage: std.ffi.MutPtr<MicState>, sample: Obj, _kind: i64, _offset: f64) {
+    provide { Speech, Mac, std.Unsafe } {
+        let state = storage.read()
+        if Speech.request(state.sink) is .Some(req) { Speech.sample(req, sample) }
+        let t = now()
+        if t - state.updated <= 0.05 { return }
+        let count = Speech.count(sample)
+        if count <= 0 { return }
+        let .Some(data) = Speech.data(sample) else { return }
+        let samples: [f32; 4096] = [0.0; 4096]
+        let n = std.num.min(count.to_u64(), samples.len())
+        if Speech.copy_bytes(data, 0, n * 4, mut samples) != 0 { return }
+        state.updated = t
+        state.level = meter(samples[..n])
+        storage.write(state)
+    }
+}
+
+priv fn microphone(args: [str], sink: Obj) -> Obj needs { Native, Speech } fails { Error } {
+    let device: Option<Obj> = .None
+    if arg(args, "--mic") is .Some(id) {
+        let mics = devices(true)
+        for i in 0..Mac.count(mics) {
+            let d = Mac.at(mics, i)
+            if text(Devices.id(d)) == id { device = .Some(d); break }
+        }
+    }
+    if device.is_none() { device = Speech.default_mic(Camera.device_cls(), Devices.audio().read()) }
+    let .Some(mic) = device else { fail error("No microphone found. Connect one and start the recording again.") }
+    let session = Mac.auto(Mac.new(Camera.session_cls()))
+    let name = text(Devices.name(mic))
+    if !add_device(session, mic) { fail error("$name is busy or unavailable.") }
+    let output = Mac.auto(Mac.new(Camera.audio_out()))
+    let settings = dict()
+    Mac.set(settings, number(0x6c70636d), Writer.format().read())
+    Mac.set(settings, number(32), Speech.depth().read())
+    Mac.set(settings, boolean(true), Speech.float_pcm().read())
+    Mac.set(settings, boolean(true), Speech.planar().read())
+    Speech.settings(output, settings)
+    if !attach_output(session, sink, output) { fail error("Could not read audio from $name.") }
+    session
+}
+
+priv fn heard(words: str, settled: bool) -> str {
+    "{\"event\":\"heard\",\"text\":${std.json.encode(words)},\"final\":$settled}"
+}
+
+priv fn listen(args: [str]) needs { Native, Speech } fails { Error } {
+    let engine = recognizer(args, true)?
+    let sink = Speech.output(Stream.clock(), Speech.callback(), std.mem.size_of<MicState>())
+    Speech.storage(sink).write(MicState { sink })
+    let session = microphone(args, sink)?
+    let hints = Mac.array(Mac.list())
+    if arg(args, "--hint") is .Some(hint) {
+        for word in hint.split(" ") { if !word.is_empty() { Mac.add(hints, ns(word)) } }
+    }
+    Mac.interrupt()
+    let input = Mac.read()
+    let started = false
+    defer { if started { Camera.stop(session); Stream.drain(sink) } }
+    let last: f64 = 0.0
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let req = speech_request(true)
+        if Mac.count(hints) > 0 { Speech.vocabulary(req, hints) }
+        let reply = Speech.reply()
+        let task = Speech.recognize(engine, req, reply)
+        Speech.route(sink, .Some(req))
+        defer {
+            Speech.route(sink, .None)
+            Stream.drain(sink)
+            Speech.end(req)
+            Speech.cancel(task)
+        }
+        if !started {
+            Camera.start(session)
+            started = true
+            emit("{\"event\":\"ready\"}")
+        }
+        let deadline = now() + SPEECH_SECONDS
+        let guess = ""
+        loop {
+            let tick = Mac.pool()
+            defer Mac.pop(tick)
+            spin(0.04)
+            if Mac.done(input) != 0 {
+                let .Some(cmd) = line(input) else { return }
+                if cmd.trim() == "stop" { return }
+                input = Mac.read()
+            }
+            if Mac.done(reply) != 0 {
+                let .Some(result) = speech_result(reply, "The teleprompter couldn't listen")? else { break }
+                let settled = Speech.settled(result) != 0
+                guess = text(Speech.formatted(Speech.best(result)))
+                emit(heard(guess, settled))
+                if settled { break }
+            }
+            let state = Speech.bytes(Camera.inspect(sink)).read()
+            if state.updated > last {
+                last = state.updated
+                emit("{\"event\":\"level\",\"level\":${state.level}}")
+            }
+            if now() >= deadline {
+                if !guess.is_empty() { emit(heard(guess, true)) }
+                break
+            }
+        }
+    }
+}

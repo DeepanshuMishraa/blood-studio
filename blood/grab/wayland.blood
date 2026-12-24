@@ -7,7 +7,7 @@ fn wayland() -> bool needs { std.sys.Env } {
 }
 
 fn screenshot(spec: str, out: str) -> Dimensions
-    needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+    needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError } {
     if !wayland() { return shot(desktop_source(spec)?, out)? }
     if out == "" { fail invalid("Screenshot needs an output path.") }
     if std.sys.Fs.exists(out) ?? true { fail invalid("Choose a new screenshot filename.") }

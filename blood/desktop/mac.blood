@@ -1,0 +1,185 @@
+namespace desktop
+
+@derive(Copy, Eq)
+@repr(transparent)
+priv struct Obj { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Frame { x: f64, y: f64, w: f64, h: f64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Point { x: f64, y: f64 }
+
+priv extern service Mac {
+    fn main_thread() -> i32 = "pthread_main_np"
+    fn release(obj: Obj) = "objc_release"
+    fn window_list(option: u32, relative_to: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    @objc("alloc") fn alloc(cls: Obj) -> Obj
+    @objc_class("NSString") fn string() -> Obj
+    @objc("stringWithUTF8String:") fn utf8(cls: Obj, text: std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn text(obj: Obj) -> Option<str>
+    @objc("count") fn count(array: Obj) -> u64
+    @objc("objectAtIndex:") fn at(array: Obj, i: u64) -> Obj
+    @objc("objectForKey:") fn get(dict: Obj, key: Obj) -> Option<Obj>
+    @objc("unsignedIntValue") fn uint(obj: Obj) -> u32
+    @objc("doubleValue") fn double(obj: Obj) -> f64
+    @objc_class("NSScreen") fn screen() -> Obj
+    @objc("screens") fn screens(cls: Obj) -> Obj
+    @objc("deviceDescription") fn device(obj: Obj) -> Obj
+    @objc("localizedName") fn name(obj: Obj) -> Obj
+    @objc("frame") fn frame(obj: Obj) -> Frame
+    @objc("visibleFrame") fn visible(obj: Obj) -> Frame
+    @objc("backingScaleFactor") fn scale(obj: Obj) -> f64
+    @objc_class("NSEvent") fn event() -> Obj
+    @objc("mouseLocation") fn location(cls: Obj) -> Point
+    @objc_class("NSRunningApplication") fn app() -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") fn running(cls: Obj, pid: i32) -> Option<Obj>
+    @objc("activateWithOptions:") fn activate(app: Obj, options: u64) -> u8
+    @objc("icon") fn icon(app: Obj) -> Option<Obj>
+    @objc("CGImageForProposedRect:context:hints:") fn image(icon: Obj, mut rect: Frame, context: Option<Obj>, hints: Option<Obj>) -> Option<Obj>
+    @objc_class("NSBitmapImageRep") fn bitmap() -> Obj
+    @objc("initWithCGImage:") fn init_bitmap(obj: Obj, image: Obj) -> Option<Obj>
+    @objc_class("NSDictionary") fn dict() -> Obj
+    @objc("dictionary") fn empty(cls: Obj) -> Obj
+    @objc("representationUsingType:properties:") fn png(obj: Obj, format: u64, props: Obj) -> Option<Obj>
+    @objc("length") fn length(obj: Obj) -> u64
+    @objc("getBytes:length:") fn bytes(obj: Obj, @ptr mut out: [u8], len: u64)
+    @objc_class("NSPasteboard") fn pasteboard() -> Obj
+    @objc("generalPasteboard") fn general(cls: Obj) -> Obj
+    @objc("clearContents") fn clear(pb: Obj) -> i64
+    @objc("setString:forType:") fn set_string(pb: Obj, text: Obj, kind: Obj) -> u8
+    @objc("setData:forType:") fn set_data(pb: Obj, data: Obj, kind: Obj) -> u8
+    @objc("writeObjects:") fn write(pb: Obj, files: Obj) -> u8
+    @objc_class("NSArray") fn array() -> Obj
+    @objc("arrayWithObject:") fn singleton(cls: Obj, value: Obj) -> Obj
+    @objc_class("NSData") fn data() -> Obj
+    @objc("dataWithBytes:length:") fn from_bytes(cls: Obj, @ptr data: [u8], len: u64) -> Obj
+    @objc_class("NSURL") fn url() -> Obj
+    @objc("fileURLWithPath:") fn file(cls: Obj, path: Obj) -> Obj
+    @objc_class("NSSound") fn sound() -> Obj
+    @objc("initWithContentsOfFile:byReference:") fn init_sound(obj: Obj, path: Obj, by_ref: u8) -> Option<Obj>
+    @objc("setVolume:") fn volume(sound: Obj, volume: f32)
+    @objc("play") fn play(sound: Obj) -> u8
+    @objc("isPlaying") fn playing(sound: Obj) -> u8
+}
+
+priv fn ns(s: str) -> Obj needs { Mac } {
+    provide { std.mem.Arena } {
+        Mac.utf8(Mac.string(), std.ffi.CStr.from_str(s) ?? std.ffi.cstr_static(""))
+    }
+}
+
+priv fn mac_displays() -> Vec<core.Screen> needs { Mac } {
+    if Mac.main_thread() == 0 { return [] }
+    let screens = Mac.screens(Mac.screen())
+    let count = Mac.count(screens)
+    if count == 0 { return [] }
+    let primary_h = Mac.frame(Mac.at(screens, 0)).h
+    let number = ns("NSScreenNumber")
+    let out: Vec<core.Screen> = Vec.with_capacity(count)
+    for i in 0..count {
+        let screen = Mac.at(screens, i)
+        let .Some(id) = Mac.get(Mac.device(screen), number) else { continue }
+        let f = Mac.frame(screen)
+        let v = Mac.visible(screen)
+        let frame = core.Rect { x: f.x.to_f32(), y: (primary_h - (f.y + f.h)).to_f32(), w: f.w.to_f32(), h: f.h.to_f32() }
+        out.push(core.Screen {
+            id: Mac.uint(id), name: Mac.text(Mac.name(screen)) ?? "", frame, scale: Mac.scale(screen).to_f32(),
+            top_inset: ((f.y + f.h) - (v.y + v.h)).max(0.0).to_f32(),
+        })
+    }
+    out
+}
+
+priv fn mac_pointer() -> (f32, f32) needs { Mac } {
+    let p = Mac.location(Mac.event())
+    let height: f64 = 0.0
+    if Mac.main_thread() != 0 {
+        let screens = Mac.screens(Mac.screen())
+        if Mac.count(screens) > 0 { height = Mac.frame(Mac.at(screens, 0)).h }
+    }
+    (p.x.round().to_f32(), (height - p.y).round().to_f32())
+}
+
+priv fn number(dict: Obj, key: str) -> Option<f64> needs { Mac } { .Some(Mac.double(Mac.get(dict, ns(key))?)) }
+
+priv fn mac_window(dict: Obj, me: i32) -> Option<core.WindowInfo> needs { Mac } {
+    let pid = number(dict, "kCGWindowOwnerPID")?.to_i32()
+    if pid == me || number(dict, "kCGWindowLayer")? != 0.0 || (number(dict, "kCGWindowAlpha") ?? 1.0) <= 0.0 { return .None }
+    let b = Mac.get(dict, ns("kCGWindowBounds"))?
+    let frame = core.Rect {
+        x: number(b, "X")?.to_f32(), y: number(b, "Y")?.to_f32(),
+        w: number(b, "Width")?.to_f32(), h: number(b, "Height")?.to_f32(),
+    }
+    if frame.w < 80.0 || frame.h < 60.0 { return .None }
+    let app = if Mac.get(dict, ns("kCGWindowOwnerName")) is .Some(name) { Mac.text(name) ?? "" } else { "" }
+    .Some(core.WindowInfo { id: number(dict, "kCGWindowNumber")?.to_u32(), pid, app, frame })
+}
+
+priv fn mac_windows(me: i32) -> Vec<core.WindowInfo> needs { Mac } {
+    let .Some(list) = Mac.window_list(17, 0) else { return [] }
+    defer Mac.release(list)
+    let out: Vec<core.WindowInfo> = []
+    for i in 0..Mac.count(list) {
+        if mac_window(Mac.at(list, i), me) is .Some(w) { out.push(move w) }
+    }
+    out
+}
+
+priv fn mac_raise(pid: i32) needs { Mac } {
+    if Mac.running(Mac.app(), pid) is .Some(app) { let _ = Mac.activate(app, 0) }
+}
+
+priv fn mac_icon(pid: i32, side: f64) -> Option<Vec<u8>> needs { Mac } {
+    let app = Mac.running(Mac.app(), pid)?
+    let icon = Mac.icon(app)?
+    let rect = Frame { x: 0.0, y: 0.0, w: side * 2.0, h: side * 2.0 }
+    let image = Mac.image(icon, mut rect, .None, .None)?
+    let rep = Mac.init_bitmap(Mac.alloc(Mac.bitmap()), image)?
+    defer Mac.release(rep)
+    let data = Mac.png(rep, 4, Mac.empty(Mac.dict()))?
+    let len = Mac.length(data)
+    let bytes: Vec<u8> = Vec.filled(len, 0)
+    Mac.bytes(data, mut bytes.slice_mut(0, len), len)
+    .Some(move bytes)
+}
+
+priv fn mac_copy(item: core.ClipboardItem) -> bool needs { Mac } {
+    let pb = Mac.general(Mac.pasteboard())
+    let _ = Mac.clear(pb)
+    match item {
+        .Text(text) => Mac.set_string(pb, ns(text), ns("public.utf8-plain-text")) != 0
+        .Png(bytes) => Mac.set_data(pb, Mac.from_bytes(Mac.data(), bytes, bytes.len()), ns("public.png")) != 0
+        .File(path) => Mac.write(pb, Mac.singleton(Mac.array(), Mac.file(Mac.url(), ns(path)))) != 0
+    }
+}
+
+// NSSound stops when released. Keep playing sounds alive and in process so
+// system-audio capture can exclude them with the rest of the application.
+priv fn mac_play(active: Mutex<Vec<Obj>>, path: str, volume: f32) needs { Mac, std.sys.Stdio } {
+    let .Some(sound) = Mac.init_sound(Mac.alloc(Mac.sound()), ns(path), 1) else {
+        std.sys.Stdio.eprintln("Could not load sound $path; nothing played.")
+        return
+    }
+    Mac.volume(sound, volume)
+    if Mac.play(sound) == 0 {
+        Mac.release(sound)
+        std.sys.Stdio.eprintln("Could not play $path.")
+        return
+    }
+    active.with { sounds =>
+        sounds.retain { s =>
+            if Mac.playing(s) != 0 { return true }
+            Mac.release(s)
+            false
+        }
+        sounds.push(sound)
+    }
+}
+
+priv fn finish_sounds(move active: Mutex<Vec<Obj>>) needs { Mac } {
+    let sounds = Mutex.into_inner(move active)
+    if std.os.target() is .MacOs { for sound in sounds { Mac.release(sound) } }
+}

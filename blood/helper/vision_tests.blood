@@ -34,3 +34,15 @@ test "the warm service ignores malformed lines and defaults absent IDs" {
     let .Some(ocr) = request(r#"{"id":"str","cmd":"ocr","target":42}"#) else { assert false; return }
     assert ocr.target.is_none() && ocr.id == 0
 }
+
+test "full page snapshots place overlapping final tiles from their actual scroll position" {
+    assert placement(2560, 1440, 4500, 2.0, 0.0) == Rect { y: 3060.0, w: 2560.0, h: 1440.0 }
+    assert placement(2560, 1440, 4500, 2.0, 1530.0) == Rect { y: 0.0, w: 2560.0, h: 1440.0 }
+    assert hide_script(false, false).is_none()
+    let chat = hide_script(true, false) ?? ""
+    assert chat.contains("#intercom-container") && !chat.contains("#cookie-consent")
+    let both = hide_script(true, true) ?? ""
+    assert both.contains("#intercom-container") && both.contains("#cookie-consent")
+    assert WALK_JS.contains("se.scrollHeight")
+    assert SETTLE_JS.contains("document.fonts.ready")
+}

@@ -51,10 +51,10 @@ struct Source {
     server: str
     window: Option<u64> = .None
     area: Option<Rect> = .None
-    bounds: Option<desktop.Display> = .None
+    bounds: Option<pointer.Display> = .None
 }
 
-fn select_monitor(displays: Vec<desktop.Display>, id: u32, area: Option<Rect>) -> desktop.Display fails { CaptureError } {
+fn select_monitor(displays: Vec<pointer.Display>, id: u32, area: Option<Rect>) -> pointer.Display fails { CaptureError } {
     for d in displays {
         if id != 0 && id != d.id { continue }
         let .Some(a) = area else { return d }
@@ -66,7 +66,7 @@ fn select_monitor(displays: Vec<desktop.Display>, id: u32, area: Option<Rect>) -
         if x < 0.0 || y < 0.0 || width < 1.0 || height < 1.0 || x + width > d.width || y + height > d.height {
             fail invalid("Area is outside display bounds.")
         }
-        return desktop.Display { id: d.id, x: d.x + x, y: d.y + y, width, height, scale }
+        return pointer.Display { id: d.id, x: d.x + x, y: d.y + y, width, height, scale }
     }
     fail invalid("The selected monitor is not connected.")
 }

@@ -1,4 +1,4 @@
-namespace desktop
+namespace pointer
 
 priv const RECT: Display = Display { id: 7, width: 1600.0, height: 1200.0, x: -1600.0, y: -120.0, scale: 1.5 }
 
