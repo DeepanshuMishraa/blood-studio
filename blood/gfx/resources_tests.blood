@@ -1,0 +1,43 @@
+namespace gfx
+
+test "picker_does_not_keep_the_full_wallpaper_or_evict_the_current_image" {
+    provide { std.sys.Host } {
+        let res = Resources.new()
+        defer Resources.release(move res)
+        let .Some(cursor) = res.cursor(.Pointer) else { assert false; return }
+        defer CursorImage.release(move cursor)
+        let .Some(thumb) = res.thumb(Resources.wallpaper_rel(0), 160) else { assert false; return }
+        assert thumb.w == 160
+        assert Shared.with_mutex(res.cache, { mut cache => cache.len() }) == 1
+        let before = cursor.pm.strong_count()
+        let .Some(second) = res.cursor(.Pointer) else { assert false; return }
+        assert cursor.pm.strong_count() == before + 1
+        assert second.pm.strong_count() == before + 1
+        CursorImage.release(move second)
+    }
+}
+
+test "extracted_assets_are_present" {
+    provide { std.sys.Host } {
+        let res = Resources.new()
+        defer Resources.release(move res)
+        let .Some(wall) = res.load(Resources.wallpaper_rel(0)) else { assert false; return }
+        assert wall.with({ p => res.known_opaque(p) })
+        Shared.release(move wall)
+        let .Some(shadow) = res.load(Resources.shadow_rel(0)) else { assert false; return }
+        Shared.release(move shadow)
+        for style in [cue.CursorShape.Pointer, cue.CursorShape.Circle, cue.CursorShape.Wedge] {
+            let .Some(c) = res.cursor(style) else { assert false; return }
+            assert c.hot.0 > 0.0 && c.hot.0 < 0.6
+            CursorImage.release(move c)
+        }
+    }
+}
+
+test "all_wallpapers_exist" {
+    provide { std.sys.Host } {
+        let res = Resources.new()
+        defer Resources.release(move res)
+        for i in 0..WALLPAPER_COUNT { assert std.sys.Fs.exists(res.path(Resources.wallpaper_rel(i)))? }
+    }
+}

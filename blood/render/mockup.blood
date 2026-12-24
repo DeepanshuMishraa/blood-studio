@@ -1,0 +1,61 @@
+namespace render
+
+priv struct Mockup {
+    fold: f32
+    bounds: device.Bounds
+    px: (f32, f32, f32, f32)
+    dev: gfx.R
+    cam: Cam
+}
+
+priv fn mockup_focus(rig: device.Rig, fold: f32, crop: cue.CropRect, aspect: f32, dev: gfx.R, f: cue.V2) -> cue.V2 {
+    let slot = rig.active_screen(fold)
+    let screen_aspect = rig.screen_aspect.get(slot.to_u64()) ?? 1.0
+    let u = (f.x - crop.x) / crop.w
+    let v = (f.y - crop.y) / crop.h
+    // Undo the screen's cover fit before projecting the focus onto the device.
+    if aspect > screen_aspect {
+        u = 0.5 + (u - 0.5) * aspect / screen_aspect
+    } else {
+        v = 0.5 + (v - 0.5) * screen_aspect / aspect
+    }
+    let pt = rig.screen_in_frame(fold, slot, math.Vec2.new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+    cue.V2 { x: dev.x + pt.x * dev.w, y: dev.y + pt.y * dev.h }
+}
+
+priv fn mockup_frame(app: cue.Appearance, scene: cue.Scene, model: cue.Device, rig: device.Rig,
+    screen: gfx.Pixmap, area: gfx.R, short: f32) -> Mockup {
+    let fold: f32 = match model {
+        .IPhoneDuo(rest) => scene.fold ?? rest.amount(),
+        .MacBookPro14M4(rest) => scene.fold ?? rest.amount(),
+        _ => 0.0,
+    }
+    let bounds = rig.frame(fold)
+    let size = bounds.hi.sub(bounds.lo)
+    let d = area.inset(app.background.padding / 100.0 * short).fit(size.x / size.y.max(0.000001))
+    let crop = crop_or_full(app)
+    let px = crop_px(crop, screen)
+    let focus: Option<cue.V2> = if scene.focus is .Some(f) {
+        .Some(mockup_focus(rig, fold, crop, px.2 / px.3, d, f))
+    } else { .None }
+    let cam = camera(area, d, focus, scene)
+    Mockup { fold, bounds, px, dev: frame_rect(cam, d, scene.offset, short / 1080.0), cam }
+}
+
+priv linear struct CachedRig { kind: device.Kind, rig: Shared<device.Rig> }
+
+priv fn release_rig(move entry: CachedRig) {
+    let CachedRig { rig, .. } = entry
+    Shared.release(move rig)
+}
+
+priv fn cached_rig(mut rigs: Vec<CachedRig>, assets: str, kind: device.Kind) -> Option<Shared<device.Rig>> needs { std.sys.Fs } {
+    for i in 0..rigs.len() {
+        if rigs[i].kind == kind { return .Some(rigs[i].rig.share()) }
+    }
+    let result: Option<device.Rig> = try device.Rig.load(assets, kind)
+    let .Some(loaded) = result else { return .None }
+    let rig = Shared.new(move loaded)
+    rigs.push_linear(CachedRig { kind, rig: rig.share() })
+    .Some(rig)
+}

@@ -1,0 +1,224 @@
+namespace preview
+
+pub const PREVIEW_DECODE_MAX_W: u32 = 3840
+
+@derive(Eq)
+pub struct Snapshot {
+    pub project: cue.Project
+    pub text: cue.TextTracks
+}
+
+pub fn Snapshot.new(project: cue.Project) -> Snapshot {
+    Snapshot { project: project.clone(), text: cue.TextTracks.new(project) }
+}
+
+pub fn Snapshot.same_text_inputs(s: Snapshot, p: cue.Project) -> bool {
+    let a = s.project.keys.style
+    let b = p.keys.style
+    s.project.segments == p.segments && a.filter == b.filter && a.layout == b.layout &&
+        a.linger == b.linger && s.project.keys.presses == p.keys.presses &&
+        s.project.captions.transcript == p.captions.transcript
+}
+
+pub fn Snapshot.update(mut s: Snapshot, p: cue.Project) {
+    if !s.same_text_inputs(p) { s.text = cue.TextTracks.new(p) }
+    s.project = p.clone()
+}
+
+pub struct Request {
+    pub id: u64
+    pub dir: str
+    pub snapshot: Snapshot
+    pub t: f64
+    pub size: (u32, u32)
+    pub mask_rev: u64 = 0
+    pub decode_max_w: u32 = PREVIEW_DECODE_MAX_W
+}
+
+@derive(Eq)
+pub struct Frame { pub w: u32, pub h: u32, pub bgra: Vec<u8> }
+@derive(Eq)
+pub enum Update { Draw(Frame), Unchanged }
+
+@derive(Eq, Show)
+pub struct PreviewError { pub message: str }
+
+pub struct Gathered {
+    pub scene: cue.Scene
+    pub screen: Shared<gfx.Pixmap>
+    pub camera: Option<Shared<gfx.Pixmap>> = .None
+    pub mask: Option<Shared<cue.Mask8>> = .None
+    pub screen_id: u64
+}
+
+priv fn release_matte(move m: Option<Shared<cue.Mask8>>) {
+    match move m { .Some(mask) => Shared.release(move mask), .None => () }
+}
+
+pub fn Gathered.release(move g: Gathered) {
+    Shared.release(move g.screen)
+    release_pixels(move g.camera)
+    release_matte(move g.mask)
+}
+
+pub fn release_gathered(move g: Option<Gathered>) {
+    match move g { .Some(side) => Gathered.release(move side), .None => () }
+}
+
+pub struct Session {
+    pub dir: str
+    pub source: cue.Source
+    pub tracks: cue.Tracks
+    priv motion: Option<cue.CursorMotion> = .None
+    priv silence_for: Option<bool> = .None
+    priv still: Option<Shared<gfx.Pixmap>> = .None
+    priv screen: Fetcher
+    priv screen_held: Fetcher
+    priv camera: Fetcher
+    priv camera_held: Fetcher
+    priv has_camera: bool = false
+    priv retry_at: u64 = 0
+    priv mask: Option<media.MaskTrack> = .None
+    priv mask_rev: Option<u64> = .None
+    priv mask_key: Option<u64> = .None
+    priv cached: Option<Shared<cue.Mask8>> = .None
+    pub decode_width: u32
+    pub decode_height: u32
+    priv export_fps: u32
+}
+
+pub fn Session.new(dir: str, source: cue.Source, max_w: u32, export_fps: u32) -> Session {
+    let w = std.num.max(std.num.min(source.width, max_w), 2)
+    let h = (w.to_f32() * source.height.to_f32() / source.width.to_f32().max(1.0)).round().to_u32()
+    let fps = if export_fps > 0 { source.fps.max(24.0).min(export_fps.to_f32()) } else { source.fps.clamp(24.0, 60.0) }
+    let screen = Fetcher.new(core.screen_video(dir), w, h, fps, source.duration)
+    if export_fps > 0 { screen.hardware_decode() }
+    let camera = Fetcher.new(core.camera_video(dir), 0, 0, 1.0, 0.0)
+    let screen_held = screen.sibling()
+    let camera_held = camera.sibling()
+    Session { dir: dir.clone(), source, tracks: cue.Tracks {}, screen: move screen, screen_held: move screen_held,
+        camera: move camera, camera_held: move camera_held, decode_width: w, decode_height: h, export_fps }
+}
+
+pub fn Session.close(move s: Session) needs { std.sys.Process, std.sys.Fs } {
+    Fetcher.close(move s.screen)
+    Fetcher.close(move s.screen_held)
+    Fetcher.close(move s.camera)
+    Fetcher.close(move s.camera_held)
+    release_pixels(move s.still)
+    release_matte(move s.cached)
+    media.close_mask(move s.mask)
+}
+
+pub fn close_session(move s: Option<Session>) needs { std.sys.Process, std.sys.Fs } {
+    match move s { .Some(session) => Session.close(move session), .None => () }
+}
+
+pub fn Session.prepare(mut s: Session, snapshot: Snapshot, mask_rev: u64) needs { std.sys.Fs, std.sys.Process } {
+    if s.tracks.text != snapshot.text { s.tracks.text = snapshot.text.clone() }
+    if s.source.kind is .Screenshot { return }
+    let p: view cue.Project = snapshot.project
+    if s.motion != .Some(p.cursor.motion) {
+        if s.motion.is_none() { s.tracks.cursor = cue.CursorTrack.load(core.cursor_file(s.dir), s.source) }
+        if std.mem.replace(mut s.tracks.cursor, .None) is .Some(c) {
+            c.rebuild(p.cursor.motion)
+            s.tracks.cursor = .Some(move c)
+        }
+        s.motion = .Some(p.cursor.motion)
+    }
+    if s.silence_for != .Some(p.camera.hide_during_silence) {
+        s.silence_for = .Some(p.camera.hide_during_silence)
+        s.tracks.silence = if p.camera.hide_during_silence && s.source.has_mic {
+            media.silence_spans(core.screen_video(s.dir), if s.source.has_system_audio { 1 } else { 0 })
+        } else { [] }
+    }
+    let rev: Option<u64> = if p.camera.needs_person_mask() { .Some(mask_rev) } else { .None }
+    if rev != s.mask_rev {
+        let mask: Option<media.MaskTrack> = if rev.is_some() { media.MaskTrack.load(core.mask_file(s.dir)) } else { .None }
+        media.close_mask(std.mem.replace(mut s.mask, move mask))
+        release_matte(std.mem.replace(mut s.cached, .None))
+        s.mask_key = .None
+        s.mask_rev = rev
+    }
+}
+
+priv fn probe_camera(mut s: Session) needs { std.sys.Clock, std.sys.Process } {
+    if s.has_camera || !s.source.has_camera || std.sys.Clock.now() < s.retry_at { return }
+    let path = core.camera_video(s.dir)
+    let .Ok(info) = try media.probe(path) else {
+        s.retry_at = std.sys.Clock.now() + 1000000000
+        return
+    }
+    let w = std.num.min(info.width, if s.export_fps == 0 { 640u32 } else { 960u32 })
+    let h = (w.to_f32() * info.height.to_f32() / info.width.to_f32()).round().to_u32()
+    let fps = if s.export_fps > 0 { info.fps.max(24.0).min(s.export_fps.to_f32()) } else { info.fps.clamp(15.0, 30.0) }
+    let camera = Fetcher.new(path, w, h, fps, info.duration)
+    camera.probed(info)
+    if s.export_fps > 0 { camera.hardware_decode() }
+    Fetcher.close(std.mem.replace(mut s.camera_held, camera.sibling()))
+    Fetcher.close(std.mem.replace(mut s.camera, move camera))
+    s.has_camera = true
+}
+
+priv fn matte(mut s: Session, t: f64) -> Option<Shared<cue.Mask8>> needs { std.sys.Fs } {
+    if s.mask is .Some(track) {
+        let key = (t * track.fps.to_f64()).to_u64()
+        if s.mask_key != .Some(key) {
+            let next: Option<Shared<cue.Mask8>> = match move track.at(t) {
+                .Some(mask) => .Some(Shared.new(move mask))
+                .None => .None
+            }
+            release_matte(std.mem.replace(mut s.cached, move next))
+            s.mask_key = if s.cached is .Some { .Some(key) } else { .None }
+        }
+        if s.cached is .Some(mask) { return .Some(mask.share()) }
+    }
+    .None
+}
+
+pub fn still_scene(snapshot: Snapshot) -> cue.Scene {
+    let p: view cue.Project = snapshot.project
+    let sc = cue.Scene.still()
+    sc.text = snapshot.text.at(0.0)
+    sc.zoom = p.zoom.scale
+    sc.offset = p.zoom.position
+    sc.camera_layout = p.camera.layout
+    sc.camera_look = p.camera.look()
+    sc.camera_variant = p.camera.layout_variant
+    sc.camera_visible = false
+    sc
+}
+
+pub fn Session.gather(mut s: Session, renderer: render.Renderer, snapshot: Snapshot, t: f64) -> Gathered needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { PreviewError } {
+    let p: view cue.Project = snapshot.project
+    if p.source.kind is .Screenshot {
+        let path = core.screenshot_file(s.dir)
+        if s.still is .None { release_pixels(std.mem.replace(mut s.still, renderer.assets.load_abs(path))) }
+        let scene = if p.mode is .Motion || s.export_fps != 0 { cue.timeline.scene_at(p, s.tracks, t).scene } else { still_scene(snapshot) }
+        scene.camera_visible = false
+        if s.still is .Some(pm) { return Gathered { scene, screen: pm.share(), screen_id: 1 } }
+        fail PreviewError { message: "The screenshot file $path is missing." }
+    }
+    let at = cue.timeline.scene_at(p, s.tracks, t)
+    let held: Option<cue.Held> = if p.join_at(t) is .Some(j) { .Some(j.held()) } else { .None }
+    let live = s.screen.get_joined(mut s.screen_held, at.src_t, held) catch { e => fail PreviewError { message: e.message() } }
+    let screen = match move live {
+        .Some(pm) => move pm
+        .None => fail PreviewError { message: "No frame available at this time." }
+    }
+    let screen_id = s.screen.frame_id * 2 + (if held.is_some() { 1u64 } else { 0u64 })
+    if at.scene.camera_visible {
+        probe_camera(mut s)
+        if s.has_camera {
+            let offset = s.source.camera_offset
+            let cam_t = (at.src_t - offset).max(0.0)
+            let cam_held: Option<cue.Held> = if held is .Some(j) {
+                .Some(cue.Held { time: (j.time - offset).max(0.0), opacity: j.opacity })
+            } else { .None }
+            let camera = s.camera.get_joined(mut s.camera_held, cam_t, cam_held) ?? Option.None
+            let mask: Option<Shared<cue.Mask8>> = if camera is .Some { matte(mut s, cam_t) } else { .None }
+            return Gathered { scene: move at.scene, screen: move screen, screen_id, camera: move camera, mask: move mask }
+        }
+    }
+    Gathered { scene: move at.scene, screen: move screen, screen_id }
+}
