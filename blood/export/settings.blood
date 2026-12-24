@@ -1,0 +1,127 @@
+namespace export
+
+@derive(Show)
+pub enum ExportError {
+    Media(media.MediaError)
+    Compose(str)
+    Encoder(str)
+    Io(std.sys.IoError)
+    Clipboard(str)
+    MusicImport(str)
+    MusicMissing(str)
+    Pair(core.PairError)
+    Cancelled
+}
+
+pub fn ExportError.message(e: ExportError) -> str {
+    match e {
+        .Media(error) => error.message()
+        .Compose(what) => "Could not render a frame ($what). Your project is unchanged; try a smaller export size."
+        .Encoder(m) => "The encoder stopped: $m. Your project is unchanged and no partial file was kept."
+        .Io(error) => "Could not write the export: $error. Your project is unchanged."
+        .Clipboard(m) => m.clone()
+        .MusicImport(m) => m.clone()
+        .MusicMissing(name) => "The background music ($name) is missing from the project folder, so nothing was exported. Choose the music again in Sound, or switch Background sound off."
+        .Pair(error) => "Nothing was exported. ${error.message()}"
+        .Cancelled => "Export stopped. Your project is unchanged and no partial file was kept."
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum VideoFormat { Mp4, Gif }
+@derive(Copy, Eq, Show)
+pub enum ImageFormat { Png, Jpeg }
+@derive(Copy, Eq, Show)
+pub enum Resolution { P480, P720, P1080, P2160 }
+
+pub fn Resolution.scale(r: Resolution, p: cue.Project) -> f32 {
+    let a = p.canvas_aspect()
+    let short = std.num.max(std.num.min(a.w, a.h), 1).to_f32()
+    match r {
+        .P480 => 480.0 / short
+        .P720 => 720.0 / short
+        .P1080 => 1080.0 / short
+        .P2160 => 2160.0 / short
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct VideoSettings {
+    pub format: VideoFormat = VideoFormat.Mp4
+    pub fps: u32 = 60
+    pub scale: f32 = 1.0
+}
+
+pub fn VideoSettings.effective_fps(s: VideoSettings) -> u32 {
+    if s.format is .Gif { std.num.min(s.fps, 20) } else { s.fps }
+}
+
+pub fn VideoSettings.mp4_bitrate(s: VideoSettings, size: (u32, u32)) -> u64 {
+    (size.0.to_f64() * size.1.to_f64() * s.effective_fps().to_f64() * 0.22).to_u64()
+}
+
+pub fn VideoSettings.estimated_bytes(s: VideoSettings, size: (u32, u32), secs: f64) -> u64 {
+    match s.format {
+        .Mp4 => (s.mp4_bitrate(size).to_f64() / 8.0 * secs).to_u64()
+        .Gif => (size.0.to_f64() * size.1.to_f64() * s.effective_fps().to_f64() * secs * 0.1).to_u64()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stage { AnalysingCamera, Rendering }
+
+@derive(Copy, Eq, Show)
+pub struct Progress {
+    pub stage: Stage
+    pub done: u64
+    pub total: u64
+    pub bytes: u64
+    pub remaining_secs: f64
+}
+
+priv fn even(n: f32) -> u32 { n.round().max(2.0).to_u32() & 0xfffffffeu32 }
+
+pub fn output_size(p: cue.Project, scale: f32) -> (u32, u32) {
+    let a = p.canvas_aspect()
+    (even(a.w.to_f32() * scale), even(a.h.to_f32() * scale))
+}
+
+pub fn still_decode_size(src: (u32, u32), limit: (u32, u32)) -> (u32, u32) {
+    let w = src.0.to_f32().max(1.0)
+    let h = src.1.to_f32().max(1.0)
+    let scale = (limit.0.to_f32() / w).min(limit.1.to_f32() / h).min(1.0)
+    (even(w * scale), even(h * scale))
+}
+
+pub fn decode_width(p: cue.Project, size: (u32, u32)) -> u32 {
+    let (cw, ch) = match p.appearance.crop {
+        .Some(c) => (c.w.clamp(0.01, 1.0), c.h.clamp(0.01, 1.0))
+        .None => (1.0f32, 1.0f32)
+    }
+    let aspect = p.source.width.to_f32() * cw / (p.source.height.to_f32() * ch).max(1.0)
+    let device_w = size.0.to_f32().max(size.1.to_f32() * aspect)
+    let blocks = 1.0f32
+    if !(p.zoom.mode is .None) {
+        for b in p.zoom.blocks { if !b.disabled { blocks = blocks.max(b.peak_scale()) } }
+    }
+    let need = (device_w * (p.zoom.scale.max(1.0) * blocks) / cw * 1.05).ceil()
+    need.min(size.0.to_f32() * 2.2).min(p.source.width.to_f32()).max(2.0).to_u32()
+}
+
+pub fn frame_window(decoded: (u32, u32), output: (u32, u32), cores: u64, paired: bool) -> u64 {
+    let pixels = decoded.0.to_f64() * decoded.1.to_f64()
+    let canvas = output.0.to_f64() * output.1.to_f64()
+    let bytes = (pixels * 4.0 + canvas * 8.0) * (if paired { 2.0 } else { 1.0 })
+    (402653184.0 / bytes.max(1.0)).min(cores.to_f64() * 2.0).max(1.0).to_u64()
+}
+
+pub fn default_export_path(p: cue.Project, ext: str) -> str needs { std.sys.Env } {
+    let base = if std.sys.home_dir() is .Some(dir) { std.path.join(dir, "Documents") } else { std.sys.temp_dir() }
+    let safe = std.text.replace(std.text.replace(std.text.replace(p.name, "/", "-"), ":", "-"), "\\", "-")
+    std.path.join(base, "$safe.$ext")
+}
+
+priv fn beside(out: str, ext: str) -> str needs { std.sys.Fs } {
+    let (pid, seed) = std.sys.Fs.temp_seed(out)
+    std.path.join(std.path.parent(out) ?? ".", ".cue-$pid-$seed.$ext")
+}

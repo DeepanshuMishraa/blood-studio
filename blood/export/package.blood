@@ -1,0 +1,11 @@
+Package {
+    name: "export"
+    deps: [
+        Dep { name: "cue" }
+        Dep { name: "core" }
+        Dep { name: "gfx" }
+        Dep { name: "render" }
+        Dep { name: "media" }
+        Dep { name: "preview" }
+    ]
+}
