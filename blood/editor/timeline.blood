@@ -13,11 +13,12 @@ pub struct TrackEvent {
     end: f64
 }
 
-@derive(Copy)
 pub struct Track {
     pub scroll: f32 = 0.0
     pub pps: f32 = 0.0
     pub held: Option<TrackEvent> = .None
+    width: f32 = 0.0
+    creating: Option<(u64, f64, f64)> = .None
 }
 
 @derive(Copy)
@@ -40,6 +41,39 @@ fn Model.axis(s: Model, width: f32) -> Axis {
 
 fn Axis.x(a: Axis, time: f64) -> f32 { time.to_f32() * a.pps - a.scroll + 12.0 }
 fn Axis.time(a: Axis, x: f32) -> f64 { ((x + a.scroll - 12.0) / a.pps).to_f64() }
+
+fn Model.follow_playhead(mut s: Model) {
+    if s.track.width <= 0.0 || s.track.pps == 0.0 { return }
+    let a = s.axis(s.track.width)
+    let x = a.x(s.playhead)
+    if x > a.width - 12.0 || x < 0.0 {
+        s.track.scroll = (s.playhead.to_f32() * a.pps - 24.0).clamp(0.0, a.max_scroll)
+    }
+}
+
+fn Model.create_zoom(mut s: Model, kind: ui.DragKind, t: f64) {
+    let at = t.clamp(0.0, s.duration())
+    if kind is .Start {
+        s.track.creating = .None
+        if s.add_zoom(at) is .Some(i) {
+            let b = s.project.zoom.blocks[i]
+            s.track.creating = .Some((i, b.start, b.end))
+        }
+        return
+    }
+    let .Some((i, origin, initial)) = s.track.creating else { return }
+    if kind is .Cancel || kind is .End { s.track.creating = .None }
+    if kind is .Cancel || i >= s.project.zoom.blocks.len() { return }
+    let src = s.out_to_src(at)
+    let (start, end) = if (src - origin).abs() < 0.12 { (origin, initial) }
+        else if src >= origin { (origin, src.max(origin + 0.3).min(s.project.source.duration)) }
+        else { (src.min(origin - 0.3).max(0.0), origin) }
+    let b = s.project.zoom.blocks[i]
+    if b.start == start && b.end == end { return }
+    s.project.zoom.blocks[i].start = start
+    s.project.zoom.blocks[i].end = end
+    s.changed()
+}
 
 fn visible_samples(x: f32, step: f32, count: u64, width: f32) -> (u64, u64) {
     let first = (-x / step).floor().max(0.0).to_u64()
@@ -129,6 +163,7 @@ fn Model.track_event(mut s: Model, e: TrackEvent) {
             if g.grab is .Left { seg.start = (g.start + d).clamp(lo, (seg.end - 0.1).max(lo)) }
             else { seg.end = (g.end + d).clamp((seg.start + 0.1).min(hi), hi) }
             s.project.segments[i] = seg
+            s.refresh_captions()
         }
     }
     s.changed()
@@ -158,21 +193,34 @@ priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f
                     v.text("name", label, type_of(mut v, bone(), 12.0, typeface.SEMIBOLD))
                 }
             }
+            if selected && wide >= 24.0 {
+                v.canvas("grips", ui.Size { w: wide, h: 30.0 - thin }) { mut g, _ =>
+                    if x >= 0.0 { g.line(pt(7.0, 9.0), pt(7.0, 21.0 - thin), thread(2.0, bone())) }
+                    if right <= a.width { g.line(pt(wide - 7.0, 9.0), pt(wide - 7.0, 21.0 - thin), thread(2.0, bone())) }
+                }
+            }
             bare(mut v, "drag", label, 9.0, .Select(item))
             v.on_drag { ev =>
                 if s.cutting {
-                    if ev.kind is .Start { return .Some(.CutAt(a.time(left + ev.x - ev.rect.x))) }
+                    if ev.kind is .Start {
+                        let t = a.time(left + ev.x - ev.rect.x)
+                        return if item is .Music(_) { .Some(.CutMusic(t)) } else { .Some(.CutAt(t)) }
+                    }
                     return .None
                 }
                 let grip = (ev.start_x - ev.rect.x)
                 let edge = (ev.rect.w / 3.0).min(10.0)
-                let grab: Grab = if grip < edge { .Left } else if grip > ev.rect.w - edge { .Right } else { .Move }
+                let grab: Grab = if x >= 0.0 && grip < edge { .Left } else if right <= a.width && grip > ev.rect.w - edge { .Right } else { .Move }
                 let event = TrackEvent { item, kind: ev.kind, grab, delta: ((ev.x - ev.start_x) / a.pps).to_f64(), start, end }
                 if item is .Segment(i) {
                     event.start = s.project.segments[i].start
                     event.end = s.project.segments[i].end
                 }
                 .Some(.Track(event))
+            }
+            v.on_input { move ev =>
+                if ev.kind is .Down { button: .Right, .. } { .Send(.Context(item)) }
+                else { wheel(a, ev.kind) }
             }
         }
     }
@@ -182,8 +230,18 @@ fn Model.track_height(s: Model) -> f32 {
     let h: f32 = 134.0
     if !s.project.camera.clips.is_empty() { h += 34.0 }
     if s.project.audio.music is .Some(_) { h += 34.0 }
+    if !s.captions.chips.is_empty() { h += 30.0 }
     for a in s.project.annotations { if a.time is .Some(_) { h += 34.0; break } }
     h
+}
+
+priv fn wheel(a: Axis, kind: ui.InputKind) -> ui.Reply<Msg> {
+    if kind is .Wheel { dx, dy, .. } {
+        if a.max_scroll > 0.0 {
+            return .Send(.Scroll { ratio: (a.scroll + dx + dy) / a.max_scroll, width: a.width })
+        }
+    }
+    .Pass
 }
 
 fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
@@ -219,7 +277,9 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
             }
             bare(mut v, "create", "Add motion effect", 9.0, .AddZoom)
             v.on_drag { ev =>
-                if ev.kind is .Start { .Some(.NewZoom(a.time(ev.x - ev.rect.x).clamp(0.0, s.duration()))) } else { .None }
+                let t = a.time(ev.x - ev.rect.x)
+                if s.cutting { if ev.kind is .Start { .Some(.CutAt(t)) } else { .None } }
+                else { .Some(.NewZoom(ev.kind, t)) }
             }
         }
         for i in 0..s.project.zoom.blocks.len() {
@@ -233,6 +293,7 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
             t += seg.out_len()
         }
         let row: f32 = 118.0
+        if !s.captions.chips.is_empty() { caption_track(s, mut v, a, row); row += 30.0 }
         for i in 0..s.project.camera.clips.len() {
             let c = s.project.camera.clips[i]
             clip(s, mut v, a, .CamClip(i), "Camera", row, c.start, c.end)
@@ -264,4 +325,5 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
             g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(6.0, blood()))
         }
     }
+    v.on_input { move ev => wheel(a, ev.kind) }
 }
