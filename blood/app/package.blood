@@ -6,6 +6,7 @@ Package {
         Dep { name: "core" }
         Dep { name: "editorui" }
         Dep { name: "media" }
+        Dep { name: "mcp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }

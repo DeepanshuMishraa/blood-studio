@@ -34,10 +34,15 @@ pub fn start(running_port: std.sync.Atomic<u16>, stop: std.sync.Atomic<bool>)
     needs { Bridge, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     if disabled() { return }
+    start_at(discovery.path(), running_port, stop)?
+}
+
+pub fn start_at(file: str, running_port: std.sync.Atomic<u16>, stop: std.sync.Atomic<bool>)
+    needs { Bridge, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
     let listener = bind()?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
-    let file = discovery.path()
     discovery.write_at(file, port) catch {
         err => std.sys.Stdio.eprintln("MCP is listening on $port but the discovery file failed: $err")
     }

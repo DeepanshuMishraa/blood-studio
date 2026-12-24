@@ -1,0 +1,38 @@
+namespace app
+
+priv fn tool(tool: mcp.Tool, args: str = "{}") -> mcp.Command {
+    mcp.Command { tool, args: std.json.Value.parse(args) ?? .Null, port: 47821 }
+}
+
+test "commands edit only the focused document and share native undo and disk history" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = App { lib: Library { root: "/lib", today: std.time.civil_from_days(0) } }
+        let index = core.Index.new()
+        for name in ["first", "second"] {
+            let dir = "/lib/$name"
+            std.sys.Fs.make_dir_all(dir)?
+            core.save(dir, stored_project(name))?
+            open_project(mut s, dir)
+        }
+        assert s.documents.len() == 2
+        let edit = tool(.AppearanceSet, r#"{"padding":38}"#)
+        assert (try dispatch(mut s, mut index, edit)).is_err()
+        s.focused_editor = .Some(s.documents[0].id)
+        let original = s.documents[0].model.project.clone()
+        let _ = dispatch(mut s, mut index, edit)?
+        let updated = core.load("/lib/first")?
+        assert updated != original && updated == s.documents[0].model.project
+        assert s.documents[1].model.project == stored_project("second")
+        let _ = dispatch(mut s, mut index, tool(.Undo))?
+        assert core.load("/lib/first")? == original
+        let _ = dispatch(mut s, mut index, tool(.Redo))?
+        assert core.load("/lib/first")? == updated
+        let _ = dispatch(mut s, mut index, tool(.PreviewSeek, r#"{"t":2.5}"#))?
+        assert s.documents[0].model.playhead == 2.5
+        assert s.documents[1].model.playhead == 0.0
+        let _ = dispatch(mut s, mut index, tool(.CaptureDelete, r#"{"dir":"/lib/first","confirm":true}"#))?
+        assert s.documents.len() == 1
+        assert (try dispatch(mut s, mut index, edit)).is_err()
+        assert s.documents[0].model.project == stored_project("second")
+    }
+}

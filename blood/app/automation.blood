@@ -1,0 +1,109 @@
+namespace app
+
+impl mcp.Editors for App {
+    fn library(s: Self) -> str { s.lib.root.clone() }
+    fn editor_count(s: Self) -> u64 { s.documents.len() }
+    fn active(s: Self) -> Option<str> {
+        let id = s.focused_editor?
+        for d in s.documents { if d.id == id { return .Some(d.dir.clone()) } }
+        .None
+    }
+    fn read(s: Self, dir: str) -> Option<cue.Project> {
+        for d in s.documents { if d.dir == dir { return .Some(d.model.project.clone()) } }
+        .None
+    }
+    fn open(mut s: Self, dir: str, move project: cue.Project) {
+        for d in s.documents { if d.dir == dir { return } }
+        s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move project) })
+        s.next_id += 1
+    }
+    fn commit(mut s: Self, dir: str, move project: cue.Project) {
+        for d in mut s.documents {
+            if d.dir != dir { continue }
+            let previous = std.mem.replace(mut d.model.project, move project)
+            d.model.history.snapshot(previous)
+            d.model.sel = .None
+            d.model.changed()
+            break
+        }
+    }
+    fn deleted(mut s: Self, dir: str) {
+        s.documents.retain { d => d.dir != dir }
+        if s.documents.is_empty() { s.library_open = true }
+    }
+    fn history(mut s: Self, dir: str, redo: bool) {
+        for d in mut s.documents {
+            if d.dir != dir { continue }
+            let cmds = ui.Cmds.new<editorui.Msg>()
+            editorui.on(mut d.model, if redo { .Redo } else { .Undo }, mut cmds)
+            break
+        }
+    }
+    fn seek(mut s: Self, dir: str, seconds: f64) {
+        for d in mut s.documents { if d.dir == dir { d.model.seek(seconds); break } }
+    }
+}
+
+priv struct Automation {
+    commands: std.sync.Channel<mcp.Command>
+    replies: std.sync.Channel<Result<mcp.Output, mcp.Error>>
+    port: std.sync.Atomic<u16>
+    quit: std.sync.Atomic<bool>
+}
+
+priv fn new_automation() -> Automation {
+    Automation {
+        commands: std.sync.Channel.new(1), replies: std.sync.Channel.new(1),
+        port: std.sync.Atomic.new(0u16), quit: std.sync.Atomic.new(false)
+    }
+}
+
+priv fn serve_automation(a: Automation, file: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { mcp.Bridge.Queue(a.commands, a.replies) } {
+        mcp.start_at(file, a.port, a.quit) catch { _ => std.sys.Stdio.eprintln("Could not start the local MCP server.") }
+    }
+}
+
+priv fn stop_automation(a: Automation) {
+    a.quit.store(true, .Release)
+    a.commands.close()
+    a.replies.close()
+}
+
+priv fn release_automation(move a: Automation) {
+    std.sync.Channel.release(move a.commands)
+    std.sync.Channel.release(move a.replies)
+    let _ = std.sync.Atomic.into_inner(move a.port)
+    let _ = std.sync.Atomic.into_inner(move a.quit)
+}
+
+priv fn dispatch(mut s: App, mut index: core.Index, cmd: mcp.Command) -> mcp.Output
+    needs { std.sys.Fs, std.sys.Clock } fails { mcp.Error } {
+    let output = match cmd.tool {
+        .CapturesList => mcp.captures_list(mut index, s.lib.root, cmd.args)?
+        .CaptureDelete => mcp.capture_delete(mut s, mut index, cmd)?
+        _ => mcp.editor_command(mut s, cmd)?
+    }
+    if cmd.tool.is_edit() || cmd.tool is .Undo || cmd.tool is .Redo {
+        let target = if (try cmd.args.get("dir")) is .Ok(path) { path.as_str() } else { mcp.Editors.active(s) }
+        for d in mut s.documents {
+            if !(target is .Some(path) && path == d.dir) { continue }
+            if !save_document(mut d) { fail mcp.Error { message: "Could not save ${d.dir}. The edit remains open in Blood Studio." } }
+        }
+    }
+    if cmd.tool.is_edit() || cmd.tool is .CaptureDelete { refresh(mut s) }
+    output
+}
+
+priv fn sync_automation(mut runner: ui.app.Runner<Window, Msg>, mut s: App, a: Automation, mut index: core.Index)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let .Ok(cmd) = a.commands.try_recv() else { return }
+    s.focused_editor = .None
+    for d in s.documents {
+        if runner.window(.Project(d.id)) is .Some(info) && info.focused { s.focused_editor = .Some(d.id); break }
+    }
+    let result = try dispatch(mut s, mut index, cmd)
+    let _ = a.replies.try_send(move result)
+    runner.invalidate_all()
+    runner.wake_now()
+}

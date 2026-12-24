@@ -21,6 +21,7 @@ priv struct Document {
 pub struct App {
     priv lib: Library
     priv documents: Vec<Document> = []
+    priv focused_editor: Option<u64> = .None
     priv next_id: u64 = 1
     priv library_open: bool = true
     priv palette: Palette = DARK
@@ -41,8 +42,7 @@ priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
 priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
     for d in s.documents { if d.dir == dir { return } }
     let project = core.load(dir) catch { e => { s.error = e.message; return } }
-    s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move project) })
-    s.next_id += 1
+    mcp.Editors.open(mut s, dir, move project)
 }
 
 priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -282,8 +282,24 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
     }
 }
 
+priv fn run_desktop(mut s: App, bridge: Automation) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host } {
+    let runner = ui.app.Runner.open<Window, Msg>()
+    defer runner.close()
+    if !mcp.disabled() { runner.set_idle_wait_ms(50) }
+    let index = core.Index.new()
+    while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
+        if runner.open_error_count() > 0 {
+            std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
+            return 2
+        }
+        sync_automation(mut runner, mut s, bridge, mut index)
+        sync_images(mut runner, mut s)
+    }
+    0
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.PoolTasks } {
         let args = std.os.args()
         core.migrate()
         let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { core.root() }
@@ -298,15 +314,16 @@ pub fn main() -> u8 {
             else if args[0] == "--capture-bar" { open_bar(mut s.bar) }
             else { browse(mut s, args[0]) }
         }
-        let runner = ui.app.Runner.open<Window, Msg>()
-        defer runner.close()
-        while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
-            if runner.open_error_count() > 0 {
-                std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
-                return 2
-            }
-            sync_images(mut runner, mut s)
+        let bridge = new_automation()
+        defer release_automation(move bridge)
+        if mcp.disabled() { return run_desktop(mut s, bridge) }
+        let discovery = mcp.discovery.path()
+        scope {
+            let worker = fork { serve_automation(bridge, discovery) }
+            let result = run_desktop(mut s, bridge)
+            stop_automation(bridge)
+            std.tasks.Task.join_ok(move worker)
+            result
         }
-        0
     }
 }
