@@ -1,0 +1,94 @@
+namespace mcp
+
+priv fn rect(v: std.json.Value) -> cue.NRect fails { Error } {
+    if !v.is_object() { fail error("rect must be {x, y, w, h}.") }
+    cue.NRect { x: number(v, "x"), y: number(v, "y"), w: number(v, "w", 1.0), h: number(v, "h", 1.0) }
+}
+
+priv fn span(v: std.json.Value) -> Option<cue.Span> fails { Error } {
+    if v.is_null() { return .None }
+    if !v.is_array() { fail error("time must be [start, end] or null.") }
+    let start = item(v, 0).as_f64() ?? 0.0
+    .Some(cue.Span { start, end: item(v, 1).as_f64() ?? start })
+}
+
+priv fn pen(v: std.json.Value, highlighter: bool) -> cue.AnnotationKind fails { Error } {
+    if !v.is_object() { fail error("pen/highlighter must be an object.") }
+    let rows = field(v, "points")
+    let points: Vec<cue.NPoint> = []
+    if rows.is_array() {
+        for i in 0..rows.len() {
+            let p = item(rows, i)
+            let x = if p.is_array() { item(p, 0) } else { field(p, "x") }
+            let y = if p.is_array() { item(p, 1) } else { field(p, "y") }
+            let .Some(px) = x.as_f64() else { continue }
+            let .Some(py) = y.as_f64() else { continue }
+            points.push(cue.NPoint { x: px.to_f32(), y: py.to_f32() })
+        }
+    }
+    let ink = color(v)?
+    let width = number(v, "width", 4.0)
+    if highlighter { .Highlighter { points, color: ink, width } } else { .Pen { points, color: ink, width } }
+}
+
+priv fn annotation_kind(v: std.json.Value) -> cue.AnnotationKind fails { Error } {
+    if field(v, "shape").as_str() is .Some(s) {
+        let kind: cue.ShapeKind = match std.text.ascii_lower_str(s) {
+            "rect" | "rectangle" => .Rect,
+            "ellipse" | "circle" => .Ellipse,
+            "line" => .Line,
+            "arrow" => .Arrow,
+            other => fail error("Unknown shape `$other`. Use rect, ellipse, line or arrow.")
+        }
+        return .Shape { kind, color: color(v)?, filled: boolean(v, "filled"), width: number(v, "width", 4.0) }
+    }
+    if field(v, "text").as_str() is .Some(text) {
+        let style: cue.TextFace = match std.text.ascii_lower_str(field(v, "style").as_str() ?? "simple") {
+            "simple" => .Simple,
+            "bold" => .Bold,
+            "mono" => .Mono,
+            "rounded" => .Rounded,
+            other => fail error("Unknown text style `$other`. Use simple, bold, mono or rounded.")
+        }
+        let backdrop: cue.TextBackdrop = match std.text.ascii_lower_str(field(v, "backdrop").as_str() ?? "standard") {
+            "standard" | "none" => .Standard,
+            "box" => .Box,
+            "pill" => .Pill,
+            other => fail error("Unknown text backdrop `$other`. Use standard, box or pill.")
+        }
+        let align: cue.TextAlignment = match std.text.ascii_lower_str(field(v, "align").as_str() ?? "left") {
+            "left" => .Left,
+            "center" => .Center,
+            "right" => .Right,
+            other => fail error("Unknown text align `$other`. Use left, center or right.")
+        }
+        return .Text { text, size: number(v, "size", 48.0), color: color(v)?, style, backdrop, align }
+    }
+    if v.get_view("pixelate").is_some() { return .Pixelate { amount: number(v, "pixelate", 12.0) } }
+    if v.get_view("spotlight").is_some() { return .Spotlight { dim: number(v, "spotlight", 60.0) } }
+    if v.get_view("pen") is .Some(p) { return pen(p, false)? }
+    if v.get_view("highlighter") is .Some(p) { return pen(p, true)? }
+    from_json<cue.AnnotationKind>(v, "Invalid annotation kind")?
+}
+
+priv fn annotation_add(mut p: cue.Project, args: std.json.Value) -> u64 fails { Error } {
+    let kind = annotation_kind(field(args, "kind"))?
+    let bounds = rect(field(args, "rect"))?
+    let time = span(field(args, "time"))?
+    let id = p.fresh_id()
+    p.annotations.push(cue.Annotation { id, rect: bounds, kind, time })
+    id
+}
+
+priv fn annotation_edit(mut p: cue.Project, tool: Tool, args: std.json.Value) fails { Error } {
+    let id = integer(args, "id")
+    let i = p.annotations.find_index({ a => a.id == id }) ?? fail error("No annotation with id $id.")
+    if tool is .AnnotationRemove {
+        p.annotations.retain { a => a.id != id }
+        return
+    }
+    if supplied(args, "kind") { p.annotations[i].kind = annotation_kind(field(args, "kind"))? }
+    if supplied(args, "rect") { p.annotations[i].rect = rect(field(args, "rect"))? }
+    // An explicit null clears a timed annotation; leaving out time preserves it.
+    if args.get_view("time") is .Some(value) { p.annotations[i].time = span(value)? }
+}

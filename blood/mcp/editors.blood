@@ -1,0 +1,128 @@
+namespace mcp
+
+/// Only the UI owns open documents. All methods run synchronously on its event loop.
+pub trait Editors {
+    fn library(app: Self) -> str
+    fn active(app: Self) -> Option<str>
+    fn editor_count(app: Self) -> u64
+    fn read(app: Self, dir: str) -> Option<cue.Project>
+    fn open(mut app: Self, dir: str, move project: cue.Project)
+    fn commit(mut app: Self, dir: str, move project: cue.Project)
+    fn deleted(mut app: Self, dir: str)
+    fn history(mut app: Self, dir: str, redo: bool)
+    fn seek(mut app: Self, dir: str, seconds: f64)
+}
+
+priv fn load(dir: str) -> cue.Project needs { std.sys.Fs } fails { Error } {
+    core.load(dir) catch { e => fail error(e.message) }
+}
+
+priv fn open_editor<A: Editors + ?Discard>(mut app: A, dir: str) needs { std.sys.Fs } fails { Error } {
+    let p = app.read(dir) ?? load(dir)?
+    app.open(dir, move p)
+}
+
+priv fn required_dir(command: Command) -> str fails { Error } {
+    field(command.args, "dir").as_str() ?? fail error("This tool needs `dir` (a capture folder from captures_list).")
+}
+
+pub fn read_project<A: Editors + ?Discard>(app: A, command: Command) -> ProjectView needs { std.sys.Fs } fails { Error } {
+    let requested = field(command.args, "dir").as_str()
+    let which = if requested.is_some() { requested } else { app.active() }
+    if which is .Some(dir) {
+        if app.read(dir) is .Some(project) { return ProjectView { dir, live: true, project } }
+    }
+    if command.tool is .Undo || command.tool is .Redo || command.tool is .PreviewSeek {
+        let suffix = if requested.is_some() { " for this capture" } else { "" }
+        fail error("No editor is open$suffix. undo, redo and preview_seek only work on a live editor. Call `capture_open` first.")
+    }
+    let .Some(dir) = requested else {
+        fail error("No editor is open and no `dir` was given. Pass the capture folder from `captures_list`.")
+    }
+    let project = load(dir)?
+    ProjectView { dir, live: false, project }
+}
+
+pub fn editor_command<A: Editors + ?Discard>(mut app: A, command: Command) -> Output needs { std.sys.Fs } fails { Error } {
+    validate(command.tool, command.args)?
+    if command.tool is .CaptureOpen {
+        let dir = required_dir(command)?
+        open_editor(mut app, dir)?
+        return ok_dir(dir)?
+    }
+    let view = read_project(app, command)?
+    if command.tool is .Undo || command.tool is .Redo {
+        app.history(view.dir, command.tool is .Redo)
+        view.project = app.read(view.dir) ?? fail error("No editor is open.")
+        return structured(view)?
+    }
+    if command.tool is .PreviewSeek {
+        let t = decimal(command.args, "t")
+        app.seek(view.dir, t)
+        let out = std.json.object()
+        out.push("ok", json(true)?)
+        out.push("t", json(t)?)
+        return Output { value: out.finish() }
+    }
+    let response = project_command(mut view, command)?
+    if command.tool.is_edit() {
+        if view.live {
+            app.commit(view.dir, move view.project)
+        } else {
+            core.save(view.dir, view.project) catch { e => fail error("Could not save the project: $e") }
+            if command.tool is .StillToMotion && boolean(command.args, "open_editor", true) {
+                app.open(view.dir, move view.project)
+            }
+        }
+    }
+    response
+}
+
+priv fn ok_dir(dir: str) -> Output fails { Error } {
+    let out = std.json.object()
+    out.push("dir", json(dir)?)
+    out.push("ok", json(true)?)
+    Output { value: out.finish() }
+}
+
+@derive(std.Json)
+priv struct Row {
+    created_secs: u64
+    dir: str
+    duration: Option<f64>
+    kind: str
+    name: str
+}
+
+pub fn captures_list(mut index: core.Index, root: str, args: std.json.Value) -> Output needs { std.sys.Fs } fails { Error } {
+    let filter: Option<cue.SourceKind> = if field(args, "kind").as_str() is .Some(s) { .Some(parse_source_kind(s)?) } else { .None }
+    let rows: Vec<Row> = []
+    for c in index.scan(root) {
+        if filter.is_some() && filter != .Some(c.kind) { continue }
+        rows.push(Row {
+            created_secs: std.num.max(c.created.ns, 0).to_u64() / 1_000_000_000, dir: c.dir.clone(), duration: c.duration,
+            kind: if c.kind is .Recording { "recording" } else { "screenshot" }, name: c.name.clone()
+        })
+    }
+    let out = std.json.object()
+    out.push("captures", json(rows)?)
+    out.push("root", json(root)?)
+    Output { value: out.finish() }
+}
+
+pub fn capture_delete<A: Editors + ?Discard>(mut app: A, mut index: core.Index, command: Command) -> Output
+    needs { std.sys.Fs } fails { Error } {
+    if !boolean(command.args, "confirm") {
+        fail error("capture_delete removes the folder permanently. Pass confirm: true to proceed.")
+    }
+    let dir = required_dir(command)?
+    let captures = index.scan(app.library())
+    if captures.find_index({ c => c.dir == dir }).is_none() {
+        fail error("Could not delete the capture: not a capture folder in the library.")
+    }
+    core.delete(dir) catch { e => fail error("Could not delete the capture: $e") }
+    app.deleted(dir)
+    let out = std.json.object()
+    out.push("ok", json(true)?)
+    Output { value: out.finish() }
+}

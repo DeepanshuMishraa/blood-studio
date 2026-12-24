@@ -54,7 +54,7 @@ priv fn string(value: std.json.Value, name: str) -> str { field(value, name).as_
 
 priv fn info(version: str) -> str {
     let chosen = if supported(version) && version != LATEST { version.clone() } else { LEGACY }
-    "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
+    "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Blood Studio\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
 }
 
 priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
@@ -70,7 +70,7 @@ priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, curren
             let output = call(name, input, port)
             if current { "{\"resultType\":\"complete\",${output[1..output.len()]}" } else { output }
         },
-        "server/discover" if current => "{\"resultType\":\"complete\",\"supportedVersions\":$VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"}}",
+        "server/discover" if current => "{\"resultType\":\"complete\",\"supportedVersions\":$VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"serverInfo\":{\"name\":\"Blood Studio\",\"version\":\"$VERSION\"}}",
         "ping" if !current => "{}",
         "resources/list" => "{$extra\"resources\":[]}",
         "resources/templates/list" => "{$extra\"resourceTemplates\":[]}",

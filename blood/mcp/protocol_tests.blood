@@ -42,6 +42,7 @@ test "session negotiates a protocol and dispatches a tool through the bridge" {
         assert init.status == 200
         assert init.body_text()?.starts_with("data: \nid: 0\nretry: 3000\n\ndata: ")
         assert init.body_text()?.contains(r#""protocolVersion":"2025-11-25""#)
+        assert init.body_text()?.contains(r#""serverInfo":{"name":"Blood Studio","version":"0.1.0"}"#)
         let sid = init.headers_all("Mcp-Session-Id")[0].clone()
         assert sid.len() == 36
         assert http.call_exchange(post(READY).header("Mcp-Session-Id", sid)).status == 202
