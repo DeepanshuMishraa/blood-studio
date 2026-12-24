@@ -1,0 +1,66 @@
+namespace speech
+
+priv fn ffmpeg(windows: bool, mic: Option<str>, file: str) -> std.sys.Command fails { Error } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-nostdin", "-hide_banner", "-loglevel", "error"]
+    let input: Vec<str> = []
+    if mic is .Some(id) {
+        let device = std.text.ascii_lower_str(id)
+        if device.trim().is_empty() || device.contains("\x00") || device.contains(":") || device.ends_with(".monitor")
+            || device == "@default_monitor@" || device == "virtual-audio-capturer" {
+            fail Error { message: "Select a microphone rather than a system audio monitor for voice following." }
+        }
+        input = if windows {
+            ["-f", "dshow", "-audio_buffer_size", "50", "-i", "audio=$id"]
+        } else {
+            ["-f", "pulse", "-fragment_size", "1600", "-i", id.clone()]
+        }
+    } else {
+        input = ["-protocol_whitelist", "file", "-i", "file:$file"]
+    }
+    cmd.args.append_move(move input)
+    for arg in ["-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "-flush_packets", "1", "pipe:1"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd
+}
+
+priv fn duration(path: str) -> f64 needs { std.sys.Process } {
+    let probe = std.sys.command("ffprobe")
+    probe.timeout_ns = 10_000_000_000
+    probe.args = ["-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", "-i", "file:$path"]
+    let output = std.sys.Process.run_status(probe) ?? return 0.0
+    if !(output.status is .Code(0)) { return 0.0 }
+    let seconds = std.num.parse_f64(output.stdout.trim()) ?? return 0.0
+    if seconds.is_finite() && seconds > 0.0 { seconds } else { 0.0 }
+}
+
+priv fn stream(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true
+    }
+    std.sys.spawn_io(cmd, options) catch {
+        _ => fail Error { message: "Could not start FFmpeg for speech recognition. Install ffmpeg and make sure it is on PATH." }
+    }
+}
+
+priv fn level(data: [u8]) -> f64 {
+    let n = data.len() / 2
+    if n == 0 { return 0.0 }
+    let energy: f64 = 0.0
+    for i in 0..n {
+        let x = std.bytes.load_i16_le(data, i * 2).to_f64() / 32768.0
+        energy += x * x
+    }
+    let rms = (energy / n.to_f64()).sqrt()
+    ((20.0 * std.num.max(rms, 1e-6).log10() + 55.0) / 45.0).clamp(0.0, 1.0)
+}
+
+priv fn source_file(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let missing = Error { message: "Choose an existing audio file for transcription." }
+    let file = std.sys.Fs.resolve(path) ?? fail missing
+    let stat = std.sys.Fs.stat(file) ?? fail missing
+    if !(stat.kind is .File) || stat.len == 0 { fail missing }
+    file
+}

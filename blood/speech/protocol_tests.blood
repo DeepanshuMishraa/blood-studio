@@ -1,0 +1,90 @@
+namespace speech
+
+test "Vosk utterances produce helper words in absolute seconds" {
+    let words: Vec<Word> = []
+    append_words(mut words, r#"{"text":"hello","result":[{"word":"hello","start":0.1,"end":0.36,"conf":0.7}]}"#)?
+    append_words(mut words, r#"{"text":""}"#)?
+    append_words(mut words, r#"{"text":"world","result":[{"word":"world","start":1.4,"end":1.8}]}"#)?
+    let data = transcript("en-US", words)
+    let root = std.json.Cursor.new(data)
+    assert root.field("event")?.as_str()? == "transcript"
+    assert root.field("locale")?.as_str()? == "en-US"
+    assert words.len() == 2 && words[1].start == 1.4 && words[1].end == 1.8
+    assert data.contains("\"text\":\"hello\"")
+    assert (try append_words(mut words, r#"{"text":"no timestamps"}"#)).is_err()
+    assert (try append_words(mut words, r#"{"result":[{"word":"test","start":3,"end":2}]}"#)).is_err()
+}
+
+test "partial words replace the current guess, finals settle it" {
+    let previous = ""
+    let partial = r#"{"partial":"hello"}"#
+    assert heard(mut previous, partial, false)? == .Some(r#"{"event":"heard","text":"hello","final":false}"#)
+    assert heard(mut previous, partial, false)?.is_none()
+    let final = heard(mut previous, r#"{"text":"hello [unk]"}"#, true)?
+    assert final == .Some(r#"{"event":"heard","text":"hello","final":true}"#)
+    assert previous.is_empty()
+    assert heard(mut previous, partial, false)?.is_some()
+    assert heard(mut previous, r#"{"partial":""}"#, false)?.is_some()
+    assert (try heard(mut previous, "bad", true)).is_err()
+}
+
+test "loading a relative speech DLL is refused" {
+    provide { std.Unsafe } {
+        provide { Native } {
+            assert (try load_library("local/libvosk.dll")).is_err()
+        }
+    }
+}
+
+test "Vosk reports a missing library or model before starting capture" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Native } {
+            let dir = std.r#test.TempDir.with_prefix("empty-model")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let installed = std.sys.Env.var("BLOOD_VOSK_LIBRARY")
+            let library = installed ?? std.path.join(dir.path(), "missing-libvosk.dll")
+            let message = try {
+                let decoder = open_decoder(dir.path(), library, .None)?
+                close_decoder(move decoder)
+                ""
+            } catch { e => e.message }
+            let expected = if installed.is_some() { "BLOOD_VOSK_MODEL" } else { "BLOOD_VOSK_LIBRARY" }
+            assert message.contains(expected)
+        }
+    }
+}
+
+test "FFmpeg uses explicit mic IDs and restricts transcription to local files" {
+    let linux = ffmpeg(false, .Some("alsa_input.usb-test.analog-stereo"), "")?
+    assert linux.args.contains("pulse") && linux.args.contains("alsa_input.usb-test.analog-stereo")
+    let windows = ffmpeg(true, .Some("Studio Mic (USB Audio)"), "")?
+    assert windows.args.contains("dshow") && windows.args.contains("audio=Studio Mic (USB Audio)")
+    assert (try ffmpeg(true, .Some("mic:video=camera"), "")).is_err()
+    assert (try ffmpeg(false, .Some("speaker.monitor"), "")).is_err()
+    let local = ffmpeg(false, .None, "example input.wav")?
+    assert local.args.contains("-protocol_whitelist") && local.args.contains("file")
+    assert local.args.contains("file:example input.wav")
+    assert local.args.contains("16000") && local.args.contains("s16le")
+}
+
+test "missing microphone and a closed listener never launch a capture" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Native } {
+            assert (try listen(.None, .None, .None, { => false })).is_err()
+            listen(.Some("fixture"), .None, .None, { => true })?
+            let dir = std.r#test.TempDir.with_prefix("speech-input")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            assert (try transcribe(dir.path(), .None)).is_err()
+        }
+    }
+}
+
+test "transcription progress is a bounded helper event" {
+    let data = progress(0.35)
+    let event = std.json.Cursor.new(data)
+    assert event.field("event")?.as_str()? == "progress"
+    assert event.field("stage")?.as_str()? == "transcribe"
+    assert event.field("fraction")?.as_f64()? == 0.35
+    assert progress(-1.0) == progress(0.0)
+    assert progress(1.5) == progress(1.0)
+}
