@@ -1,0 +1,42 @@
+namespace portal
+
+priv linear struct Output {
+    priv fd: i32
+    priv temporary: str
+    priv path: str
+}
+
+priv fn stage(path: str) -> Output needs { Native } fails { Error } {
+    if path.is_empty() || path.contains("\0") { fail Error { message: "Invalid output filename." } }
+    let name = std.bytes.of_str("$path.XXXXXX\0")
+    let fd = Native.temporary(mut name, 524288)
+    if fd < 0 { fail Error { message: "Could not create a capture file. Check the destination folder and permissions." } }
+    let temporary = std.text.from_utf8_slice(name.view_of()[0..name.len() - 1]) catch {
+        _ => {
+            let _ = Native.close(fd)
+            fail Error { message: "Invalid temporary filename." }
+        }
+    }
+    Output { fd, temporary, path: path.clone() }
+}
+
+priv fn discard(move file: Output) needs { Native } {
+    let Output { fd, temporary, .. } = move file
+    if std.os.target() is .Linux {
+        let _ = Native.close(fd)
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(temporary)) is .Ok(name) { let _ = Native.remove(name) }
+        }
+    }
+}
+
+priv fn publish(move file: Output) needs { Native } fails { Error } {
+    let Output { fd, temporary, path } = move file
+    let closed = Native.close(fd)
+    provide { std.mem.Arena } {
+        let temp = std.ffi.CStr.from_str(temporary) catch { _ => fail Error { message: "Invalid temporary filename." } }
+        errdefer { let _ = Native.remove(temp) }
+        let destination = std.ffi.CStr.from_str(path) catch { _ => fail Error { message: "Invalid output filename." } }
+        if closed != 0 || Native.rename(temp, destination) != 0 { fail Error { message: "Could not save the capture to the selected path." } }
+    }
+}

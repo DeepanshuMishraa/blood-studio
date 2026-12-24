@@ -6,6 +6,9 @@ pub extern service Native {
     fn symbol(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
     fn unload(handle: u64) -> i32 = "dlclose"
     fn close(fd: i32) -> i32 = "close"
+    fn temporary(@ptr mut name: [u8], flags: i32) -> i32 = "mkostemp"
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename"
+    fn remove(name: std.ffi.CStr) -> i32 = "unlink"
     @c_symbol("cue_portal_ready")
     fn ready() -> std.ffi.CFn<fn(u64, u64, u64)>
     @indirect fn create(fp: u64) -> u64
@@ -24,7 +27,6 @@ pub extern service Native {
     @indirect fn init(fp: u64, argc: u64, argv: u64, error: u64) -> i32
     @indirect fn parse(fp: u64, pipeline: std.ffi.CStr, context: u64, flags: u32, error: u64) -> u64
     @indirect fn named(fp: u64, object: u64, name: std.ffi.CStr) -> u64
-    @indirect fn property(fp: u64, object: u64, key: std.ffi.CStr, value: std.ffi.CStr)
     @indirect fn set_state(fp: u64, element: u64, state: u32) -> i32
     @indirect fn get_state(fp: u64, element: u64, mut state: u32, pending: u64, timeout: u64) -> i32
     @indirect fn structure(fp: u64, caps: u64, index: u32) -> u64
@@ -46,6 +48,7 @@ priv fn symbol(handle: u64, name: std.ffi.CStr) -> u64 needs { Native } fails { 
     fp
 }
 
+@derive(Copy)
 priv struct Pending {
     priv retain: u64
     priv result: u64 = 0

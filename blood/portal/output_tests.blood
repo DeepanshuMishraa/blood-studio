@@ -1,0 +1,21 @@
+namespace portal
+
+test "cancelled captures preserve the destination; successful captures replace it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("cue-portal")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("screen ! α.mp4")?
+        std.sys.write_text(path, "previous")?
+        if std.os.target() is .Linux {
+            provide { std.Unsafe } { provide { Native } {
+                let cancelled = stage(path)?
+                discard(move cancelled)
+                assert std.sys.Fs.read_text(path)? == "previous"
+                let next = stage(path)?
+                publish(move next)?
+                assert std.sys.Fs.read_text(path)?.is_empty()
+            } }
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
