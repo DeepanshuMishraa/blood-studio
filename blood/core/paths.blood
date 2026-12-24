@@ -1,0 +1,62 @@
+namespace core
+
+priv fn child(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+priv fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return .Some(std.path.join(std.sys.home_dir()?, "Library/Application Support")) }
+    std.sys.config_dir()
+}
+
+priv fn videos_dir() -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.home_dir()?
+    if std.os.target() is .MacOs { return .Some(std.path.join(home, "Movies")) }
+    if std.os.target() is .Linux && std.sys.Env.var("XDG_VIDEOS_DIR") is .Some(path) && path.starts_with("/") {
+        return .Some(path.clone())
+    }
+    .Some(child(home, "Videos"))
+}
+
+// On macOS keep the existing paths so an upgrade never splits a library.
+priv fn config_name() -> str { if std.os.target() is .MacOs { "cue" } else { "blood-studio" } }
+priv fn library_name() -> str { if std.os.target() is .MacOs { "Cue" } else { "Blood Studio" } }
+
+priv fn config_root() -> str needs { std.sys.Env } {
+    child(config_dir() ?? std.sys.temp_dir(), config_name())
+}
+
+pub fn root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOOD_STUDIO_LIBRARY") ?? std.sys.Env.var("CUE_LIBRARY") ?? child(videos_dir() ?? std.sys.temp_dir(), library_name())
+}
+
+pub fn migrate() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !(std.os.target() is .MacOs) { return }
+    if std.sys.Env.var("BLOOD_STUDIO_LIBRARY").is_none() && std.sys.Env.var("CUE_LIBRARY").is_none() {
+        if videos_dir() is .Some(dir) {
+            let old = child(dir, "Rec")
+            let new = child(dir, library_name())
+            if !(std.sys.Fs.exists(new) ?? true) && legacy_library(old) { move_once(old, new) }
+        }
+    }
+    if config_dir() is .Some(dir) {
+        let old = child(dir, "rec")
+        if std.sys.Fs.exists(child(old, "settings.json")) ?? false { move_once(old, child(dir, config_name())) }
+    }
+}
+
+priv fn legacy_library(dir: str) -> bool needs { std.sys.Fs } {
+    let .Ok(entries) = try std.sys.Fs.list(dir) else { return false }
+    for e in entries {
+        if e.kind is .Dir && (e.name.starts_with("rec-") || e.name.starts_with("shot-")) {
+            if std.sys.Fs.exists(project_path(child(dir, e.name))) ?? false { return true }
+        }
+    }
+    false
+}
+
+priv fn move_once(from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Ok(meta) = try std.sys.Fs.stat(from) else { return }
+    if !(meta.kind is .Dir) || (std.sys.Fs.exists(to) ?? true) { return }
+    if (try std.sys.Fs.rename(from, to)) is .Err(e) {
+        std.sys.Stdio.eprintln("Could not move $from to $to: $e. Your data is still in the old folder; move it by hand to see it in Blood Studio.")
+    }
+}
