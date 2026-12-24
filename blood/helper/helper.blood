@@ -47,7 +47,7 @@ priv extern service Mac {
     fn pop(pool: Obj) = "objc_autoreleasePoolPop"
 }
 
-priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, Vision, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+priv bundle Native = { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, std.Unsafe, std.sys.Stdio, std.sys.Fs }
 
 priv fn spin(seconds: f64) needs { Mac, std.Unsafe } { let _ = Mac.spin(Mac.mode().read(), seconds, 1) }
 
@@ -108,6 +108,8 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
     match cmd {
         "list" => run_list()?
         "record" => run_record(args)?
+        "camera-preview" => run_camera(args, false)?
+        "camera-stream" => run_camera(args, true)?
         "serve" => serve()
         "warm-vision" => warm_vision()
         "ocr" => {
@@ -126,7 +128,7 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, std.Unsafe } {
+        provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, Camera, Image, std.Unsafe } {
             let pool = Mac.pool()
             defer Mac.pop(pool)
             let _ = Mac.policy(Mac.shared(Mac.app()), 2)
