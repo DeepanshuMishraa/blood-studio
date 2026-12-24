@@ -117,7 +117,7 @@ fn ColorTarget.write(t: ColorTarget, mut p: cue.Project, color: cue.Rgb) {
 fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
     let c = target.read(s.project)
     v.row(label, ui.Box { gap: 8.0, align: .Center }) { v =>
-        v.spacer_styled("color", .Fixed(24.0), .Fixed(24.0), v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }))
+        v.stack("color", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }) }) { _ => {} }
         pill(mut v, "pick", "${label}   ${c.hex()}", s.picker == .Some(target), .PickColor(target))
     }
     if s.picker != .Some(target) { return }

@@ -133,6 +133,15 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let visible = !(s.export_ui is .Closed)
+    let amount = ui.clamp01(v.spring("export-open", if visible { 1.0 } else { 0.0 }, ui.motion.MORPH))
+    v.stack("workspace", ui.Box { w: .Fill, h: .Fill }) { v =>
+        workspace(s, mut v)
+        if visible || amount > 0.002 { export_sheet(s, mut v, amount) }
+    }
+}
+
+priv fn workspace(s: Model, mut v: ui.View<Msg>) {
     let vp = v.vp()
     if s.confirm is .Some(c) { confirm_view(s, mut v, c); return }
     if s.crop is .Some(c) {
@@ -141,7 +150,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
         crop_view(s, mut v, c, vp.w, vp.h)
         return
     }
-    shortcuts(s, mut v)
+    if s.export_ui is .Closed { shortcuts(s, mut v) }
     let w = (vp.w - 32.0).max(1.0)
     let deck: f32 = if s.has_timeline() && s.tracks_open { s.track_height() + 48.0 } else { 46.0 }
     let h = (vp.h - deck - 88.0).max(1.0)
