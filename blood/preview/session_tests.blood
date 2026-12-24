@@ -1,0 +1,56 @@
+namespace preview
+
+priv fn check_fetch(path: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { media.MediaError, PreviewError } {
+    let info = media.probe(path)?
+    let source = cue.Source { kind: .Recording, width: info.width, height: info.height, fps: info.fps,
+        duration: info.duration, has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false,
+        points_w: info.width.to_f32(), points_h: info.height.to_f32() }
+    let dir = std.path.parent(path) ?? "."
+    let p = cue.Project.new("clip", source)
+    let snap = Snapshot.new(p)
+    let session = Session.new(dir, source, 100, 0)
+    defer Session.close(move session)
+    let renderer = render.Renderer.new(gfx.Resources.at(""))
+    defer render.Renderer.release(move renderer)
+    session.prepare(snap, 0)
+    let first = session.gather(renderer, snap, 0.0)?
+    defer Gathered.release(move first)
+    assert first.screen.with({ pm => pm.w == 96 && pm.h == 54 })
+    assert first.screen.strong_count() == 2
+    let same = session.gather(renderer, snap, 0.01)?
+    defer Gathered.release(move same)
+    assert first.screen_id == same.screen_id && first.screen.strong_count() == 3
+    let second = session.gather(renderer, snap, 0.2)?
+    defer Gathered.release(move second)
+    assert second.screen_id != first.screen_id
+    assert second.screen.with({ a => first.screen.with { b => a.px != b.px } })
+    let jump = session.gather(renderer, snap, 1.2)?
+    defer Gathered.release(move jump)
+    assert jump.screen_id > second.screen_id
+    let back = session.gather(renderer, snap, 0.0)?
+    defer Gathered.release(move back)
+    assert back.screen_id > jump.screen_id
+    assert back.screen.with({ a => first.screen.with { b => a.px == b.px } })
+    let edge = cue.Held { time: 1.2, opacity: 1.0 }
+    let blended = session.screen.get_joined(mut session.screen_held, 0.0, .Some(edge))?
+    assert blended is .Some
+    if blended is .Some(pm) {
+        assert pm.with({ a => jump.screen.with { b => a.px == b.px } })
+    }
+    release_pixels(move blended)
+}
+
+test "preview session reuses a held frame, streams forward, jumps, seeks back and dissolves" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.path.join(std.sys.temp_dir(), "studio-fetch-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let path = core.screen_video(dir)
+        let cmd = media.command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x54:r=30:d=2",
+            "-pix_fmt", "yuv420p", "-c:v", "mpeg4", path.clone()])
+        let result = try media.output(cmd)
+        if result is .Err(.FfmpegMissing) { std.sys.Fs.remove_tree(dir)?; return }
+        assert result is .Ok(out) && out.status == .Code(0)
+        check_fetch(path)?
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

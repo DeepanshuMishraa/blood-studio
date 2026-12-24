@@ -1,0 +1,63 @@
+namespace render
+
+priv struct FlatBase {
+    dev: gfx.R
+    radius: f32
+    background: cue.Background
+    shadow: cue.Shadow
+    pixels: gfx.Pixmap
+    mask: gfx.Mask
+}
+
+priv fn shadow_offset(shadow: cue.Shadow, w: f32, h: f32) -> (f32, f32) {
+    (shadow.offset.x * 0.05 * w, shadow.offset.y * 0.05 * h + 0.012 * h)
+}
+
+priv fn draw_shadow(mut layer: gfx.Pixmap, shadow: cue.Shadow, f: Flat, ring: [gfx.R]) {
+    if shadow.opacity <= 0.0 || ring.is_empty() { return }
+    let qw = std.num.max(layer.w / 4, 1)
+    let qh = std.num.max(layer.h / 4, 1)
+    let .Some(pm) = gfx.Pixmap.new(qw, qh) else { return }
+    let (w, h) = (layer.w.to_f32(), layer.h.to_f32())
+    let (x, y) = shadow_offset(shadow, w, h)
+    let rect = gfx.R.new((f.dev.x + x) / 4.0, (f.dev.y + y) / 4.0, f.dev.w / 4.0, f.dev.h / 4.0)
+    gfx.fill_rounded(mut pm, rect, f.radius / 4.0, gfx.paint_color(gfx.color(cue.BLACK, shadow.opacity / 100.0)), .None)
+    gfx.blur_passes(mut pm, (shadow.blur / 100.0 * w.min(h) * 0.05 / 4.0).max(0.0), 2)
+    for part in ring {
+        gfx.blit_scaled(mut layer, pm, part, (w / qw.to_f32(), h / qh.to_f32()), (0.0, 0.0), .None, .None)
+    }
+}
+
+priv fn draw_screen(mut layer: gfx.Pixmap, screen: gfx.Pixmap, f: Flat, mask: Option<view gfx.Mask>, opaque: Option<gfx.R>) {
+    let rect = gfx.R.new(f.dev.x, f.dev.y + f.chrome_h, f.dev.w, f.dev.h - f.chrome_h)
+    let sx = rect.w / f.px.2
+    let sy = rect.h / f.px.3
+    gfx.blit_scaled(mut layer, screen, rect, (sx, sy), (rect.x - f.px.0 * sx, rect.y - f.px.1 * sy), mask, opaque)
+}
+
+priv fn flat_base(mut slot: Option<FlatBase>, r: Renderer, app: cue.Appearance, size: (u32, u32), f: Flat,
+    ring: [gfx.R]) -> bool needs { std.sys.Fs } {
+    if slot is .Some(old) {
+        if old.pixels.w == size.0 && old.pixels.h == size.1 && old.dev == f.dev && old.radius == f.radius
+            && old.background == app.background && old.shadow == app.shadow { return true }
+    }
+    let .Some(pixels) = backdrop(r, app, size) else { return false }
+    let .Some(mask) = gfx.rounded_mask(size.0, size.1, f.dev, f.radius) else { return false }
+    draw_shadow(mut pixels, app.shadow, f, ring)
+    slot = .Some(FlatBase { dev: f.dev, radius: f.radius, background: app.background.clone(), shadow: app.shadow, pixels, mask })
+    true
+}
+
+priv fn draw_surround(r: Renderer, mut layer: gfx.Pixmap, app: cue.Appearance, f: Flat,
+    area: gfx.R, ring: [gfx.R]) -> bool needs { std.sys.Fs } {
+    let .Some(bg) = background(r, app, (layer.w, layer.h)) else { return false }
+    defer Shared.release(move bg)
+    let xf = background_transform(f.cam, area)
+    bg.with { pm =>
+        copy_ring(mut layer, pm, ring)
+        for part in ring {
+            layer.fill_pattern(part, pm, gfx.PixmapPaint { quality: .Bilinear }, xf, .None, false)
+        }
+    }
+    true
+}

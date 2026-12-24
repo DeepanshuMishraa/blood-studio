@@ -1,0 +1,57 @@
+namespace device
+
+test "every bundled device loads with a screen" {
+    provide { std.sys.Host } {
+        let cache = Rigs.new()
+        defer Rigs.release(move cache)
+        let tris: [u64; 4] = [64224, 62644, 98400, 163882]
+        let aspect: [f32; 4] = [0.46073794, 0.46086, 1.4297496, 1.6368599]
+        for i in 0..KINDS.len() {
+            let k = KINDS[i]
+            let .Some(handle) = cache.rig("assets", k) else { fail device.glb.GlbError.Corrupt(k.name()) }
+            defer Shared.release(move handle)
+            let (g, a) = handle.with { r => (r.pose(0.0), r.screen_aspect[0]) }
+            assert g.tris.len() > 1000
+            assert g.tris.len() == tris[i]
+            assert (a - aspect[i]).abs() < 1e-5
+            assert g.tri_surface.any { s => s is .Screen(0) }
+            assert g.st.len() == g.pos.len()
+            let .Some(second) = cache.rig("missing", k) else { fail device.glb.GlbError.Corrupt("cache miss") }
+            assert second.strong_count() == 3
+            Shared.release(move second)
+        }
+    }
+}
+
+test "Duo open faces inner screen and folded faces cover screen" {
+    provide { std.sys.Host } {
+        let r = Rig.load("assets", .IPhoneDuo)?
+        let a = pose_bounds(r, 0.0)
+        let b = pose_bounds(r, 1.0)
+        assert b.hi.x - b.lo.x < (a.hi.x - a.lo.x) * 0.7
+        assert screen_facing(r, r.open_t, 0) > 0.5
+        assert r.active_screen(0.5) == 0
+        assert r.active_screen(1.0) == 1
+        assert (r.screen_aspect[1] - 0.6916104).abs() < 1e-5
+    }
+}
+
+test "MacBook lid closes onto the deck" {
+    provide { std.sys.Host } {
+        let r = Rig.load("assets", .MacBookPro14M4)?
+        let .Some(h) = r.hinge else { fail device.glb.GlbError.Corrupt("missing lid hinge") }
+        let a = pose_bounds(r, 0.0)
+        let b = pose_bounds(r, 1.0)
+        let lid = subtree(r.model, h.root)
+        let world = worlds(r, 0.0, 1.0)
+        let (top, base) = samples(r.model, world, lid, 400)
+        let lid_top = extents(top).1.y
+        let body_top = extents(base).1.y
+        let (top_z, base_z) = samples(r.model, world, lid, 300)
+        let front_short = extents(base_z).1.z - extents(top_z).1.z
+        assert front_short.abs() < 0.002
+        assert lid_top > body_top + 0.003
+        assert b.hi.y - b.lo.y < (a.hi.y - a.lo.y) * 0.45
+        assert b.hi.x - b.lo.x > (a.hi.x - a.lo.x) * 0.9
+    }
+}
