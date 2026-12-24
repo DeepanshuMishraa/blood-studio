@@ -1,0 +1,271 @@
+namespace editorui
+
+@derive(Copy, Eq, Show)
+pub enum Panel { Zoom, Background, Window, Cursor, Camera, Sound, Captions, Keys, Pair, Layout }
+
+@derive(Copy, Eq, Show)
+pub enum Sel { Zoom(u64), Segment(u64), Music(u64), Text(u64), CamClip(u64) }
+
+@derive(Copy, Eq, Show)
+pub enum Request { Back, Export, Copy }
+
+@derive(Copy)
+pub enum Msg {
+    Back, Export, Copy, Undo, Redo, Play, Tick, Seek(f64), Step(f64), Split, Delete, AddZoom, AddCamera
+    Panel(Panel), Select(Sel), Mode(cue.Mode), Side(cue.KeyframeSide), Keyframed, Swap, AutoFocus
+    Set { param: Param, value: f32, kind: ui.DragKind }
+    Easing(cue.Easing), Zoom(cue.ZoomMode), Aspect(cue.AspectRatio), Chrome(cue.BrowserChrome)
+    Layout(cue.CameraLayout), Voice(cue.VoiceMode), Template(cue.Template), Preset(cue.KeyPreset), Toggle(Switch)
+    Track(TrackEvent), Fit, Scale { factor: f32, width: f32 }, Scroll { ratio: f32, width: f32 }
+}
+
+pub struct Model {
+    pub project: cue.Project
+    pub revision: u64 = 0
+    pub playhead: f64 = 0.0
+    pub playing: bool = false
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub request: Option<Request> = .None
+    pub panel: Panel = .Background
+    pub drawer: bool = true
+    pub sel: Option<Sel> = .None
+    pub side: cue.KeyframeSide = .Start
+    pub history: cue.History = cue.History.new()
+    pub dragging: bool = false
+    pub peaks: Vec<f32> = []
+    pub track: Track = Track {}
+    ticking: bool = false
+}
+
+pub fn Model.open(move project: cue.Project) -> Model {
+    let panel: Panel = if project.mode is .Motion && project.source.kind is .Recording { .Background } else { .Zoom }
+    Model { project: move project, panel }
+}
+
+pub fn Model.has_timeline(s: Model) -> bool { s.project.source.kind is .Recording || s.project.mode is .Motion }
+pub fn Model.duration(s: Model) -> f64 { s.project.out_duration().max(0.001) }
+pub fn Model.seek(mut s: Model, t: f64) { s.playhead = t.clamp(0.0, s.duration()) }
+
+pub fn Model.changed(mut s: Model) {
+    s.project.fit_clips_to_duration()
+    s.playhead = s.playhead.min(s.duration())
+    s.revision += 1
+}
+
+pub fn Model.effect(s: Model) -> Option<u64> {
+    if s.sel is .Some(.Zoom(i)) {
+        if s.project.mode is .Motion && !(s.project.zoom.mode is .None) && i < s.project.zoom.blocks.len() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.layer(s: Model) -> Option<u64> {
+    if s.sel is .Some(.CamClip(i)) {
+        if i < s.project.camera.clips.len() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.param_value(s: Model, p: Param) -> f32 {
+    if s.layer() is .Some(i) {
+        let look = s.project.camera.clips[i].look ?? s.project.camera.look()
+        if p.get_look(look) is .Some(value) { return value }
+    }
+    if s.effect() is .Some(i) {
+        if p.get_keyframe(s.project.zoom.blocks[i].keyframe(s.side)) is .Some(value) { return value }
+    }
+    p.get(s.project)
+}
+
+priv fn Model.set_param(mut s: Model, p: Param, value: f32) {
+    if s.layer() is .Some(i) {
+        if p.get_look(s.project.camera.look()) is .Some(_) {
+            s.project.camera.edit_look(.Some(i)) { mut l => let _ = p.set_look(mut l, value) }
+            return
+        }
+    }
+    if s.effect() is .Some(i) {
+        if p.is_keyframe() {
+            let side = s.side
+            s.project.zoom.blocks[i].edit_keyframe(side) { mut k => let _ = p.set_keyframe(mut k, value) }
+            return
+        }
+    }
+    p.set(mut s.project, value)
+}
+
+priv fn Model.park(mut s: Model, i: u64) {
+    let b = s.project.zoom.blocks[i]
+    let at = if b.to is .None { (b.start + b.end) / 2.0 } else { cue.timeline.keyframe_time(b, s.side) }
+    if s.project.out_time(at) is .Some(t) {
+        s.playing = false
+        s.seek(t)
+    }
+}
+
+pub fn Model.select(mut s: Model, sel: Sel) {
+    if s.sel != .Some(sel) { s.side = .Start }
+    s.sel = .Some(sel)
+    match sel {
+        .Zoom(i) => {
+            s.panel = .Zoom
+            s.drawer = true
+            if i < s.project.zoom.blocks.len() {
+                let b = s.project.zoom.blocks[i]
+                let t = s.out_to_src(s.playhead)
+                if b.to is .Some(_) || t < b.start || t > b.end { s.park(i) }
+            }
+        }
+        .CamClip(_) => { s.panel = .Camera; s.drawer = true }
+        .Music(_) => { s.panel = .Sound; s.drawer = true }
+        _ => {}
+    }
+}
+
+pub fn Model.out_to_src(s: Model, t: f64) -> f64 {
+    if s.project.source_time(t) is .Some(src) { src.time } else { t }
+}
+
+pub fn Model.add_zoom(mut s: Model, t: f64) -> Option<u64> {
+    s.project.ensure_still_timeline()
+    let src = s.out_to_src(t)
+    let end = (src + 1.8).min(s.project.source.duration)
+    for i in 0..s.project.zoom.blocks.len() {
+        let b = s.project.zoom.blocks[i]
+        if src >= b.start && src <= b.end { s.select(.Zoom(i)); return .None }
+        if b.start > src { end = end.min(b.start) }
+    }
+    if end - src <= 0.3 { return .None }
+    s.history.snapshot(s.project)
+    s.project.zoom.mode = .Manual
+    s.project.zoom.blocks.push(cue.ZoomBlock.new(src, end, 1.8, .None))
+    s.project.zoom.blocks.sort_by { a, b => cue.by_time(a.start, b.start) }
+    s.changed()
+    for i in 0..s.project.zoom.blocks.len() {
+        if s.project.zoom.blocks[i].start == src { s.select(.Zoom(i)); return .Some(i) }
+    }
+    .None
+}
+
+priv fn Model.remove_selection(mut s: Model) {
+    let .Some(sel) = s.sel else { return }
+    s.sel = .None
+    s.side = .Start
+    match sel {
+        .Zoom(i) => { if (try s.project.zoom.blocks.remove(i)).is_err() { return } }
+        .Segment(i) => { let _ = s.project.remove_segment(i) }
+        .CamClip(i) => { if (try s.project.camera.clips.remove(i)).is_err() { return } }
+        .Text(id) => s.project.annotations.retain { a => a.id != id }
+        .Music(i) => {
+            match std.mem.replace(mut s.project.audio.music, .None) {
+                .Some(m) => { if m.remove_clip(i) || !m.clips.is_empty() && i >= m.clips.len() { s.project.audio.music = .Some(move m) } }
+                .None => {}
+            }
+        }
+    }
+}
+
+priv fn Model.edit(mut s: Model, msg: Msg) {
+    s.history.snapshot(s.project)
+    match msg {
+        .Split => {
+            if s.project.source_time(s.playhead) is .Some(src) { let _ = s.project.split_at(src.time) }
+        }
+        .Delete => s.remove_selection()
+        .AddCamera => {
+            if !s.project.source.has_camera { return }
+            let end = (s.playhead + 2.0).min(s.duration()).max(s.playhead + 0.5)
+            s.project.camera.clips.push(cue.CameraClip { start: s.playhead, end, layout: .Default, look: .None })
+            let i = s.project.camera.clips.len() - 1
+            s.select(.CamClip(i))
+        }
+        .Mode(mode) => {
+            s.project.mode = mode
+            if mode is .Motion { s.project.ensure_still_timeline() } else { s.playing = false; s.sel = .None }
+        }
+        .Zoom(mode) => s.project.zoom.mode = mode
+        .Toggle(toggle) => toggle.apply(mut s)
+        .Aspect(aspect) => s.project.appearance.aspect = aspect
+        .Chrome(chrome) => s.project.appearance.browser.chrome = chrome
+        .Voice(voice) => s.project.audio.voice = voice
+        .Template(t) => s.project.captions.style = t.style()
+        .Preset(p) => s.project.keys.style = p.style()
+        .Layout(l) => {
+            if s.layer() is .Some(i) {
+                s.project.camera.clips[i].layout = l
+                s.project.camera.clips[i].variant = 0
+            } else {
+                s.project.camera.layout = l
+                s.project.camera.layout_variant = 0
+            }
+        }
+        .Easing(e) => { if s.effect() is .Some(i) { s.project.zoom.blocks[i].easing = e } }
+        .Keyframed => {
+            if s.effect() is .Some(i) {
+                let b = s.project.zoom.blocks[i]
+                if b.to is .Some(_) { b.to = .None } else { b.to = .Some(b.start_keyframe()) }
+                s.project.zoom.blocks[i] = b
+                s.side = .Start
+                s.park(i)
+            }
+        }
+        .Swap => { if s.effect() is .Some(i) { s.project.zoom.blocks[i].swap_keyframes(); s.park(i) } }
+        .AutoFocus => {
+            if s.effect() is .Some(i) {
+                let side = s.side
+                s.project.zoom.blocks[i].edit_keyframe(side) { mut k =>
+                    if k.focus is .Some(_) { k.focus = .None } else { k.focus = .Some(cue.V2 { x: 0.5, y: 0.5 }) }
+                }
+            }
+        }
+        _ => { return }
+    }
+    s.changed()
+}
+
+pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Back => { s.playing = false; s.request = .Some(.Back) }
+        .Export => { s.playing = false; s.request = .Some(.Export) }
+        .Copy => s.request = .Some(.Copy)
+        .Panel(panel) => { s.drawer = !s.drawer || s.panel != panel; s.panel = panel }
+        .Select(sel) => s.select(sel)
+        .Side(side) => { if s.effect() is .Some(i) { s.side = side; s.park(i) } }
+        .Play => {
+            if !s.has_timeline() { return }
+            s.playing = !s.playing
+            if s.playing && s.playhead >= s.duration() - 0.05 { s.playhead = 0.0 }
+        }
+        .Tick => {
+            s.ticking = false
+            if s.playing {
+                let t = s.playhead + 0.016
+                s.seek(t)
+                if t >= s.duration() { s.playing = false }
+            }
+        }
+        .Step(dt) => { let at = s.playhead + dt; s.seek(at) }
+        .Seek(t) => s.seek(t)
+        .Track(e) => s.track_event(e)
+        .Fit => { s.track.pps = 0.0; s.track.scroll = 0.0 }
+        .Scale { factor, width } => {
+            let axis = s.axis(width)
+            let t = s.playhead.to_f32()
+            s.track.pps = (axis.pps * factor).clamp(axis.fit, 800.0)
+            s.track.scroll = (t * (s.track.pps - axis.pps) + axis.scroll).clamp(0.0, s.axis(width).max_scroll)
+        }
+        .Scroll { ratio, width } => s.track.scroll = ratio * s.axis(width).max_scroll
+        .Undo => { if s.history.undo(mut s.project) { s.sel = .None; s.changed() } }
+        .Redo => { if s.history.redo(mut s.project) { s.sel = .None; s.changed() } }
+        .Set { param, value, kind } => {
+            if kind is .Cancel { s.dragging = false; return }
+            if kind is .Start || !s.dragging { s.history.snapshot(s.project) }
+            s.dragging = !(kind is .End)
+            s.set_param(param, value)
+            s.changed()
+        }
+        .AddZoom => { let t = s.playhead; let _ = s.add_zoom(t) }
+        _ => s.edit(msg)
+    }
+    if s.playing && !s.ticking { s.ticking = true; cmds.after(std.time.millis(16), .Tick) }
+}
