@@ -1,0 +1,75 @@
+namespace helper
+
+priv fn purple(b: u8, g: u8, r: u8) -> bool {
+    b > 170 && b.to_i32() - g.to_i32() > 70 && r > g
+}
+
+priv fn mix(dst: u8, src: u8, alpha: f64) -> u8 {
+    (dst.to_f64() * (1.0 - alpha) + src.to_f64() * alpha).round().to_u8()
+}
+
+priv fn light(p: std.ffi.MutPtr<u8>, stride: u64, width: u64, height: u64,
+    x: f64, y: f64, radius: f64, color: [u8; 3]) needs { std.Unsafe } {
+    let end_x = std.num.min(width, (x + radius + 1.0).to_u64() + 1)
+    let end_y = std.num.min(height, (y + radius + 1.0).to_u64() + 1)
+    for j in (y - radius - 1.0).to_u64()..end_y {
+        for i in (x - radius - 1.0).to_u64()..end_x {
+            let distance = (i.to_f64() + 0.5 - x).hypot(j.to_f64() + 0.5 - y)
+            let alpha = (radius + 0.5 - distance).clamp(0.0, 1.0)
+            if alpha <= 0.0 { continue }
+            let offset = j * stride + i * 4
+            for k in 0..3 { p.write_at(offset + k, mix(p.read_at(offset + k), color[k], alpha)) }
+        }
+    }
+}
+
+// A captured window can have a purple sharing indicator over the traffic lights.
+// Touch only that corner of the IOSurface; do not copy a whole screen frame.
+priv fn mask_pill(buffer: Obj, points: f64) needs { Writer, std.Unsafe } {
+    if Writer.pixel_format(buffer) != BGRA || Writer.lock(buffer, 0) != 0 { return }
+    defer { let _ = Writer.unlock(buffer, 0) }
+    let .Some(p) = Writer.base(buffer) else { return }
+    let w = Writer.pixel_width(buffer)
+    let h = Writer.pixel_height(buffer)
+    let row = Writer.stride(buffer)
+    let s = (w.to_f64() / points).max(1.0)
+    let min_x = w
+    let min_y = h
+    let max_x: u64 = 0
+    let max_y: u64 = 0
+    let n: u64 = 0
+    for y in 0..std.num.min(h, (64.0 * s).round().to_u64()) {
+        for x in 0..std.num.min(w, (160.0 * s).round().to_u64()) {
+            let o = y * row + 4 * x
+            if !purple(p.read_at(o), p.read_at(o + 1), p.read_at(o + 2)) { continue }
+            min_x = std.num.min(min_x, x)
+            min_y = std.num.min(min_y, y)
+            max_x = std.num.max(max_x, x)
+            max_y = std.num.max(max_y, y)
+            n += 1
+        }
+    }
+    if n <= (20.0 * s).round().to_u64() * (8.0 * s).round().to_u64() ||
+        max_x - min_x < (30.0 * s).round().to_u64() || max_y - min_y < (10.0 * s).round().to_u64() { return }
+    let pad = (3.0 * s).round().to_u64()
+    let x0 = std.num.max(min_x, pad) - pad
+    let y0 = std.num.max(min_y, pad) - pad
+    let x1 = std.num.min(w - 1, max_x + pad)
+    let y1 = std.num.min(h - 1, max_y + pad)
+    let gap = (2.0 * s).round().to_u64()
+    let sx = if x0 >= gap { x0 - gap } else { std.num.min(w - 1, x1 + gap) }
+    let sample = ((y0 + y1) / 2) * row + sx * 4
+    let fill: [u8; 4] = [p.read_at(sample), p.read_at(sample + 1), p.read_at(sample + 2), p.read_at(sample + 3)]
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let o = y * row + x * 4
+            if p.read_at(o + 3) == 0 { continue }
+            for k in 0..4 { p.write_at(o + k, fill[k]) }
+        }
+    }
+    let cx = (min_x + max_x).to_f64() / 2.0
+    let cy = (min_y + max_y).to_f64() / 2.0
+    light(p, row, w, h, cx - 20.0 * s, cy, 6.0 * s, [0x57, 0x5f, 0xff])
+    light(p, row, w, h, cx, cy, 6.0 * s, [0x2e, 0xbc, 0xfe])
+    light(p, row, w, h, cx + 20.0 * s, cy, 6.0 * s, [0x3f, 0xc8, 0x28])
+}
