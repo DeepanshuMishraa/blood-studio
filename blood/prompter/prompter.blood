@@ -1,0 +1,172 @@
+namespace prompter
+
+priv const MS: u64 = 1_000_000
+priv const OPEN: u64 = 620 * MS
+priv const CLOSE: u64 = 360 * MS
+priv const LIGHT: u64 = 120 * MS
+
+priv enum Listen { Starting, Downloading, Live, Failed(str) }
+
+struct Take {
+    script: core.Script = core.Script.parse("")
+    tracker: core.Tracker = core.Tracker {}
+    pace: core.Pace = core.Pace.new()
+    shown: u64 = 0
+    hearing: core.Hearing = core.Hearing.new()
+    listen: Listen = .Starting
+    voiced_at: Option<u64> = .None
+    heard_level: f32 = 0.0
+    level: f32 = 0.0
+    lit: Vec<u64> = []
+    layout: Layout = Layout {}
+    display: Display = Display {}
+    opened: u64 = 0
+    closing: Option<u64> = .None
+    now: u64 = 0
+    clock: u64 = 0
+    clock_from: Option<u64> = .None
+}
+
+pub struct Model {
+    priv take: Take = Take {}
+}
+
+pub struct Voice {
+    priv listener: Option<core.Listener> = .None
+}
+
+pub fn Model.new() -> Model { Model {} }
+pub fn Voice.new() -> Voice { Voice {} }
+
+priv fn stop(move listener: Option<core.Listener>) needs { std.sys.Process } {
+    match move listener { .Some(l) => core.Listener.close(move l), .None => () }
+}
+
+pub fn Voice.shutdown(move voice: Voice) needs { std.sys.Process } {
+    stop(move voice.listener)
+}
+
+fn Take.start(move script: core.Script, now: u64) -> Take {
+    Take { script: move script, opened: now, now, clock_from: .Some(now) }
+}
+
+pub fn Model.open(mut m: Model, mut voice: Voice, text: str, mic: Option<str>) needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let script = core.Script.parse(text)
+    if script.is_empty() { return }
+    stop(std.mem.replace(mut voice.listener, .None))
+    let result = try core.Listener.start(mic, script.vocabulary())
+    m.take = Take.start(move script, std.sys.Clock.now())
+    match move result {
+        .Ok(l) => stop(std.mem.replace(mut voice.listener, .Some(move l)))
+        .Err(e) => m.take.listen = .Failed(e.message())
+    }
+}
+
+priv fn Take.active(t: Take) -> bool { !t.script.is_empty() && t.closing.is_none() }
+fn Take.paused(t: Take) -> bool { t.clock_from.is_none() }
+
+fn Take.elapsed(t: Take) -> u64 {
+    t.clock + t.now.saturating_sub(t.clock_from ?? t.now)
+}
+
+fn Take.pause(mut t: Take, paused: bool, now: u64) {
+    if !t.active() || paused == t.paused() { return }
+    t.now = now
+    t.clock = t.elapsed()
+    t.clock_from = if paused { .None } else { .Some(now) }
+}
+
+pub fn Model.set_paused(mut m: Model, paused: bool) needs { std.sys.Clock } {
+    m.take.pause(paused, std.sys.Clock.now())
+}
+
+fn Take.restart(mut t: Take, now: u64) {
+    if !t.active() { return }
+    t.tracker = core.Tracker {}
+    t.pace = core.Pace.new()
+    t.shown = 0
+    t.hearing.clear()
+    t.lit.clear()
+    t.now = now
+    t.clock = 0
+    t.clock_from = .Some(now)
+    sync_targets(mut t, false)
+}
+
+pub fn Model.restart(mut m: Model) needs { std.sys.Clock } {
+    m.take.restart(std.sys.Clock.now())
+}
+
+pub fn Model.close(mut m: Model, mut voice: Voice) needs { std.sys.Process, std.sys.Clock } {
+    if !m.take.active() { return }
+    stop(std.mem.replace(mut voice.listener, .None))
+    m.take.now = std.sys.Clock.now()
+    m.take.closing = .Some(m.take.now)
+}
+
+priv fn next_token(t: Take) -> Option<u64> {
+    for i in t.script.read_tokens(t.shown)..t.script.tokens.len() {
+        if !t.script.tokens[i].key.is_empty() { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Take.light(mut t: Take) {
+    let read = t.script.read_tokens(t.tracker.pos)
+    if read < t.lit.len() { t.lit.truncate(read) }
+    if t.lit.len() < read {
+        t.lit.reserve(read - t.lit.len())
+        while t.lit.len() < read { t.lit.push(t.now) }
+    }
+}
+
+fn Take.frame(mut t: Take, move events: Vec<core.Heard>, now: u64) {
+    t.now = now
+    let moved = false
+    for event in move events {
+        match move event {
+            .Ready => t.listen = .Live
+            .Downloading => t.listen = .Downloading
+            .Failed(message) => { t.listen = .Failed(move message); break }
+            .Level(value) => {
+                t.heard_level = if t.paused() { 0.0 } else { value }
+                if t.heard_level > 0.3 { t.voiced_at = .Some(now) }
+            }
+            .Words { text, settled } => {
+                if t.paused() { continue }
+                t.listen = .Live
+                t.hearing.apply(text, settled)
+                if t.tracker.follow(t.script, t.hearing) { moved = true }
+            }
+        }
+    }
+    if moved { t.light() }
+    let voiced = t.voiced_at is .Some(at) && now.saturating_sub(at) < 300 * MS
+    let shown = t.pace.update(t.tracker.pos, voiced, now, t.script.len())
+    if moved || shown != t.shown {
+        t.shown = shown
+        sync_targets(mut t, false)
+    }
+    let k: f32 = if t.heard_level > t.level { 0.5 } else { 0.12 }
+    t.level += (t.heard_level - t.level) * k
+}
+
+fn Model.advance(mut m: Model, mut voice: Voice, now: u64) needs { std.sys.Process } {
+    if m.take.script.is_empty() { return }
+    if m.take.closing is .Some(at) && now.saturating_sub(at) >= CLOSE {
+        m.take = Take {}
+        return
+    }
+    match move std.mem.replace(mut voice.listener, .None) {
+        .None => m.take.frame([], now)
+        .Some(l) => {
+            m.take.frame(l.drain(), now)
+            if m.take.listen is .Failed(_) { core.Listener.close(move l) }
+            else { stop(std.mem.replace(mut voice.listener, .Some(move l))) }
+        }
+    }
+}
+
+pub fn Model.tick(mut m: Model, mut voice: Voice) needs { std.sys.Process, std.sys.Clock } {
+    m.advance(mut voice, std.sys.Clock.now())
+}

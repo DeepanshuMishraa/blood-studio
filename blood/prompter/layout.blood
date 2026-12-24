@@ -1,0 +1,125 @@
+namespace prompter
+
+priv const WIDTH: f32 = 600.0
+priv const EAR: f32 = 10.0
+priv const MARGIN: f32 = EAR + 34.0
+priv const COLUMN: f32 = WIDTH - 2.0 * MARGIN
+priv const FONT: f32 = 22.0
+priv const LINE: f32 = 32.0
+priv const BODY: f32 = 3.0 * LINE
+priv const TOP: f32 = 12.0
+priv const EXTRA: f32 = TOP + BODY + 20.0
+priv const OVERSHOOT: f32 = 16.0
+
+priv fn progress(now: u64, at: u64, span: u64) -> f32 {
+    (now.saturating_sub(at).to_f32() / span.to_f32()).min(1.0)
+}
+
+priv fn cubic(t: f32) -> f32 {
+    let u = 1.0 - t
+    1.0 - u * u * u
+}
+
+@derive(Copy)
+struct Glide { start: f32 = 0.0, target: f32 = 0.0, at: u64 = 0 }
+
+fn Glide.value(g: Glide, now: u64) -> f32 {
+    g.start + (g.target - g.start) * cubic(progress(now, g.at, 160 * MS))
+}
+
+priv fn Glide.set(mut g: Glide, value: f32, now: u64, jump: bool) {
+    if jump || g.target != value {
+        g.start = if jump { value } else { g.value(now) }
+        g.target = value
+        g.at = now
+    }
+}
+
+@derive(Copy)
+priv struct Placed { x: f32, y: f32, w: f32 }
+
+priv struct Layout {
+    placed: Vec<Placed> = []
+    first: Vec<u64> = []
+    scroll: Glide = Glide {}
+    x: Glide = Glide {}
+    y: Glide = Glide {}
+    w: Glide = Glide {}
+}
+
+priv fn sync_targets(mut t: Take, jump: bool) {
+    if t.layout.placed.is_empty() { return }
+    let i = next_token(t) ?? (t.layout.placed.len() - 1)
+    let p = t.layout.placed[i]
+    t.layout.scroll.set((p.y - LINE).max(0.0), t.now, jump)
+    t.layout.x.set(p.x, t.now, jump)
+    t.layout.y.set(p.y, t.now, jump)
+    t.layout.w.set(p.w, t.now, jump)
+}
+
+@inline
+fn Take.place(mut t: Take, space: f32, measure: str -> f32) {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    t.layout.first.push(0)
+    t.layout.placed.reserve(t.script.tokens.len())
+    for token in t.script.tokens {
+        let w = measure(token.text)
+        if x != 0.0 && (token.break_before || x + w > COLUMN) {
+            t.layout.first.push(t.layout.placed.len())
+            x = 0.0
+            y += LINE
+        }
+        t.layout.placed.push(Placed { x, y, w })
+        x += w + space
+    }
+    t.layout.first.push(t.layout.placed.len())
+    sync_targets(mut t, true)
+}
+
+@derive(Copy)
+struct Display {
+    notch_w: f32 = 190.0
+    band: f32 = 32.0
+    origin: Option<ui.app.Point> = .None
+}
+
+fn Display.height(d: Display) -> f32 { d.band + EXTRA + OVERSHOOT }
+
+fn Display.on_screen(screen: ui.DisplayMetrics) -> Display {
+    let r = screen.frame_rect()
+    let d = Display {}
+    if screen.has_notch() {
+        let h = std.simd.f32x4.to_array(screen.safe_insets)[1]
+        let w = r.w - screen.aux_top_left_w - screen.aux_top_right_w
+        if w > 0.0 && w < WIDTH && h > 0.0 {
+            d.notch_w = w
+            d.band = h
+        }
+    }
+    let y = if screen.top_left_origin() { r.y } else { r.y + r.h - d.height() }
+    d.origin = .Some(ui.app.Point.new(r.x + (r.w - WIDTH) * 0.5, y))
+    d
+}
+
+pub fn Model.window(m: Model) -> Option<ui.app.WindowSpec> {
+    if m.take.script.is_empty() { return .None }
+    let d = m.take.display
+    .Some(ui.app.WindowSpec { screen_share_private: true, kind: .OverlayHud {
+        size: ui.app.Size.new(WIDTH, d.height()), origin: d.origin, ignores_mouse: true,
+        level: .Status, close: .Ask, visible: !m.take.layout.placed.is_empty() } })
+}
+
+pub fn Model.sync<Id: std.Eq + std.Copy, Msg>(mut m: Model, mut runner: ui.app.Runner<Id, Msg>, id: Id) needs { ui.WindowHost } {
+    if m.take.script.is_empty() || !m.take.layout.placed.is_empty() { return }
+    let prepared = runner.with_window(id) { window =>
+        let screen = window.window_display()
+        if window.display_at_pointer() is .Some(d) && (screen.is_none() || d.has_notch()) {
+            screen = .Some(d)
+        }
+        if screen is .Some(d) { m.take.display = Display.on_screen(d) }
+        let space = window.measure_bytes("a b", FONT, ui.FACE_SEMIBOLD, "") - window.measure_bytes("ab", FONT, ui.FACE_SEMIBOLD, "")
+        m.take.place(space) { text => window.measure_bytes(text, FONT, ui.FACE_SEMIBOLD, "") }
+    }
+    if prepared { runner.invalidate(id) }
+}
