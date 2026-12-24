@@ -20,6 +20,8 @@ priv extern service Writer {
     @objc("isReadyForMoreMediaData") fn ready(input: Obj) -> u8
     @objc("appendSampleBuffer:") fn append(input: Obj, sample: Obj) -> u8
     fn finish(writer: Obj) = "cue_finish"
+    fn attachments(sample: Obj, create: u8) -> Option<Obj> = "CMSampleBufferGetSampleAttachmentsArray"
+    @c_symbol("SCStreamFrameInfoStatus") fn frame_status() -> std.ffi.Ptr<Obj>
     fn image(sample: Obj) -> Option<Obj> = "CMSampleBufferGetImageBuffer"
     fn pixel_width(buffer: Obj) -> u64 = "CVPixelBufferGetWidth"
     fn pixel_height(buffer: Obj) -> u64 = "CVPixelBufferGetHeight"
@@ -174,9 +176,15 @@ priv fn append_sample(mut t: Track, sample: Obj, kind: i64) needs { Writer } {
 
 @c_fn("cue_screen_sample")
 pub fn screen_sample(state: std.ffi.MutPtr<Track>, sample: Obj, kind: i64, offset: f64) {
-    provide { std.Unsafe, Writer, Screen } {
+    provide { std.Unsafe, Writer, Screen, Mac } {
         let t = state.read()
-        if kind == 0 && t.points_w > 0.0 && Writer.image(sample) is .Some(pb) { mask_pill(pb, t.points_w) }
+        if kind == 0 {
+            let .Some(items) = Writer.attachments(sample, 0) else { return }
+            if Mac.count(items) == 0 { return }
+            let .Some(status) = Mac.get(Mac.at(items, 0), Writer.frame_status().read()) else { return }
+            if Mac.uint(status) != 0 { return }
+            if t.points_w > 0.0 && Writer.image(sample) is .Some(pb) { mask_pill(pb, t.points_w) }
+        }
         if offset == 0.0 {
             append_sample(mut t, sample, kind)
         } else if shift(sample, Writer.time(-offset, 1000000000)) is .Some(adjusted) {
@@ -184,5 +192,12 @@ pub fn screen_sample(state: std.ffi.MutPtr<Track>, sample: Obj, kind: i64, offse
             append_sample(mut t, adjusted, kind)
         }
         state.write(t)
+    }
+}
+
+@c_fn("cue_stream_error")
+pub fn stream_error(err: Obj) {
+    provide { Mac, std.sys.Host } {
+        warning("Capture stream stopped: ${message(.Some(err))}")
     }
 }
