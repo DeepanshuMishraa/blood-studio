@@ -212,7 +212,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             let revision = d.model.revision
             let styles = d.model.captions.saved_revision
             let child = ui.Cmds.new<editorui.Msg>()
-            editorui.on(mut d.model, move event, mut child)
+            editorui.on_at(mut d.model, move event, mut child, std.sys.Clock.now())
             child.drain { move effect => cmds.push(effect.map(|move sub: editorui.Msg| -> Msg { .Edit(ix, move sub) })) }
             if d.model.revision != revision { cmds.after(std.time.millis(350), .Save(ix, d.model.revision)) }
             if d.model.captions.saved_revision != styles {

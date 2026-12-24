@@ -107,7 +107,7 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
-    let dir = core.new_capture_dir(.Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
+    let dir = core.new_capture_dir_at(s.lib.root, .Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
     let file = core.screenshot_file(dir)
     let page = s.bar.mode == 2
     let result = if page { try media.webshot(s.bar.url.trim(), file, s.bar.web) } else { try media.screenshot(s.bar.target, file) }

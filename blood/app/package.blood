@@ -5,7 +5,6 @@ Package {
         Dep { name: "cue" }
         Dep { name: "core" }
         Dep { name: "editorui" }
-        Dep { name: "gfx" }
         Dep { name: "typeface" }
         Dep { name: "media" }
         Dep { name: "gfx" }
