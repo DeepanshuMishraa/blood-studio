@@ -1,4 +1,20 @@
 Package {
     name: "actions"
     deps: [Dep { name: "core" }]
+    ffi: .Some { value: Ffi {
+        symbols: ["cue_actions_*"]
+        macos: Link {
+            c_sources: ["status.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Carbon"]
+        }
+        windows: Link {
+            c_sources: ["tray.c"]
+            libs: ["user32", "shell32"]
+        }
+        linux: Link {
+            c_sources: ["x11.c"]
+            libs: ["xcb", "dl"]
+        }
+    } }
 }

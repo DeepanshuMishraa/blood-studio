@@ -1,0 +1,115 @@
+namespace actions
+
+pub extern service Native {
+    priv fn open() -> u64 = "cue_actions_open"
+    priv fn close(handle: u64) = "cue_actions_close"
+    priv fn clear(handle: u64) = "cue_actions_clear"
+    priv fn bind(handle: u64, id: u32, key: u32, mods: u32) -> i32 = "cue_actions_bind"
+    priv fn poll(handle: u64) -> u32 = "cue_actions_poll"
+    priv fn begin_menu(handle: u64) = "cue_actions_begin_menu"
+    priv fn add(handle: u64, id: u32, label: std.ffi.CStr, key: std.ffi.CStr, flags: u32, enabled: i32) = "cue_actions_add"
+    priv fn publish(handle: u64) = "cue_actions_publish"
+    priv fn visible(handle: u64) -> i32 = "cue_actions_visible"
+    @target(os: "macos")
+    priv fn dock(visible: i32) = "cue_actions_dock"
+    @target(os: "macos")
+    priv fn about() -> i32 = "cue_actions_about"
+}
+
+/// Keep one session beside the UI runner. Open, poll, reconfigure and close on the main thread.
+pub linear struct Session {
+    priv handle: u64
+    priv global: core.GlobalBindings
+    priv failures: Map<core.GlobalAction, str>
+    priv recording: bool = false
+    priv dock: bool
+}
+
+priv fn build_menu(s: Session) needs { Native } {
+    if s.handle == 0 { return }
+    Native.begin_menu(s.handle)
+    provide { std.mem.Arena } {
+        for i in 0..MENU.len() {
+            if MENU[i] is .Some(event) {
+                let item = item_for(event, s.global, s.recording, std.os.target())
+                let label = std.ffi.CStr.from_str(item.label) ?? c""
+                let key = std.ffi.CStr.from_str(item.key) ?? c""
+                Native.add(s.handle, i.to_u32() + 1, label, key, item.flags, if item.enabled { 1 } else { 0 })
+            } else {
+                Native.add(s.handle, 0, c"", c"", 0, 0)
+            }
+        }
+    }
+    Native.publish(s.handle)
+}
+
+priv fn register(mut s: Session) needs { Native } {
+    s.failures.clear()
+    for i in 0..MENU.len() {
+        let .Some(.Global(a)) = MENU[i] else { continue }
+        let .Some(sc) = s.global.get(a) else { continue }
+        let .Some(key) = key_code(std.os.target(), sc.key) else {
+            s.failures.insert(a, "${sc.display()} is not a valid shortcut")
+            continue
+        }
+        if s.handle == 0 {
+            s.failures.insert(a, "Global shortcuts are unavailable")
+        } else if Native.bind(s.handle, i.to_u32() + 1, key, modifiers(std.os.target(), sc)) == 0 {
+            s.failures.insert(a, "${sc.display()} is already in use or unavailable")
+        }
+    }
+}
+
+priv fn set_dock(s: Session) needs { Native } {
+    if std.os.target() is .MacOs {
+        if s.handle != 0 { Native.dock(if s.dock { 1 } else { 0 }) }
+    }
+}
+
+pub fn Session.open(settings: core.Settings) -> Session needs { Native } {
+    let s = Session { handle: Native.open(), global: settings.global.clone(), failures: Map.new(), dock: settings.show_dock_icon }
+    register(mut s)
+    build_menu(s)
+    set_dock(s)
+    s
+}
+
+pub fn Session.sync(mut s: Session, settings: core.Settings, recording: bool) needs { Native } {
+    let changed = s.global != settings.global
+    if changed {
+        if s.handle != 0 { Native.clear(s.handle) }
+        s.global = settings.global.clone()
+        register(mut s)
+    }
+    if changed || recording != s.recording {
+        s.recording = recording
+        build_menu(s)
+    }
+    if s.dock != settings.show_dock_icon {
+        s.dock = settings.show_dock_icon
+        set_dock(s)
+    }
+}
+
+pub fn Session.failure_for(s: Session, a: core.GlobalAction) -> Option<str> {
+    s.failures.lookup(a)
+}
+
+pub fn Session.menu_visible(s: Session) -> bool needs { Native } {
+    s.handle != 0 && Native.visible(s.handle) != 0
+}
+
+pub fn Session.poll(s: Session) -> Option<Event> needs { Native } {
+    if s.handle == 0 { return .None }
+    event_for(Native.poll(s.handle))
+}
+
+pub fn Session.close(move s: Session) needs { Native } {
+    let Session { handle, global, failures, recording, dock } = move s
+    if handle != 0 { Native.close(handle) }
+}
+
+pub fn show_about() -> bool needs { Native } {
+    if std.os.target() is .MacOs { return Native.about() != 0 }
+    false
+}
