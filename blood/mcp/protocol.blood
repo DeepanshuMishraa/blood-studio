@@ -69,7 +69,7 @@ priv fn info(version: str) -> str {
     "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Blood Studio\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
 }
 
-priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
+priv fn rpc_response(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
     let unknown = rpc_error(id, -32601, method)
     let extra = if current { "\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"," } else { "" }
     let body = match method {
@@ -120,7 +120,7 @@ priv fn current_request(req: http.Request, id: str, method: str, params: std.jso
             return current_error(id, -32020, "Mcp-Name header `$named` does not match body name `$name`")
         }
     }
-    let answer = dispatch(id, method, params, port, true)
+    let answer = rpc_response(id, method, params, port, true)
     if answer.contains("\"error\":{\"code\":-32601") {
         return plain(404, answer).with_content_type("application/json")
     }
@@ -213,7 +213,7 @@ priv fn Sessions.handle(mut state: Sessions, req: http.Request, port: u16) -> ht
     let n = state.active[i].next
     state.active[i].next += 1
     state.active[i].touched = now
-    let answer = dispatch(id, method, params, port, false)
+    let answer = rpc_response(id, method, params, port, false)
     .Reply(event("data: \nid: 0/$n\nretry: 3000\n\ndata: $answer\nid: 1/$n\n\n"))
 }
 

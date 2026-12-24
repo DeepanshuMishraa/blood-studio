@@ -29,7 +29,7 @@ priv fn unique_id() -> str needs { std.sys.Random } fails { Error } {
     id.text().replace("-", "")
 }
 
-pub fn Recorder.start(mut slot: Recorder, args: std.json.Value) -> Output
+pub fn Recorder.start(mut slot: Recorder, base: str, args: std.json.Value) -> Output
     needs { core.Desktop, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Unix, std.sys.Fs }
     fails { Error } {
     if slot.active.is_some() { fail error("A recording is already running. Stop it before starting another.") }
@@ -39,7 +39,7 @@ pub fn Recorder.start(mut slot: Recorder, args: std.json.Value) -> Output
         keys: boolean(args, "keys"), fps: integer(args, "fps", 60).to_u32()
     }
     let id = unique_id()?
-    let dir = core.new_capture_dir(.Recording) catch { e => fail error("Could not create the recording folder: $e") }
+    let dir = core.new_capture_dir_at(base, .Recording) catch { e => fail error("Could not create the recording folder: $e") }
     let recording = media.Recording.start(target, dir, opts) catch { e => fail error(e.message()) }
     let active = ActiveRecording {
         id: id.clone(), dir: dir.clone(), target: target.spec(), started: std.sys.Clock.now(),

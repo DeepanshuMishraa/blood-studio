@@ -106,12 +106,12 @@ pub fn resolve_target(args: std.json.Value) -> media.Target
 }
 
 pub fn capture_import<A: Editors + ?Discard>(mut app: A, args: std.json.Value) -> Output
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error } {
     let path = string(args, "path")
-    if !((try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .File) {
+    if !std.path.is_abs_in(std.path.host_flavor(), path) || !((try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .File) {
         fail error("No file at $path. Pass an absolute path to an existing image or video.")
     }
-    let dir = core.Upload.import(path) catch { e => fail error(e.message()) }
+    let dir = core.Upload.import_at(app.library(), path) catch { e => fail error(e.message()) }
     if boolean(args, "open_editor", true) { open_editor(mut app, dir)? }
     ok_dir(dir)?
 }
@@ -136,7 +136,7 @@ pub fn screenshot<A: Editors + ?Discard>(mut app: A, command: Command) -> Output
         fail error("`$url` is not an http or https URL. Pass the full address, e.g. https://example.com.")
     }
     let target: Option<media.Target> = if web { .None } else { .Some(resolve_target(args)?) }
-    let dir = core.new_capture_dir(.Screenshot) catch { e => fail error("Could not create the capture folder: $e") }
+    let dir = core.new_capture_dir_at(app.library(), .Screenshot) catch { e => fail error("Could not create the capture folder: $e") }
     let framing: cue.Framing = .Framed
     let out = std.json.object()
     let (w, h) = if target is .Some(t) {
