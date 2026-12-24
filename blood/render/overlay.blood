@@ -1,0 +1,106 @@
+namespace render
+
+@derive(Copy)
+priv struct CapMotion {
+    scale: f32 = 1.0
+    lift: f32 = 0.0
+    alpha: f32
+    pressed: f32
+}
+
+priv fn ease_out(x: f32) -> f32 {
+    let u = 1.0 - x.clamp(0.0, 1.0)
+    1.0 - u * u * u
+}
+
+priv fn ease_out_back(x: f32) -> f32 {
+    let u = x.clamp(0.0, 1.0) - 1.0
+    1.0 + 2.4 * (u * u * u) + 1.4 * (u * u)
+}
+
+priv fn cap_motion(style: cue.KeyStyle, enter: f64, held: f64, end: f64, t: f64, cap_h: f32) -> CapMotion {
+    let pressed: f32 = if t < held { 1.0 } else { 1.0 - ease_out(((t - held) / 0.09).to_f32()) }
+    let progress = ((t - enter) / 0.22).clamp(0.0, 1.0).to_f32()
+    // A group cut short by the next press is replaced at once, without playing its exit.
+    let exit: f32 = if end >= held + style.linger.to_f64() - 0.000001 {
+        ((end - t) / 0.18).clamp(0.0, 1.0).to_f32()
+    } else { 1.0 }
+    let alpha = ease_out(progress) * ease_out(exit)
+    match style.motion {
+        .Pop => CapMotion { scale: 0.6 + 0.4 * ease_out_back(progress) - 0.08 * (1.0 - exit), alpha, pressed },
+        .Rise => CapMotion { lift: cap_h * 0.7 * (1.0 - ease_out(progress)) + cap_h * 0.25 * (1.0 - exit), alpha, pressed },
+        .Fade => CapMotion { alpha: ease_out(progress) * exit, pressed },
+    }
+}
+
+@derive(Copy)
+priv struct Colors {
+    high: cue.Rgb
+    low: cue.Rgb
+    lip: cue.Rgb
+    text: cue.Rgb
+    tint: cue.Rgb
+    tint_a: f32
+    on_clear: cue.Rgb
+    gloss: f32
+}
+
+priv fn key_colors(tone: cue.Tone) -> Colors {
+    match tone {
+        .Dark => Colors {
+            high: cue.rgb(0x3a3a40), low: cue.rgb(0x1d1d21), lip: cue.rgb(0x09090b), text: cue.rgb(0xf5f5f7),
+            tint: cue.rgb(0x141418), tint_a: 0.42, on_clear: cue.WHITE, gloss: 0.16,
+        },
+        .Light => Colors {
+            high: cue.WHITE, low: cue.rgb(0xe8e8ec), lip: cue.rgb(0xb4b4bd), text: cue.rgb(0x1d1d1f),
+            tint: cue.WHITE, tint_a: 0.5, on_clear: cue.rgb(0x1d1d1f), gloss: 0.7,
+        },
+        .Ember => Colors {
+            high: cue.rgb(0xffa06e), low: cue.rgb(0xff7436), lip: cue.rgb(0xa84014), text: cue.WHITE,
+            tint: cue.rgb(0xff7a3d), tint_a: 0.5, on_clear: cue.WHITE, gloss: 0.3,
+        },
+    }
+}
+
+priv fn glyph_size(label: str, size: f32) -> f32 {
+    if label.len() <= 1 { return size }
+    for b in label.chars() {
+        if b < 'a' || b > 'z' { return size }
+    }
+    size * 0.72
+}
+
+priv fn caption_shadow(layer: gfx.Pixmap) -> gfx.Pixmap {
+    let shadow = layer.clone()
+    let d = shadow.px.view_of_mut()
+    let i: u64 = 0
+    while i < d.len() {
+        d[i] = 0
+        d[i + 1] = 0
+        d[i + 2] = 0
+        i += 4
+    }
+    shadow
+}
+
+priv fn caption_span(widths: [f32], first: u64, end: u64, space: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in first..end { w += widths[i] }
+    w + space * (end - first).saturating_sub(1).to_f32()
+}
+
+@derive(Copy)
+priv struct Words {
+    first: u64
+    end: u64
+    active: Option<u64>
+}
+
+priv fn reveal_words(mode: cue.Reveal, count: u64, started: u64) -> Words {
+    let active: Option<u64> = if started > 0 { .Some(started - 1) } else { .None }
+    match mode {
+        .Line => Words { first: 0, end: count, active },
+        .Word => Words { first: 0, end: std.num.max(started, 1), active },
+        .Single => Words { first: active ?? 0, end: (active ?? 0) + 1, active },
+    }
+}

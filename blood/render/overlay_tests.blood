@@ -1,0 +1,30 @@
+namespace render
+
+test "keycap entrance, release, exit and early replacement" {
+    for preset in cue.KEY_PRESET_ALL {
+        let style = preset.style()
+        let end = 0.5 + style.linger.to_f64()
+        assert cap_motion(style, 0.0, 0.5, end, -0.1, 70.0).alpha == 0.0
+        assert cap_motion(style, 0.0, 0.5, end, end, 70.0).alpha == 0.0
+        assert cap_motion(style, 0.0, 0.5, 0.6, 0.599, 70.0).alpha == 1.0
+        let down = cap_motion(style, 0.0, 0.5, end, 0.4, 70.0)
+        assert down.pressed == 1.0 && down.scale == 1.0 && down.lift == 0.0
+        assert cap_motion(style, 0.0, 0.5, end, 0.6, 70.0).pressed == 0.0
+    }
+    assert glyph_size("space", 50.0) == 36.0
+    assert glyph_size("⌘ K", 50.0) == 50.0
+    assert key_colors(.Light).text == cue.rgb(0x1d1d1f)
+}
+
+test "caption shadow follows alpha and preserves original text colors" {
+    let .Some(pm) = gfx.Pixmap.new(2, 1) else { fail NotFound {} }
+    pm.fill(gfx.Color.from_rgba8(120, 80, 60, 128))
+    let shadow = caption_shadow(pm)
+    assert shadow.px[0] == 0 && shadow.px[5] == 0 && shadow.px[7] == 128
+    assert pm.px[0] == 60 && pm.px[7] == 128
+    let widths: [f32; 3] = [10.0, 20.0, 40.0]
+    assert caption_span(widths, 1, 3, 4.0) == 64.0
+    assert caption_span(widths, 0, 0, 4.0) == 0.0
+    let before = reveal_words(.Single, 3, 0)
+    assert before.first == 0 && before.end == 1 && before.active.is_none()
+}
