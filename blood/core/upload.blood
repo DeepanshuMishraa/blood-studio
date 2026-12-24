@@ -67,8 +67,8 @@ priv fn title(path: str) -> Option<str> {
 }
 
 priv fn convert(cmd: std.sys.Command, tool: str, path: str) needs { std.sys.Process } fails { UploadError } {
-    let out = std.sys.Process.run_status(cmd) catch {
-        e => fail UploadError.Convert { path: path.clone(), tool: tool.clone(), detail: "it could not be started ($e)" }
+    let out = media.output(cmd) catch {
+        e => fail UploadError.Convert { path: path.clone(), tool: tool.clone(), detail: e.message() }
     }
     if out.status is .Code(0) { return }
     let detail = "it exited with ${out.status}"

@@ -39,7 +39,7 @@ priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Pick(.Cancel))
     if p.kind is .Window {
         v.col("windows", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0, style: v.style(ui.Style { bg: .Some(hue(DARK.desk)) }) }) { v =>
-            v.text("header", "Choose a window", type_of(mut v, DARK.text, 26.0, ui.FACE_BOLD))
+            v.text("header", "Choose a window", type_of(mut v, DARK.text, 26.0, typeface.BOLD))
             v.scroll("choices", ui.Box { h: .Fill, gap: 8.0 }) { v =>
                 if p.windows.is_empty() { v.text("empty", "No other windows found. Try capturing an area instead.", type_of(mut v, DARK.muted)) }
                 for i in 0..p.windows.len() {

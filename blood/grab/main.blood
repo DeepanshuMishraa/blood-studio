@@ -80,7 +80,7 @@ fn webshot(argv: Vec<str>) needs { std.sys.Host } fails { CaptureError } {
     emit("{\"event\":\"webshot\",\"path\":${std.json.encode(out)},\"width\":$width,\"height\":$height}")?
 }
 
-fn run_command(argv: Vec<str>) needs { std.sys.Host, pointer.Native, portal.Native } fails { CaptureError, std.sys.IoError } {
+fn run_command(argv: Vec<str>) needs { std.sys.Host, pointer.Native, portal.Native, speech.Native } fails { CaptureError, std.sys.IoError, speech.Error } {
     if argv.is_empty() { fail invalid("Expected a capture command.") }
     match argv[0] {
         "list" => {
@@ -90,6 +90,8 @@ fn run_command(argv: Vec<str>) needs { std.sys.Host, pointer.Native, portal.Nati
         }
         "serve" => serve()?
         "webshot" => webshot(argv)?
+        "transcribe" => speech.transcribe(required(argv, "--in")?, flag(argv, "--locale"))?
+        "listen" => speech.listen(flag(argv, "--mic"), flag(argv, "--locale"), flag(argv, "--hint"), { => pointer.stdin_ready(0) })?
         "ocr" => exchange(Request { cmd: "ocr", target: required(argv, "--target")? })?
         "screenshot" => exchange(Request { cmd: "screenshot", target: required(argv, "--target")?, out: required(argv, "--out")? })?
         "record" => {
@@ -108,9 +110,10 @@ fn run_command(argv: Vec<str>) needs { std.sys.Host, pointer.Native, portal.Nati
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { std.sys.Host, pointer.Native, portal.Native } {
+        provide { std.sys.Host, pointer.Native, portal.Native, speech.Native } {
             try { run_command(std.os.args())?; 0u8 } catch {
                 CaptureError { message } => { report(0, message); 1u8 }
+                speech.Error { message } => { report(0, message); 1u8 }
                 std.sys.IoError { path, kind } => { report(0, "$path: ${kind.message()}"); 1u8 }
             }
         }
