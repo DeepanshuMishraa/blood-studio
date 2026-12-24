@@ -1,0 +1,155 @@
+namespace media
+
+@derive(Show)
+pub enum MediaError {
+    HelperMissing(str)
+    FfmpegMissing
+    Spawn { tool: str, source: std.sys.IoError }
+    Helper(str)
+    Probe(str)
+    Io(std.sys.IoError)
+    Timeout { what: str, secs: u64 }
+}
+
+pub fn MediaError.message(e: MediaError) -> str {
+    match e {
+        .HelperMissing(p) => "The capture helper was not found at $p. Rebuild the app. Existing captures are untouched."
+        .FfmpegMissing => "ffmpeg was not found. Install ffmpeg and ffprobe; recording still works, but preview and export need them."
+        .Spawn { tool, source } => "Could not start $tool: $source."
+        .Helper(m) => m.clone()
+        .Probe(m) => "Could not read the video file: $m"
+        .Io(err) => "File error: $err"
+        .Timeout { what, secs } => "The capture helper stopped answering ${secs}s into $what. Nothing was captured; try again."
+    }
+}
+
+pub fn command(program: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd
+}
+
+priv fn spawn_error(tool: str, e: std.sys.IoError) -> MediaError {
+    if e.kind is .NotFound {
+        if tool == "ffmpeg" || tool == "ffprobe" { return .FfmpegMissing }
+        return .HelperMissing(tool.clone())
+    }
+    .Spawn { tool: tool.clone(), source: e.clone() }
+}
+
+pub fn output(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { MediaError } {
+    try { std.sys.Process.run_status(cmd)? } catch { e => fail spawn_error(cmd.program, e) }
+}
+
+pub fn spawn(cmd: std.sys.Command, stdin: bool) -> std.sys.IoChild needs { std.sys.Process } fails { MediaError } {
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    if !stdin { opts.stdin = .Null }
+    try { std.sys.spawn_io(cmd, opts)? } catch { e => fail spawn_error(cmd.program, e) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Colorimetry { Bt601, Bt709 }
+
+pub fn Colorimetry.from_stream(pix_fmt: str, space: str, range: str) -> Option<Colorimetry> {
+    if pix_fmt != "yuv420p" && pix_fmt != "nv12" { return .None }
+    if range != "tv" && range != "unknown" && range != "" { return .None }
+    if space == "bt709" { return .Some(.Bt709) }
+    if space == "" || space == "unknown" || space == "smpte170m" || space == "bt470bg" { return .Some(.Bt601) }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct Probe {
+    pub width: u32
+    pub height: u32
+    pub fps: f32
+    pub duration: f64
+    pub colorimetry: Option<Colorimetry>
+}
+
+@derive(std.Json)
+priv struct Stream {
+    width: u32 = 0
+    height: u32 = 0
+    r_frame_rate: str = ""
+    duration: str = ""
+    pix_fmt: str = ""
+    color_space: str = ""
+    color_range: str = ""
+}
+
+@derive(std.Json)
+priv struct Format { duration: str = "" }
+
+@derive(std.Json)
+priv struct Metadata {
+    streams: Vec<Stream>
+    format: Format = Format {}
+}
+
+priv fn frame_rate(s: str) -> f32 {
+    let parts = std.text.split(s, "/")
+    if parts.len() != 2 { return 30.0 }
+    try { std.num.parse_f32(parts[0])? / std.num.parse_f32(parts[1])?.max(1.0) } catch { std.Malformed { .. } => 30.0 }
+}
+
+pub fn probe(path: str) -> Probe needs { std.sys.Process } fails { MediaError } {
+    let out = output(command("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,r_frame_rate,duration,pix_fmt,color_space,color_range:format=duration",
+        "-of", "json", path.clone()]))?
+    let data = try { std.json.decode<Metadata>(out.stdout)? } catch { _ => fail MediaError.Probe(std.text.trim(out.stderr)) }
+    if data.streams.is_empty() || data.streams[0].width == 0 {
+        fail MediaError.Probe("$path has no video stream")
+    }
+    let s: view Stream = data.streams[0]
+    let duration = std.num.parse_f64(data.format.duration) ?? (std.num.parse_f64(s.duration) ?? 0.0)
+    Probe { width: s.width, height: s.height, fps: frame_rate(s.r_frame_rate), duration,
+        colorimetry: Colorimetry.from_stream(s.pix_fmt, s.color_space, s.color_range) }
+}
+
+priv fn probe_values(path: str, streams: str, entry: str) -> Vec<str> needs { std.sys.Process } {
+    let cmd = command("ffprobe", ["-v", "error", "-select_streams", streams.clone(), "-show_entries", entry.clone(), "-of", "csv=p=0", path.clone()])
+    let out = match move (try output(cmd)) { .Ok(v) => move v, .Err(_) => return [] }
+    let values: Vec<str> = []
+    for line in std.text.lines(out.stdout) {
+        let value = std.text.trim(line)
+        let clean = std.text.strip_suffix(value, ",") ?? value.clone()
+        if clean != "" { values.push(move clean) }
+    }
+    values
+}
+
+pub fn audio_stream_count(path: str) -> u64 needs { std.sys.Process } {
+    probe_values(path, "a", "stream=index").len()
+}
+
+pub fn is_rotated(path: str) -> bool needs { std.sys.Process } {
+    for v in probe_values(path, "v:0", "stream_side_data=rotation") {
+        if (std.num.parse_f64(v) ?? 0.0).rem_euclid(360.0) > 0.5 { return true }
+    }
+    false
+}
+
+pub fn silence_spans(path: str, audio_stream: u64) -> Vec<cue.Span> needs { std.sys.Process } {
+    let cmd = command("ffmpeg", ["-hide_banner", "-nostats", "-i", path.clone(), "-map", "0:a:$audio_stream",
+        "-af", "silencedetect=n=-38dB:d=0.6", "-f", "null", "-"])
+    let out = match move (try output(cmd)) { .Ok(v) => move v, .Err(_) => return [] }
+    let spans: Vec<cue.Span> = []
+    let start: Option<f64> = .None
+    for line in std.text.lines(out.stderr) {
+        let a = std.text.split(line, "silence_start: ")
+        if a.len() > 1 {
+            start = (try std.num.parse_f64(std.text.trim(a[1]))).ok()
+        } else if start is .Some(s) {
+            let b = std.text.split(line, "silence_end: ")
+            if b.len() > 1 {
+                let parts = std.text.split(b[1], " ")
+                if (try std.num.parse_f64(parts[0])) is .Ok(end) { spans.push(cue.Span { start: s, end }) }
+                start = .None
+            }
+        }
+    }
+    if start is .Some(s) { spans.push(cue.Span { start: s, end: 1.7976931348623157e308 }) }
+    spans
+}
