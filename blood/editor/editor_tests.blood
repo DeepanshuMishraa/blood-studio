@@ -207,3 +207,19 @@ test "a cut on the music lane splits only music" {
     assert m.clips.len() == 2 && m.clips[1].start == 3.5
     assert s.project.segments.len() == 1
 }
+
+test "saved shortcuts replace, disable, alias delete and restore default bindings" {
+    let s = recording()
+    let primary = cue.Mods { cmd: true }
+    let plain = cue.Mods {}
+    s.set_shortcut(primary, "E", cue.Mods { ctrl: true, alt: true }, "F12")
+    let export = s.shortcut(.Char('e'), ui.Mods { cmd: true })
+    assert export == .Some(Chord { key: .F(12), mods: ui.Mods { ctrl: true, opt: true } })
+    s.set_shortcut(plain, "Backspace", plain, "")
+    assert s.shortcut(.Backspace, ui.Mods {}) is .None
+    s.set_shortcut(plain, "Backspace", plain, "Delete")
+    assert s.shortcut(.Backspace, ui.Mods {}) == chord(plain, "Backspace")
+    s.set_shortcut(primary, "E", primary, "E")
+    assert s.bindings.is_empty()
+    assert chord(plain, "F21") is .None && chord(plain, "F0") is .None
+}

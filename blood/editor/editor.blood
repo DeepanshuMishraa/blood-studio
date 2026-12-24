@@ -77,6 +77,7 @@ pub struct Model {
     pub captions: CaptionPanel = CaptionPanel {}
     pub export_options: ExportOptions = ExportOptions {}
     pub export_ui: ExportUi = .Closed
+    bindings: Vec<Binding> = []
     ticking: bool = false
     tick_ns: Option<u64> = .None
 }

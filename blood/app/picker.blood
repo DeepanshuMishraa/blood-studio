@@ -1,0 +1,174 @@
+namespace app
+
+@derive(Copy)
+pub enum PickKind { Area, Window, Text }
+
+@derive(Copy)
+pub enum PickAction { Begin(PickKind), Prepare(u64), Drag(ui.DragEvent), Select(u32), Cancel }
+
+priv struct Picker {
+    open: bool = false
+    kind: PickKind = .Area
+    display: u32 = 0
+    frame: core.Rect = core.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    rect: Option<core.Rect> = .None
+    windows: Vec<core.WindowInfo> = []
+    image: ui.ImageId = ui.ImageId.none()
+    pixels: Option<gfx.Pixmap> = .None
+}
+
+priv fn drag_rect(screen: core.Rect, a: (f32, f32), b: (f32, f32)) -> core.Rect {
+    let x1 = a.0.clamp(screen.x, screen.x + screen.w)
+    let y1 = a.1.clamp(screen.y, screen.y + screen.h)
+    let x2 = b.0.clamp(screen.x, screen.x + screen.w)
+    let y2 = b.1.clamp(screen.y, screen.y + screen.h)
+    core.Rect { x: x1.min(x2), y: y1.min(y2), w: (x2 - x1).abs(), h: (y2 - y1).abs() }
+}
+
+priv fn picker_shell(p: Picker, mut sh: ui.app.Shell<Window, Msg>) {
+    if p.kind is .Window {
+        sh.window(.Picker, "Choose a window", 520.0, 520.0)
+    } else {
+        sh.window_with(.Picker, "Select an area", ui.app.WindowSpec { screen_share_private: true, kind: .OverlayHud {
+            size: ui.app.Size.new(p.frame.w, p.frame.h), origin: .Some(ui.app.Point.new(p.frame.x, p.frame.y)) } })
+    }
+    sh.on_close(.Close(.Picker))
+}
+
+priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Pick(.Cancel))
+    if p.kind is .Window {
+        v.col("windows", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0, style: v.style(ui.Style { bg: .Some(hue(DARK.desk)) }) }) { v =>
+            v.text("header", "Choose a window", type_of(mut v, DARK.text, 26.0, ui.FACE_BOLD))
+            v.scroll("choices", ui.Box { h: .Fill, gap: 8.0 }) { v =>
+                if p.windows.is_empty() { v.text("empty", "No other windows found. Try capturing an area instead.", type_of(mut v, DARK.muted)) }
+                for i in 0..p.windows.len() {
+                    let w = p.windows[i]
+                    let label = "${w.app}   ·   ${w.frame.w.to_u64()} × ${w.frame.h.to_u64()}"
+                    button(mut v, DARK, "w-$i", label, .Pick(.Select(w.id)))
+                }
+            }
+            button(mut v, DARK, "cancel", "Cancel", .Pick(.Cancel))
+        }
+        return
+    }
+    let width = v.width()
+    let height = v.height()
+    v.stack("picker", ui.Box { h: .Fill }) { v =>
+        if !p.image.is_none() { v.image("screen", ui.Size { w: width, h: height }, p.image) }
+        if p.rect is .Some(r) {
+            let x = r.x - p.frame.x
+            let y = r.y - p.frame.y
+            let dim = v.style(ui.Style { bg: .Some(hue(0, 0.48)) })
+            at(mut v, "above", 0.0, 0.0, width, y, dim) { _ => {} }
+            at(mut v, "below", 0.0, y + r.h, width, height - r.h - y, dim) { _ => {} }
+            at(mut v, "left", 0.0, y, x, r.h, dim) { _ => {} }
+            at(mut v, "right", x + r.w, y, width - x - r.w, r.h, dim) { _ => {} }
+            at(mut v, "selection", x, y, r.w, r.h, v.style(ui.Style { border: .Some(hue(0xffffff)), border_w: 2.0 })) { _ => {} }
+            at(mut v, "size", x, y - 32.0, 144.0, 28.0, panel(mut v, DARK)) { v =>
+                v.text("value", "  ${r.w.round().to_u32()} × ${r.h.round().to_u32()}", type_of(mut v, DARK.text, 14.0, ui.FACE_TABULAR_MONO))
+            }
+        } else {
+            v.rect("dim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(hue(0, 0.34)) }) })
+        }
+        bare(mut v, "region", "Drag to select an area", .Pump)
+        v.on_drag { ev => .Some(.Pick(.Drag(ev))) }
+        if p.rect.is_none() {
+            at(mut v, "guide", (width - 404.0) / 2.0, 28.0, 404.0, 60.0, panel(mut v, DARK, 30.0)) { v =>
+                v.row("help", ui.Box { h: .Fill, align: .Center, gap: 16.0, justify: .Center }) { v =>
+                    v.text("hint", if p.kind is .Text { "Drag over text to copy it" } else { "Drag to select an area" }, type_of(mut v, DARK.text, 15.0))
+                    button(mut v, DARK, "cancel", "Cancel", .Pick(.Cancel))
+                }
+            }
+        }
+    }
+}
+
+priv fn sync_picker(mut r: ui.app.Runner<Window, Msg>, mut picker: Picker) needs { ui.WindowHost } {
+    if !picker.open || !r.is_open(.Picker) { return }
+    if std.mem.replace(mut picker.pixels, .None) is .Some(pm) {
+        let _ = r.with_window(.Picker) { w => picker.image = w.upload_image(pm.px, pm.w.to_u64(), pm.h.to_u64()) }
+        r.invalidate(.Picker)
+    }
+}
+
+priv fn prepare_picker(mut s: App) needs { std.sys.Host, core.Desktop } {
+    if s.picker.kind is .Window {
+        s.picker.windows = core.windows()
+        s.picker.open = true
+        return
+    }
+    let pointer = core.pointer()
+    for display in s.bar.devices.displays {
+        let frame = core.Rect { x: display.x, y: display.y, w: display.width, h: display.height }
+        if s.picker.frame.w == 0.0 || frame.contains(pointer) {
+            s.picker.display = display.id
+            s.picker.frame = frame
+        }
+        if s.bar.target is .Display(id) && id == display.id {
+            s.picker.display = id
+            s.picker.frame = frame
+            break
+        }
+    }
+    let (pid, seed) = std.sys.Fs.temp_seed("studio-picker")
+    let dir = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "studio-picker-$pid-$seed")
+    if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() {
+        s.bar.hidden = false
+        s.bar.notice = "Cannot create a temporary folder for area selection."
+        return
+    }
+    defer {
+        if (try std.sys.Fs.remove_tree(dir)).is_err() { std.sys.Stdio.eprintln("Could not remove $dir.") }
+    }
+    let path = core.screenshot_file(dir)
+    let (w, h) = media.screenshot(.Display(s.picker.display), path) catch { e => { s.bar.notice = e.message(); s.bar.hidden = false; return } }
+    if s.picker.frame.w == 0.0 { s.picker.frame.w = w.to_f32(); s.picker.frame.h = h.to_f32() }
+    s.picker.pixels = gfx.Pixmap.open(path)
+    s.picker.open = s.picker.pixels.is_some()
+    if !s.picker.open { s.bar.notice = "Cannot display the screen image."; s.bar.hidden = false }
+}
+
+priv fn on_pick(mut s: App, action: PickAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, core.Desktop } {
+    match action {
+        .Begin(kind) => {
+            s.picker = Picker { kind }
+            s.bar.serial += 1
+            s.bar.hidden = true
+            cmds.after(std.time.millis(180), .Pick(.Prepare(s.bar.serial)))
+            return
+        }
+        .Prepare(id) => { if s.bar.open && s.bar.serial == id { prepare_picker(mut s) }; return }
+        .Cancel => { cmds.send(.Close(.Picker)); return }
+        .Select(id) => {
+            core.raise_owner(id)
+            s.bar.target = .Window(id)
+        }
+        .Drag(ev) => {
+            if ev.kind is .Cancel { s.picker.rect = .None; return }
+            let f = s.picker.frame
+            let r = drag_rect(f, (ev.start_x + f.x, ev.start_y + f.y), (ev.x + f.x, ev.y + f.y))
+            s.picker.rect = .Some(r)
+            if !(ev.kind is .End) { return }
+            if r.w < 4.0 || r.h < 4.0 { s.picker.rect = .None; return }
+            s.bar.target = .Area { display: s.picker.display, x: r.x - f.x, y: r.y - f.y, w: r.w, h: r.h }
+        }
+    }
+    s.bar.ocr = s.picker.kind is .Text
+    s.picker = Picker {}
+    cmds.send(.Bar(.Begin))
+}
+
+test "drag rect normalises direction" {
+    let screen = core.Rect { x: 100.0, y: 0.0, w: 1000.0, h: 800.0 }
+    let r = drag_rect(screen, (500.0, 400.0), (300.0, 100.0))
+    assert r == core.Rect { x: 300.0, y: 100.0, w: 200.0, h: 300.0 }
+}
+
+test "drag rect stays on its display" {
+    let screen = core.Rect { x: 100.0, y: 0.0, w: 1000.0, h: 800.0 }
+    let a = drag_rect(screen, (1000.0, 700.0), (1500.0, 900.0))
+    assert (a.x + a.w, a.y + a.h) == (1100.0, 800.0)
+    let b = drag_rect(screen, (150.0, 50.0), (-40.0, -10.0))
+    assert (b.x, b.y) == (100.0, 0.0)
+}

@@ -40,7 +40,9 @@ priv fn recording_inputs(s: App, mut v: ui.View<Msg>) {
         button(mut v, p, "cam", device_label("Camera", b.devices.cameras, b.camera), .Bar(.Camera), b.camera.is_some())
         button(mut v, p, "mic", device_label("Mic", b.devices.mics, b.mic), .Bar(.Mic), b.mic.is_some())
         button(mut v, p, "audio", "System audio", .Bar(.SystemAudio), s.settings.system_audio)
-        if std.os.target() is .MacOs { button(mut v, p, "keys", "Keystrokes", .Bar(.Keys), s.settings.record_keys) }
+        if std.os.target() is .MacOs {
+            button(mut v, p, "keys", if s.settings.record_keys { "Recording keys: on" } else { "Record keys: off" }, .Bar(.Keys), s.settings.record_keys)
+        }
     }
 }
 
@@ -93,7 +95,7 @@ priv fn close_recording(move recording: Option<media.Recording>) needs { std.sys
     }
 }
 
-priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.Host } {
+priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.Host, core.Desktop } {
     let dir = core.new_capture_dir_at(s.lib.root, .Recording) catch { e => { s.bar.open = true; s.bar.notice = "Cannot create recording folder: $e"; return .None } }
     let phone = s.bar.target is .Phone(_)
     let opts = media.RecordOptions {
@@ -110,12 +112,16 @@ priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.H
     }
     s.hud = RecordingHud { active: true, started: std.sys.Clock.now(), origin, mic: opts.mic.is_some(), system_audio: opts.system_audio }
     s.bar.open = false
+    s.prefs.dirty = true
+    core.play(.RecordingStarted, s.settings)
     .Some(move session)
 }
 
-priv fn finish_recording(mut s: App, move session: media.Recording, action: RecordAction) needs { std.sys.Host } {
+priv fn finish_recording(mut s: App, move session: media.Recording, action: RecordAction) needs { std.sys.Host, core.Desktop } {
     s.hud.active = false
+    s.prefs.dirty = true
     let dir = media.Recording.stop(move session) catch { e => { s.library_open = true; s.error = e.message(); return } }
+    core.play(.RecordingStopped, s.settings)
     if action is .Discard | .Restart {
         if (try core.delete(dir)) is .Err(e) { s.error = "Couldn’t delete $dir: $e" }
         s.library_open = true
@@ -133,7 +139,7 @@ priv fn finish_recording(mut s: App, move session: media.Recording, action: Reco
     open_project(mut s, dir)
 }
 
-priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App) -> bool needs { std.sys.Host } {
+priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App) -> bool needs { std.sys.Host, core.Desktop } {
     let action = std.mem.replace(mut s.hud.action, .None)
     if action.is_none() && !s.hud.active { return false }
     let current = std.mem.replace(mut recording, .None)

@@ -98,37 +98,38 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
         v.key(.Enter, ui.Mods {}, .FinishText)
         return
     }
-    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
-        v.key(.Char('z'), mods, .Undo)
-        v.key(.Char('z'), ui.Mods { shift: true, ..mods }, .Redo)
-        v.key(.Char('e'), mods, .Export)
-        v.key(.Char('='), mods, .ZoomStep(0.25))
-        v.key(.Char('-'), mods, .ZoomStep(-0.25))
-        v.key(.Char('c'), ui.Mods { shift: true, ..mods }, .Copy)
+    let primary = ui.Mods { cmd: true }
+    let shifted = ui.Mods { cmd: true, shift: true }
+    bind(s, mut v, .Char('z'), primary, .Undo)
+    bind(s, mut v, .Char('z'), shifted, .Redo)
+    bind(s, mut v, .Char('e'), primary, .Export)
+    bind(s, mut v, .Char('='), primary, .ZoomStep(0.25))
+    bind(s, mut v, .Char('-'), primary, .ZoomStep(-0.25))
+    bind(s, mut v, .Char('c'), shifted, .Copy)
+    for mods in [primary, ui.Mods { ctrl: true }] {
         if s.effect() is .Some(_) {
             v.key(.Char('c'), mods, .Clip(.Copy))
             v.key(.Char('v'), mods, .Clip(.Paste))
         }
         v.key(.Char('\\'), mods, .Panel(s.panel))
     }
-    v.key(.Char('r'), ui.Mods {}, .Crop)
+    bind(s, mut v, .Char('r'), ui.Mods {}, .Crop)
     v.key(.Escape, ui.Mods {}, .Escape)
-    v.key(.Char('v'), ui.Mods {}, .Tool(.Select))
+    bind(s, mut v, .Char('v'), ui.Mods {}, .Tool(.Select))
     if !s.has_timeline() {
-        v.key(.Char('s'), ui.Mods {}, .Tool(.Shape(s.last_shape)))
-        v.key(.Char('t'), ui.Mods {}, .Tool(.Text))
-        v.key(.Char('b'), ui.Mods {}, .Tool(.Pixelate))
-        v.key(.Char('f'), ui.Mods {}, .Tool(.Spotlight))
-        v.key(.Char('p'), ui.Mods {}, .Tool(.Pen))
-        v.key(.Char('h'), ui.Mods {}, .Tool(.Highlighter))
+        bind(s, mut v, .Char('s'), ui.Mods {}, .Tool(.Shape(s.last_shape)))
+        bind(s, mut v, .Char('t'), ui.Mods {}, .Tool(.Text))
+        bind(s, mut v, .Char('b'), ui.Mods {}, .Tool(.Pixelate))
+        bind(s, mut v, .Char('f'), ui.Mods {}, .Tool(.Spotlight))
+        bind(s, mut v, .Char('p'), ui.Mods {}, .Tool(.Pen))
+        bind(s, mut v, .Char('h'), ui.Mods {}, .Tool(.Highlighter))
     }
-    v.key(.Backspace, ui.Mods {}, .Delete)
-    v.key(.Delete, ui.Mods {}, .Delete)
+    bind(s, mut v, .Backspace, ui.Mods {}, .Delete)
     if s.has_timeline() {
-        v.key(.Space, ui.Mods {}, .Play)
-        v.key(.Left, ui.Mods {}, .Step(-1.0 / 30.0))
-        v.key(.Right, ui.Mods {}, .Step(1.0 / 30.0))
-        if s.project.source.kind is .Recording { v.key(.Char('c'), ui.Mods {}, .Split) }
+        bind(s, mut v, .Space, ui.Mods {}, .Play)
+        bind(s, mut v, .Left, ui.Mods {}, .Step(-1.0 / 30.0))
+        bind(s, mut v, .Right, ui.Mods {}, .Step(1.0 / 30.0))
+        if s.project.source.kind is .Recording { bind(s, mut v, .Char('c'), ui.Mods {}, .Split) }
     }
 }
 

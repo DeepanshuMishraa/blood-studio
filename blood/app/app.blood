@@ -1,7 +1,7 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Window { Library, Project(u64), Settings, Capture, Hud }
+pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker }
 
 pub enum Msg {
     Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
@@ -9,6 +9,7 @@ pub enum Msg {
     More(str), Reveal(str), Confirm(str), Delete(str)
     Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
     Record(RecordAction), Pulse, Pump
+    Action(actions.Event), Pick(PickAction)
 }
 
 priv struct Document {
@@ -26,11 +27,13 @@ pub struct App {
     priv next_id: u64 = 1
     priv library_open: bool = true
     priv palette: Palette = DARK
-    priv settings: core.Settings = core.Settings {}
+    priv settings: core.Settings = core.Settings.fresh()
     priv prefs: Preferences = Preferences {}
     priv bar: CaptureBar = CaptureBar {}
     priv hud: RecordingHud = RecordingHud {}
     priv rendering: Option<u64> = .None
+    priv picker: Picker = Picker {}
+    priv actions: Vec<actions.Event> = []
     priv error: str = ""
     priv location: str = ""
     priv choosing: bool = false
@@ -46,6 +49,7 @@ priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
     for d in s.documents { if d.dir == dir { return } }
     let project = core.load(dir) catch { e => { s.error = e.message; return } }
     let model = editorui.Model.open(move project)
+    apply_shortcuts(mut model, s.settings)
     model.captions.saved = s.settings.caption_styles.clone()
     s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: move model })
     s.next_id += 1
@@ -78,6 +82,7 @@ priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
     }
     if s.bar.open { capture_shell(s.bar, mut sh) }
     if s.hud.active { recording_shell(s, mut sh) }
+    if s.picker.open { picker_shell(s.picker, mut sh) }
     for d in s.documents {
         sh.window_with(.Project(d.id), d.model.project.name, ui.app.WindowSpec { kind: .Standard {
             initial_size: ui.app.Size.new(1280.0, 860.0), min: .Some(ui.app.Size.new(900.0, 560.0)), close: .Ask } })
@@ -169,6 +174,7 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
             .Settings => draw_preferences(s, mut v)
             .Capture => draw_capture(s, mut v)
             .Hud => draw_hud(s, mut v)
+            .Picker => draw_picker(s.picker, mut v)
             .Project(ix) => for d in s.documents {
                 if d.id == ix {
                     v.scope("ed", |move child: editorui.Msg| -> Msg { .Edit(ix, move child) }) { child => editorui.draw(d.model, mut child) }
@@ -187,7 +193,7 @@ priv fn dismiss(mut s: App) {
     s.error = ""
 }
 
-priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host, std.sys.Process, std.sys.Env } {
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Host, ui.desktop.Host, core.Desktop, actions.Native } {
     let dialog = ui.key("root").child("modal").child("wrap").child("dialog")
     match move msg {
         .Quit => {
@@ -203,7 +209,16 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Bar(action) => on_bar(mut s, move action, mut cmds)
         .Record(action) => s.hud.action = .Some(action)
         .Pulse => update_elapsed(mut s.hud)
-        .Pump => ()
+        .Pump => {
+            for event in s.actions { cmds.send(.Action(event)) }
+            s.actions.clear()
+            if s.bar.open && s.bar.due is .Some(at) && std.sys.Clock.now() >= at {
+                s.bar.due = .None
+                cmds.send(.Bar(.Tick(s.bar.serial)))
+            }
+        }
+        .Action(event) => on_action(mut s, event, mut cmds)
+        .Pick(action) => on_pick(mut s, action, mut cmds)
         .Save(ix, revision) => for d in mut s.documents {
             if d.id == ix && revision == d.model.revision && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}." }
         }
@@ -244,8 +259,9 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Close(id) => match id {
             .Library => s.library_open = false
             .Settings => { s.prefs.open = false; s.prefs.recording = .None }
-            .Capture => s.bar.open = false
+            .Capture => { s.bar.open = false; s.bar.due = .None; s.picker = Picker {} }
             .Hud => s.hud.action = .Some(.Stop)
+            .Picker => { s.picker = Picker {}; s.bar.hidden = false }
             .Project(ix) => {
                 for d in mut s.documents {
                     if d.id == ix && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}."; return }
@@ -309,6 +325,7 @@ pub fn main() -> u8 {
         let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { core.root() }
         if args.len() != 2 && (try std.sys.Fs.make_dir_all(root)) is .Err(e) { std.sys.Stdio.eprintln("Cannot create $root: $e") }
         let (settings, warning) = core.Settings.load()
+        if warning.is_some() { settings.record_keys = false }
         let prefs = Preferences { path: core.Settings.path(), notice: warning ?? "", system_light: system_light() }
         let s = App { lib: Library { root, today: local_time(std.sys.Clock.wall()).date }, settings, prefs }
         apply_theme(mut s)
@@ -323,7 +340,7 @@ pub fn main() -> u8 {
         let status: u8 = 0
         scope {
             let backend = fork { provide { std.sys.Env.Snapshot } { render_worker(worker) } }
-            status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native } {
+            status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native, desktop.System } {
                 run_windows(mut s, worker)
             }
             worker.stop()
@@ -333,7 +350,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native } {
+priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop } {
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
@@ -341,12 +358,17 @@ priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys
         defer close_recording(move recording)
         let assets = gfx.Resources.new()
         defer gfx.Resources.release(move assets)
+        let shortcuts = actions.Session.open(s.settings)
+        defer actions.Session.close(move shortcuts)
+        if shortcuts.menu_visible() { runner.set_quit_policy(.Explicit) }
         while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
             if runner.open_error_count() > 0 {
                 std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
                 return 2
             }
             sync_images(mut runner, mut s, worker, assets)
+            sync_picker(mut runner, mut s.picker)
+            sync_shortcuts(mut shortcuts, mut s)
             if sync_recording(mut recording, mut s) { runner.invalidate_all(); runner.wake_now() }
         }
         0

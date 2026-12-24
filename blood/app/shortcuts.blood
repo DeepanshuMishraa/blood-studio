@@ -1,0 +1,53 @@
+namespace app
+
+priv fn apply_shortcuts(mut model: editorui.Model, settings: core.Settings) {
+    for command in core.EDITOR_COMMAND_ALL {
+        let original = command.default_shortcut()
+        if settings.editor_shortcut(command) is .Some(active) {
+            model.set_shortcut(original.mods, original.key, active.mods, active.key)
+        } else { model.set_shortcut(original.mods, original.key, cue.Mods {}, "") }
+    }
+}
+
+priv fn sync_shortcuts(mut shortcuts: actions.Session, mut s: App) needs { actions.Native } {
+    if s.prefs.dirty {
+        shortcuts.sync(s.settings, s.hud.active)
+        for d in mut s.documents { apply_shortcuts(mut d.model, s.settings) }
+        s.prefs.failures.clear()
+        for action in core.GLOBAL_ACTION_ALL {
+            if shortcuts.failure_for(action) is .Some(problem) { s.prefs.failures.insert(action, move problem) }
+        }
+        s.prefs.dirty = false
+    }
+    while shortcuts.poll() is .Some(event) { s.actions.push(event) }
+}
+
+priv fn on_action(mut s: App, event: actions.Event, mut cmds: ui.Cmds<Msg>) needs { actions.Native, std.sys.Process, std.sys.Env } {
+    match event {
+        .Quit => { cmds.send(.Quit); return }
+        .Settings => { cmds.send(.Settings); return }
+        .OpenLibrary => { s.library_open = true; return }
+        .About => {
+            if !actions.show_about() { s.library_open = true; s.error = "Blood Studio   ·   Screen capture and video editor" }
+            return
+        }
+        .Global(.StopRecording) => { if s.hud.active { cmds.send(.Record(.Stop)) }; return }
+        _ => ()
+    }
+    if s.hud.active { return }
+    open_bar(mut s.bar)
+    let mode: u64 = match event {
+        .Web => 2, .Phone => 3, .Video | .Global(.RecordArea) | .Global(.RecordDisplay) | .Global(.ShowBar) => 1, _ => 0
+    }
+    cmds.send(.Bar(.Mode(mode)))
+    match event {
+        .Global(.ScreenshotDisplay) | .Global(.RecordDisplay) => {
+            s.bar.target = media.Target.primary(s.bar.devices)
+            cmds.send(.Bar(.Begin))
+        }
+        .Global(.ScreenshotArea) | .Global(.RecordArea) => cmds.send(.Pick(.Begin(.Area)))
+        .Global(.ScreenshotWindow) => cmds.send(.Pick(.Begin(.Window)))
+        .Global(.CaptureText) => cmds.send(.Pick(.Begin(.Text)))
+        _ => ()
+    }
+}
