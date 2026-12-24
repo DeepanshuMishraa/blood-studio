@@ -1,0 +1,273 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum Window { Library, Project(u64) }
+
+pub enum Msg {
+    Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
+    Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
+    More(str), Reveal(str), Confirm(str), Delete(str)
+}
+
+priv struct Document {
+    id: u64
+    dir: str
+    project: cue.Project
+    image: ui.ImageId = ui.ImageId.none()
+    checked: bool = false
+}
+
+pub struct App {
+    priv lib: Library
+    priv documents: Vec<Document> = []
+    priv next_id: u64 = 1
+    priv library_open: bool = true
+    priv palette: Palette = DARK
+    priv error: str = ""
+    priv location: str = ""
+    priv choosing: bool = false
+}
+
+priv fn default_library() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOOD_STUDIO_LIBRARY") is .Some(root) { return root }
+    if std.sys.Env.var("CUE_LIBRARY") is .Some(root) { return root }
+    let videos = if std.os.target() is .MacOs { "Movies" } else { "Videos" }
+    std.path.join(std.path.join(std.sys.home_dir() ?? std.sys.temp_dir(), videos), "Blood Studio")
+}
+
+priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if (try scan(mut s.lib)).is_err() {
+        s.error = "Cannot read ${s.lib.root}."
+    }
+}
+
+priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
+    for d in s.documents { if d.dir == dir { return } }
+    let project = load_project(dir) catch {
+        OpenError.Read(path) => { s.error = "Cannot read $path."; return }
+        OpenError.Invalid(path) => { s.error = "$path is not a valid project. The media files in that folder are untouched."; return }
+    }
+    s.documents.push(Document { id: s.next_id, dir: dir.clone(), project })
+    s.next_id += 1
+}
+
+priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
+    if std.sys.Fs.exists(std.path.join(path, "project.json")) ?? false {
+        open_project(mut s, path)
+    } else {
+        let next = Library { root: path.clone(), today: s.lib.today }
+        if (try scan(mut next)).is_err() { s.error = "Cannot read $path."; return }
+        for c in s.lib.cards { if !c.image.is_none() { next.retired.push(c.image) } }
+        s.lib = move next
+    }
+    s.choosing = false
+}
+
+priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
+    if s.library_open {
+        sh.window_with(.Library, "Blood Studio", ui.app.WindowSpec { kind: .Standard {
+            initial_size: ui.app.Size.new(1180.0, 780.0), min: .Some(ui.app.Size.new(820.0, 480.0)) } })
+        sh.on_close(.Close(.Library))
+        sh.every("library", std.time.millis(1200), .Refresh)
+    }
+    for d in s.documents {
+        sh.window(.Project(d.id), d.project.name, 1280.0, 860.0)
+        sh.on_close(.Close(.Project(d.id)))
+    }
+}
+
+priv fn draw_document(d: Document, mut v: ui.View<Msg>, p: Palette) {
+    let src = d.project.source
+    let scale = ((v.width() - 96.0) / src.width.to_f32().max(1.0)).min((v.height() - 200.0) / src.height.to_f32().max(1.0)).max(0.0)
+    v.col("project", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(32.0), gap: 22.0, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+        v.row("bar", ui.Box { align: .Center, gap: 16.0 }) { v =>
+            button(mut v, p, "back", "Back to captures", .Close(.Project(d.id)))
+            v.text_box("name", d.project.name, .Fill, .Fixed(28.0), type_of(mut v, p.text, 20.0, ui.FACE_BOLD))
+            button(mut v, p, "reveal", "Show in folder", .Reveal(d.dir.clone()))
+        }
+        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hue(p.stage)), radius: 22.0 }) }) { v =>
+            if !d.image.is_none() {
+                v.image("source", ui.Size { w: scale * src.width.to_f32(), h: scale * src.height.to_f32() }, d.image)
+            } else { v.text("path", d.dir, type_of(mut v, p.muted, 15.0)) }
+        }
+        let kind = if src.kind is .Recording { "Recording   ${clock(d.project.out_duration())}" } else { "Screenshot" }
+        v.text("details", "$kind    ${src.width} × ${src.height}    ${d.project.annotations.len()} annotations", type_of(mut v, p.muted, 13.0, ui.FACE_TABULAR_MONO))
+    }
+}
+
+priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
+    let lib = s.lib
+    let search = lib.palette
+    let width: f32 = if search || s.choosing { 540.0 } else { 410.0 }
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+    v.stack("modal", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(hue(0, 0.54)) }) }) { v =>
+        bare(mut v, "scrim", "Dismiss", .Dismiss)
+        v.col("wrap", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+            v.col("dialog", ui.Box { w: .Fixed(width), pad: ui.Insets.all(22.0), gap: 14.0, style: panel(mut v, p) }) { v =>
+                if !s.error.is_empty() {
+                    v.text("error", s.error, type_of(mut v, p.text, 15.0))
+                    button(mut v, p, "dismiss", "OK", .Dismiss)
+                } else if s.choosing {
+                    v.text("title", "Open a library or project folder", type_of(mut v, p.text, 20.0, ui.FACE_BOLD))
+                    field(mut v, p, "path", "Folder", s.location) { move value => .Browse(move value) }
+                    v.key(.Enter, ui.Mods {}, .Accept)
+                    button(mut v, p, "accept", "Open", .Accept, true)
+                } else if search {
+                    v.key(.Up, ui.Mods {}, .Next(false))
+                    v.key(.Down, ui.Mods {}, .Next(true))
+                    v.key(.Enter, ui.Mods {}, .Accept)
+                    let hint = "Search capture content, keywords and more..."
+                    v.text("hint", hint, type_of(mut v, p.muted))
+                    field(mut v, p, "query", hint, lib.query) { move value => .Query(move value) }
+                    let ids = order(lib, true)
+                    if ids.is_empty() {
+                        v.text("empty", if lib.cards.is_empty() { "No captures yet." } else { "No captures match your search." }, type_of(mut v, p.muted))
+                    }
+                    let start = lib.selected.saturating_sub(5)
+                    for i in start..std.num.min(start + 6, ids.len()) {
+                        let c = lib.cards[ids[i]]
+                        v.row_ix(i, ui.Box { h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0),
+                            style: v.style(ui.Style { bg: .Some(hue(if lib.selected == i { p.key } else { p.plate })), radius: 10.0 }) }) { v =>
+                            v.on_click(.Open(c.dir.clone()))
+                            if !c.image.is_none() { v.image("thumb", ui.Size { w: 52.0, h: 33.0 }, c.image) }
+                            v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text))
+                            v.text("age", day_label(c.date, lib.today), type_of(mut v, p.muted))
+                            button(mut v, p, "more", "…", .More(c.dir.clone()))
+                        }
+                    }
+                } else if lib.menu is .Some(dir) {
+                    let label = if std.os.target() is .MacOs { "Reveal in Finder" } else { "Show in folder" }
+                    button(mut v, p, "reveal", label, .Reveal(dir.clone()))
+                    button(mut v, p, "delete", "Delete", .Confirm(dir.clone()))
+                } else if lib.confirm is .Some(dir) {
+                    for c in lib.cards {
+                        if c.dir == dir {
+                            v.text("title", "Delete “${c.name}”?", type_of(mut v, p.text, 22.0, ui.FACE_BOLD))
+                            v.text("warning", "The capture and its edits leave your library for good.", type_of(mut v, p.muted))
+                            v.row("actions", ui.Box { gap: 12.0 }) { v =>
+                                button(mut v, p, "keep", "Keep it", .Dismiss)
+                                button(mut v, p, "delete", "Delete", .Delete(dir.clone()), true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
+    v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
+    v.key(.Char('w'), ui.Mods { cmd: true }, .Close(id))
+    v.stack("root", ui.Box { h: .Fill }) { v =>
+        match id {
+            .Library => {
+                draw_library(s.lib, mut v, s.palette)
+                if s.lib.palette || s.lib.confirm.is_some() || s.lib.menu.is_some() || s.choosing || !s.error.is_empty() {
+                    draw_dialog(s, mut v, s.palette)
+                }
+            }
+            .Project(ix) => for d in s.documents { if d.id == ix { draw_document(d, mut v, s.palette) } }
+        }
+    }
+}
+
+priv fn dismiss(mut s: App) {
+    s.lib.palette = false
+    s.lib.confirm = .None
+    s.lib.menu = .None
+    s.choosing = false
+    s.error = ""
+}
+
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host, std.sys.Process } {
+    let dialog = ui.key("root").child("modal").child("wrap").child("dialog")
+    match move msg {
+        .Quit => cmds.quit()
+        .Refresh => refresh(mut s)
+        .Sort => s.lib.oldest = !s.lib.oldest
+        .Kind(i) => s.lib.kind = i
+        .ChooseLibrary => {
+            dismiss(mut s)
+            if std.os.target() is .Linux {
+                s.choosing = true
+                s.location = s.lib.root.clone()
+                cmds.focus(dialog.child("path"))
+            } else if (ui.desktop.open_files(ui.desktop.OpenFileOptions { can_choose_files: false, can_choose_directories: true }) ?? .None) is .Some(paths) && !paths.is_empty() {
+                browse(mut s, paths[0])
+            }
+        }
+        .Browse(path) => s.location = move path
+        .Open(dir) => { dismiss(mut s); open_project(mut s, dir) }
+        .Close(id) => match id {
+            .Library => s.library_open = false
+            .Project(ix) => s.documents.retain { d => d.id != ix }
+        }
+        .Dismiss => dismiss(mut s)
+        .Search => {
+            let open = !s.lib.palette
+            dismiss(mut s)
+            s.lib.palette = open
+            s.lib.query = ""
+            s.lib.selected = 0
+            if open { cmds.focus(dialog.child("query")) }
+        }
+        .Query(value) => { s.lib.query = move value; s.lib.selected = 0 }
+        .Next(forward) => {
+            let n = order(s.lib, true).len()
+            if n > 0 { s.lib.selected = (s.lib.selected + if forward { 1 } else { n - 1 }) % n }
+        }
+        .Accept => {
+            if s.choosing {
+                let path = s.location.trim()
+                browse(mut s, path)
+            } else {
+                let ids = order(s.lib, true)
+                if s.lib.selected < ids.len() { cmds.send(.Open(s.lib.cards[ids[s.lib.selected]].dir.clone())) }
+            }
+        }
+        .More(dir) => { dismiss(mut s); s.lib.menu = .Some(move dir) }
+        .Reveal(dir) => {
+            dismiss(mut s)
+            if std.os.target() is .Linux {
+                let cmd = std.sys.command("xdg-open")
+                cmd.args.push(move dir)
+                let opened: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+                if opened.is_none() { s.error = "Could not reveal this folder." }
+            } else if (try ui.desktop.reveal_file(dir)).is_err() { s.error = "Could not reveal $dir." }
+        }
+        .Confirm(dir) => { dismiss(mut s); s.lib.confirm = .Some(move dir) }
+        .Delete(dir) => {
+            if s.lib.confirm is .Some(path) && path == dir {
+                let valid = false
+                for c in s.lib.cards { if c.dir == dir { valid = true } }
+                dismiss(mut s)
+                if valid && (try std.sys.Fs.remove_tree(dir)).is_err() {
+                    s.error = "Couldn't delete that capture. It's still in your library."
+                }
+                refresh(mut s)
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        let args = std.os.args()
+        let root = if args.len() == 2 && args[0] == "--library" { args[1].clone() } else { default_library() }
+        if args.len() != 2 && (try std.sys.Fs.make_dir_all(root)) is .Err(e) { std.sys.Stdio.eprintln("Cannot create $root: $e") }
+        let s = App { lib: Library { root, today: local_time(std.time.Timestamp { ns: std.time.wall_ns() }).date } }
+        refresh(mut s)
+        if args.len() == 1 { browse(mut s, args[0]) }
+        let runner = ui.app.Runner.open<Window, Msg>()
+        defer runner.close()
+        while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {
+            if runner.open_error_count() > 0 {
+                std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
+                return 2
+            }
+            sync_images(mut runner, mut s)
+        }
+        0
+    }
+}
