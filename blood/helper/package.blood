@@ -12,7 +12,15 @@ Package {
             "processID", "initWithDesktopIndependentWindow:", "initWithDisplay:*", "setWidth:",
             "setHeight:", "setSourceRect:", "setShowsCursor:", "setMinimumFrameInterval:",
             "setPixelFormat:", "setQueueDepth:", "setColorMatrix:", "setColorSpaceName:",
-            "discoverySessionWithDeviceTypes:mediaType:position:", "devices", "uniqueID", "localizedName"]
+            "discoverySessionWithDeviceTypes:mediaType:position:", "devices", "uniqueID", "localizedName",
+            "numberWithLongLong:", "numberWithBool:", "dictionary", "setObject:forKey:", "processInfo",
+            "systemUptime", "defaultManager", "removeItemAtURL:error:", "queue", "assetWriterWithURL:fileType:error:",
+            "assetWriterInputWithMediaType:outputSettings:", "setExpectsMediaDataInRealTime:", "addInput:",
+            "startWriting", "status", "error", "startSessionAtSourceTime:", "endSessionAtSourceTime:",
+            "markAsFinished", "isReadyForMoreMediaData", "appendSampleBuffer:", "kVT*",
+            "initWithFilter:configuration:delegate:", "addStreamOutput:type:sampleHandlerQueue:error:",
+            "setCapturesAudio:", "setSampleRate:", "setChannelCount:", "setCaptureMicrophone:",
+            "setMicrophoneCaptureDeviceID:"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]

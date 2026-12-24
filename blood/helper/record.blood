@@ -1,0 +1,241 @@
+namespace helper
+
+@derive(Copy)
+@repr(C)
+priv struct Event {
+    time: f64
+    x: f64
+    y: f64
+    flags: u64
+    code: u16
+    kind: u8
+    button: u8
+}
+
+priv extern service Stream {
+    @objc_class("SCStream") fn cls() -> Obj
+    @objc("initWithFilter:configuration:delegate:") fn init(stream: Obj, filter: Obj, config: Obj, delegate: Obj) -> Obj
+    @objc("addStreamOutput:type:sampleHandlerQueue:error:") fn add(stream: Obj, sink: Obj, kind: i64, queue: Obj, mut err: Option<Obj>) -> u8
+    @objc("queue") fn queue(sink: Obj) -> Obj
+    @objc("setCapturesAudio:") fn audio(config: Obj, value: u8)
+    @objc("setSampleRate:") fn rate(config: Obj, value: i64)
+    @objc("setChannelCount:") fn channels(config: Obj, value: i64)
+    @objc("setCaptureMicrophone:") fn mic(config: Obj, value: u8)
+    @objc("setMicrophoneCaptureDeviceID:") fn device(config: Obj, id: Obj)
+    @c_symbol("cue_screen_sample") fn callback() -> std.ffi.CFn<fn(std.ffi.MutPtr<Track>, Obj, i64, f64) -> ()>
+    fn output(clock: Obj, callback: std.ffi.CFn<fn(std.ffi.MutPtr<Track>, Obj, i64, f64) -> ()>, size: u64) -> Obj = "cue_output"
+    fn storage(sink: Obj) -> std.ffi.MutPtr<Track> = "cue_storage"
+    fn drain(sink: Obj) = "cue_drain"
+    fn clock() -> Obj = "cue_clock"
+    fn update(clock: Obj, paused: u8, offset: f64) = "cue_update"
+    fn capture(stream: Obj, start: u8) -> Option<Obj> = "cue_stream"
+    fn preflight() -> u8 = "CGPreflightListenEventAccess"
+    fn request() -> u8 = "CGRequestListenEventAccess"
+    fn monitor(clock: Obj, keys: u8) -> Obj = "cue_monitor"
+    fn stop_monitor(monitor: Obj) -> u64 = "cue_stop_monitor"
+    fn event(monitor: Obj, index: u64) -> Event = "cue_event"
+    fn label(code: u16) -> Option<Obj> = "cue_label"
+}
+
+@derive(Copy)
+priv struct Pause { start: Option<f64> = .None, offset: f64 = 0.0 }
+
+priv fn control(mut pause: Pause, cmd: str, at: f64) -> bool {
+    match cmd.trim() {
+        "pause" => if pause.start.is_none() { pause.start = .Some(at) }
+        "resume" => if pause.start is .Some(start) {
+            pause.offset += at - start
+            pause.start = .None
+        }
+        "stop" => return false
+        _ => ()
+    }
+    true
+}
+
+priv fn await_stop(clock: Obj) needs { Mac, Stream } {
+    Mac.interrupt()
+    let pause = Pause {}
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let .Some(line) = Mac.line() else { break }
+        if !control(mut pause, text(line), now()) { break }
+        Stream.update(clock, if pause.start.is_some() { 1 } else { 0 }, pause.offset)
+    }
+}
+
+priv fn add_stream(stream: Obj, sink: Obj, kind: i64) needs { Mac, Stream } fails { Error } {
+    let err: Option<Obj> = .None
+    if Stream.add(stream, sink, kind, Stream.queue(sink), mut err) == 0 { fail error(message(err)) }
+}
+
+priv fn start_streams(target: Target, fps: i32, sink: Obj, system: bool, mic: Option<str>) -> (Obj, Option<Obj>) needs { Native } fails { Error } {
+    let cfg = config(target, fps, true)
+    let split = target.audio.is_some() && (system || mic.is_some())
+    let acfg = if split {
+        let c = Mac.auto(Mac.new(Screen.config()))
+        Screen.set_width(c, 2)
+        Screen.set_height(c, 2)
+        Screen.pixels(c, NV12)
+        Screen.depth(c, 1)
+        Screen.interval(c, Time { value: 1, scale: 1 })
+        c
+    } else { cfg }
+    if system {
+        Stream.audio(acfg, 1)
+        Stream.rate(acfg, 48000)
+        Stream.channels(acfg, 2)
+    }
+    if mic is .Some(id) {
+        Stream.mic(acfg, 1)
+        Stream.device(acfg, ns(id))
+    }
+    let s = Mac.auto(Stream.init(Mac.alloc(Stream.cls()), target.filter, cfg, sink))
+    add_stream(s, sink, 0)?
+    let audio: Option<Obj> = .None
+    if split && target.audio is .Some(filter) {
+        audio = .Some(Mac.auto(Stream.init(Mac.alloc(Stream.cls()), filter, acfg, sink)))
+    }
+    let a = audio ?? s
+    if system { add_stream(a, sink, 1)? }
+    if mic.is_some() { add_stream(a, sink, 2)? }
+    if Stream.capture(s, 1) is .Some(e) { fail error(message(.Some(e))) }
+    if split && Stream.capture(a, 1) is .Some(e) {
+        let _ = Stream.capture(s, 0)
+        fail error(message(.Some(e)))
+    }
+    (s, audio)
+}
+
+@derive(std.Json, Copy)
+priv struct Meta {
+    width: u64
+    height: u64
+    scale: f64
+    fps: i32
+    points_w: f64
+    points_h: f64
+    camera_offset: f64 = 0.0
+    has_camera: bool = false
+    has_system_audio: bool
+    has_mic: bool
+}
+
+@derive(std.Json)
+priv struct Pointer { t: f64, x: f64, y: f64, k: str, b: u8 }
+
+priv fn special(code: u16) -> Option<str> {
+    .Some(match code {
+        36 => "return", 48 => "tab", 49 => "space", 51 => "delete", 53 => "esc", 117 => "fwd-delete",
+        76 => "enter", 123 => "left", 124 => "right", 125 => "down", 126 => "up", 115 => "home", 119 => "end",
+        116 => "pageup", 121 => "pagedown", 122 => "F1", 120 => "F2", 99 => "F3", 118 => "F4", 96 => "F5",
+        97 => "F6", 98 => "F7", 100 => "F8", 101 => "F9", 109 => "F10", 103 => "F11", 111 => "F12"
+        _ => return .None
+    })
+}
+
+priv fn labels() -> Vec<str> needs { Stream, Mac } {
+    let result: Vec<str> = []
+    for i in 0..128 {
+        let code = i.to_u16()
+        if special(code) is .Some(label) {
+            result.push(label)
+        } else if Stream.label(code) is .Some(label) {
+            result.push(text(label))
+        } else { result.push("") }
+    }
+    result
+}
+
+priv fn modifiers(flags: u64) -> Vec<str> {
+    let mods: Vec<str> = []
+    if flags & (1 << 18) != 0 { mods.push("ctrl") }
+    if flags & (1 << 19) != 0 { mods.push("alt") }
+    if flags & (1 << 17) != 0 { mods.push("shift") }
+    if flags & (1 << 20) != 0 { mods.push("cmd") }
+    mods
+}
+
+priv struct Events { pointers: Vec<Pointer> = [], keys: str = "" }
+
+priv fn log_event(mut events: Events, e: Event, t0: f64, frame: Rect, labels: [str]) {
+    let t = (e.time - t0).max(0.0)
+    if e.kind < 3 {
+        let k = match e.kind { 1 => "down", 2 => "up", _ => "move" }
+        events.pointers.push(Pointer { t, x: e.x - frame.x, y: e.y - frame.y, k, b: e.button })
+    } else {
+        let code = e.code
+        if code >= labels.len() || labels[code].is_empty() { return }
+        if !events.keys.is_empty() { events.keys.push(",") }
+        if e.kind == 3 {
+            let key = std.json.encode(labels[code])
+            let mods = std.json.encode(modifiers(e.flags))
+            events.keys.push("{\"t\":${std.json.encode(t)},\"k\":\"down\",\"code\":$code,\"key\":$key,\"mods\":$mods}")
+        } else {
+            events.keys.push("{\"t\":${std.json.encode(t)},\"k\":\"up\",\"code\":$code}")
+        }
+    }
+}
+
+priv fn cursor_log(meta: Meta, events: Events, access: Option<bool>) -> str {
+    let keys = if access is .Some(granted) { ",\"keys\":[${events.keys}],\"keys_access\":$granted" } else { "" }
+    "{\"meta\":${std.json.encode(meta)},\"events\":${std.json.encode(events.pointers)}$keys}"
+}
+
+priv fn warning(msg: str) needs { std.sys.Stdio } {
+    emit("{\"event\":\"warning\",\"message\":${std.json.encode(msg)}}")
+}
+
+priv fn stopped(dir: str, count: u64) needs { std.sys.Stdio } {
+    emit("{\"event\":\"stopped\",\"dir\":${std.json.encode(dir)},\"events\":$count}")
+}
+
+priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
+    let .Some(spec) = arg(args, "--target") else { fail error("record needs --target and --out") }
+    let .Some(dir) = arg(args, "--out") else { fail error("record needs --target and --out") }
+    let target = resolve(spec, true)?
+    let fps = std.num.clamp(std.num.parse_i64(arg(args, "--fps") ?? "60") ?? 60, 1, 2147483647).to_i32()
+    let system = args.contains("--system-audio")
+    let mic = arg(args, "--mic")
+    let keys = args.contains("--keys")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail error("Could not start recording: $e") }
+    let video = video_settings(target.width & ~1, target.height & ~1, fps.to_i64(), false)
+    let file = file_url(std.path.join(dir, "screen.mp4"))
+    let track = open_track(file, video, system, mic.is_some())?
+    if target.audio.is_some() { track.points_w = target.frame.w }
+    if Writer.start(track.writer) == 0 {
+        fail error("Could not start writing screen.mp4: ${message(Writer.error(track.writer))}.")
+    }
+    let clock = Stream.clock()
+    let sink = Stream.output(clock, Stream.callback(), std.mem.size_of<Track>())
+    let storage = Stream.storage(sink)
+    storage.write(track)
+    let granted = keys && (Stream.preflight() != 0 || Stream.request() != 0)
+    let names: Vec<str> = if granted { labels() } else { [] }
+    let monitor = Stream.monitor(clock, if granted { 1 } else { 0 })
+    let streams = start_streams(target, fps, sink, system, mic) catch {
+        Error { message } => {
+            let _ = Stream.stop_monitor(monitor)
+            fail error("Could not start recording: $message")
+        }
+    }
+    emit("{\"event\":\"started\",\"width\":${target.width},\"height\":${target.height},\"excluded_apps\":${target.excluded}}")
+    await_stop(clock)
+    let count = Stream.stop_monitor(monitor)
+    let _ = Stream.capture(streams.0, 0)
+    if streams.1 is .Some(a) { let _ = Stream.capture(a, 0) }
+    Stream.drain(sink)
+    track = storage.read()
+    finish(track)?
+    let t0 = Writer.seconds(track.start)
+    let events = Events {}
+    for i in 0..count { log_event(mut events, Stream.event(monitor, i), t0, target.frame, names) }
+    let meta = Meta { width: target.width, height: target.height, scale: target.scale, fps,
+        points_w: target.frame.w, points_h: target.frame.h, has_system_audio: system, has_mic: mic.is_some() }
+    let access: Option<bool> = if keys { .Some(granted) } else { .None }
+    std.sys.Fs.write_atomic(std.path.join(dir, "cursor.json"), cursor_log(meta, events, access)) catch {
+        e => warning("The video was saved without its cursor track. $e")
+    }
+    stopped(dir, events.pointers.len())
+}

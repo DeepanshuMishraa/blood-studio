@@ -21,6 +21,20 @@ priv extern service Mac {
     @objc("objectAtIndex:") fn at(array: Obj, index: u64) -> Obj
     @objc("objectForKey:") fn get(dict: Obj, key: Obj) -> Option<Obj>
     @objc("unsignedIntValue") fn uint(obj: Obj) -> u32
+    @objc_class("NSNumber") fn number() -> Obj
+    @objc("numberWithLongLong:") fn integer(cls: Obj, n: i64) -> Obj
+    @objc("numberWithBool:") fn boolean(cls: Obj, b: u8) -> Obj
+    @objc_class("NSMutableDictionary") fn dictionary() -> Obj
+    @objc("dictionary") fn dict(cls: Obj) -> Obj
+    @objc("setObject:forKey:") fn set(dict: Obj, value: Obj, key: Obj)
+    @objc_class("NSProcessInfo") fn info() -> Obj
+    @objc("processInfo") fn process(cls: Obj) -> Obj
+    @objc("systemUptime") fn uptime(process: Obj) -> f64
+    @objc_class("NSFileManager") fn file_manager() -> Obj
+    @objc("defaultManager") fn manager(cls: Obj) -> Obj
+    @objc("removeItemAtURL:error:") fn remove(manager: Obj, url: Obj, mut err: Option<Obj>) -> u8
+    fn line() -> Option<Obj> = "cue_line"
+    fn interrupt() = "cue_interrupt"
     @objc("alloc") fn alloc(cls: Obj) -> Obj
     @objc("new") fn new(cls: Obj) -> Obj
     @objc("autorelease") fn auto(obj: Obj) -> Obj
@@ -30,7 +44,17 @@ priv extern service Mac {
     fn pop(pool: Obj) = "objc_autoreleasePoolPop"
 }
 
-priv bundle Native = { Mac, Screen, Devices, std.Unsafe, std.sys.Stdio }
+priv bundle Native = { Mac, Screen, Devices, Writer, Stream, std.Unsafe, std.sys.Stdio, std.sys.Fs }
+
+priv fn now() -> f64 needs { Mac } { Mac.uptime(Mac.process(Mac.info())) }
+priv fn dict() -> Obj needs { Mac } { Mac.dict(Mac.dictionary()) }
+priv fn number(n: i64) -> Obj needs { Mac } { Mac.integer(Mac.number(), n) }
+priv fn boolean(b: bool) -> Obj needs { Mac } { Mac.boolean(Mac.number(), if b { 1 } else { 0 }) }
+
+priv fn remove_file(url: Obj) needs { Mac } {
+    let err: Option<Obj> = .None
+    let _ = Mac.remove(Mac.manager(Mac.file_manager()), url, mut err)
+}
 
 priv fn ns(text: str) -> Obj needs { Mac } {
     provide { std.mem.Arena } {
@@ -72,6 +96,7 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
     let cmd = args.get(0) ?? ""
     match cmd {
         "list" => run_list()?
+        "record" => run_record(args)?
         "screenshot" => {
             let .Some(spec) = arg(args, "--target") else { fail error("screenshot needs --target and --out") }
             let .Some(out) = arg(args, "--out") else { fail error("screenshot needs --target and --out") }
@@ -82,9 +107,9 @@ priv fn run(args: Vec<str>) needs { Native } fails { Error } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.os.target() is .MacOs {
-        provide { Mac, Screen, Devices, std.Unsafe } {
+        provide { Mac, Screen, Devices, Writer, Stream, std.Unsafe } {
             let pool = Mac.pool()
             defer Mac.pop(pool)
             let _ = Mac.policy(Mac.shared(Mac.app()), 2)
