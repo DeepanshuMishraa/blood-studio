@@ -38,7 +38,10 @@ priv fn folder_name(kind: cue.SourceKind, at: std.time.DateTime) -> str {
 }
 
 pub fn new_capture_dir(kind: cue.SourceKind) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let base = root()
+    new_capture_dir_at(root(), kind)?
+}
+
+pub fn new_capture_dir_at(base: str, kind: cue.SourceKind) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(base)?
     let stamp = folder_name(kind, local_now())
     // Never share a folder between concurrent imports: a failed import removes its own folder.
