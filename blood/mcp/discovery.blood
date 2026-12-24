@@ -1,0 +1,49 @@
+namespace mcp.discovery
+
+pub fn path() -> str needs { std.sys.Env } {
+    let root = if std.os.target() is .MacOs {
+        if std.sys.home_dir() is .Some(home) {
+            std.path.join(home, "Library/Application Support")
+        } else { std.sys.temp_dir() }
+    } else {
+        std.sys.config_dir() ?? (std.sys.home_dir() ?? std.sys.temp_dir())
+    }
+    std.path.join(std.path.join(root, "cue"), "mcp.json")
+}
+
+@derive(std.Json)
+priv struct Discovery {
+    priv name: str
+    priv pid: u32
+    priv port: u16
+    priv url: str
+    priv version: str
+}
+
+pub fn write_at(file: str, port: u16) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+    let body = Discovery {
+        name: "cue", pid: std.os.current_pid(), port,
+        url: mcp.url(port), version: mcp.VERSION
+    }
+    std.sys.Fs.write_atomic(file, std.json.encode_pretty(body))?
+}
+
+pub fn write(port: u16) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let file = path()
+    write_at(file, port)?
+    file
+}
+
+pub fn remove_if_ours(file: str) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(file) ?? return
+    let body = std.json.Value.parse_bytes(bytes) ?? return
+    let pid = body.get("pid") ?? return
+    if pid.as_u64() == .Some(std.os.current_pid().to_u64()) {
+        std.sys.Fs.remove(file) ?? ()
+    }
+}
+
+pub fn remove() needs { std.sys.Env, std.sys.Fs } {
+    remove_if_ours(path())
+}

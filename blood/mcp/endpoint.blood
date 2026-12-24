@@ -1,0 +1,44 @@
+namespace mcp
+
+pub const DEFAULT_PORT: u16 = 47821
+pub const VERSION: str = "0.1.0"
+
+pub fn url(port: u16) -> str { "http://127.0.0.1:$port/mcp" }
+
+pub fn disabled() -> bool needs { std.sys.Env } {
+    match std.text.ascii_lower_str((std.sys.Env.var("CUE_MCP") ?? "").trim()) {
+        "0" | "false" | "off" | "no" => true,
+        _ => false
+    }
+}
+
+pub fn loopback_authority(value: str) -> bool {
+    let input = value.trim()
+    let start: u64 = if input.starts_with("https://") { 8 } else if input.starts_with("http://") { 7 } else { 0 }
+    let rest = input[start..input.len()]
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c == '/' || c == '?' || c == '#' {
+            end = i
+            break
+        }
+    }
+    let authority = rest[0..end]
+    let host_end = authority.find(":") ?? end
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? return false
+        return authority[1..close] == "::1" && valid_port(authority[(close + 1)..end])
+    }
+    let host = authority[0..host_end].clone()
+    (host == "127.0.0.1" || std.text.ascii_lower_str(host) == "localhost") && valid_port(authority[host_end..end])
+}
+
+priv fn valid_port(suffix: str) -> bool {
+    if suffix.is_empty() { return true }
+    if !suffix.starts_with(":") || suffix.len() == 1 { return false }
+    for i in 1..suffix.len() {
+        if !std.text.is_ascii_digit(suffix.byte(i)) { return false }
+    }
+    (std.num.parse_u64(suffix[1..suffix.len()]) ?? 65536) <= 65535
+}
