@@ -184,3 +184,91 @@ test "camera_layout_split_screen_reserves_right_half" {
         assert sample(out, 720, 270)?.g > 200
     }
 }
+
+test "screenshot_zoom_preserves_transparency_and_matches_uncached_compositing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let p = demo_project()
+        p.appearance.background.fill = .Color(cue.rgb(0x111c33))
+        let scene = cue.Scene.still()
+        scene.zoom = 1.13
+        scene.focus = .Some(cue.V2 { x: 0.45, y: 0.6 })
+        for alpha in [255u8, 100u8] {
+            let pm = solid(400, 250, 0x961408)?
+            let i: u64 = (125 * 400 + 200) * 4
+            for k in 0..3 { pm.px[i + k] = 0 }
+            pm.px[i + 3] = alpha
+            let file = std.fs_ops.TempFile.create("studio-alpha")?
+            defer std.fs_ops.TempFile.remove(move file)
+            let bytes = pm.encode_png().get()?
+            file.write_all(bytes)?
+            let .Some(decoded) = r.assets.load_abs(file.path()) else { fail NotFound {} }
+            defer Shared.release(move decoded)
+            assert decoded.with({ px => r.assets.known_opaque(px) }) == (alpha == 255)
+            assert !r.assets.known_opaque(pm)
+            let direct = r.compose(p, (420, 236), Inputs { screen: .Some(pm) }, scene).get()?
+            let cached = decoded.with { px => r.compose(p, (420, 236), Inputs { screen: .Some(px) }, scene) }
+            assert cached.get()? == direct
+        }
+    }
+}
+
+test "zoom_magnifies_the_background_too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let file = std.fs_ops.TempFile.create("studio-zoom")?
+        defer std.fs_ops.TempFile.remove(move file)
+        let bg = solid(480, 270, 0x00ff00)?
+        bg.fill_rect(gfx.R.new(0.0, 0.0, 120.0, 270.0), gfx.paint_color(gfx.color(cue.rgb(0xff0000), 1.0)), gfx.Transform.identity(), .None)
+        let bytes = bg.encode_png().get()?
+        file.write_all(bytes)?
+        let p = demo_project()
+        p.appearance.background.fill = .Image(file.path())
+        p.appearance.background.padding = 40.0
+        p.appearance.shadow.opacity = 0.0
+        let screen = solid(480, 270, 0x0000ff)?
+        let scene = cue.Scene.still()
+        let rest = test_frame(p, screen, (480, 270), scene)?
+        assert sample(rest, 60, 10)?.r == 255
+        scene.zoom = 2.0
+        let zoom = test_frame(p, screen, (480, 270), scene)?
+        let pixel = sample(zoom, 60, 10)?
+        assert pixel.r == 0 && pixel.g == 255
+    }
+}
+
+test "text_box_matches_painted_text" {
+    provide { std.sys.Host } {
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let sizes: [(u32, u32); 3] = [(1600, 900), (900, 1600), (1000, 1000)]
+        let faces: [cue.TextFace; 4] = [.Simple, .Bold, .Mono, .Rounded]
+        for face in faces {
+            for size in sizes {
+                let (w, h) = size
+                let (nw, nh) = r.text_box_norm(face, .Standard, "Hello", 40.0, w.to_f32() / h.to_f32()).get()?
+                let (bw, bh) = (nw * w.to_f32(), nh * h.to_f32())
+                let canvas = gfx.Pixmap.new(w, h).get()?
+                let p = demo_project()
+                p.annotations.push(cue.Annotation {
+                    id: 1, rect: cue.NRect { x: 0.0, y: 0.0, w: nw, h: nh }, time: .None,
+                    kind: .Text { text: "Hello", size: 40.0, color: cue.BLACK, style: face, backdrop: .Standard, align: .Left },
+                })
+                draw_annotations(r, mut canvas, p, cue.Scene.still())
+                let max_x: u32 = 0
+                let max_y: u32 = 0
+                for y in 0..h {
+                    for x in 0..w {
+                        if canvas.px[(y * w + x).to_u64() * 4 + 3] > 40 {
+                            max_x = std.num.max(max_x, x)
+                            max_y = std.num.max(max_y, y)
+                        }
+                    }
+                }
+                assert max_x > 0
+                assert max_x.to_f32() < bw && max_y.to_f32() < bh
+                assert max_x.to_f32() > bw * 0.75
+            }
+        }
+    }
+}
