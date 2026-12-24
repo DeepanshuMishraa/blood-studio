@@ -51,13 +51,13 @@ pub fn Previewer.request(p: Previewer, move req: Request) { latest(p.requests, m
 
 pub fn Previewer.poll(p: Previewer) -> Option<Reply> { p.replies.try_recv().ok() }
 
-pub fn Previewer.worker(p: Previewer, renderer: render.Renderer, compose: (cue.Project, (u32, u32), Gathered, Option<PairState>, Option<Gathered>) -> Option<gfx.Pixmap>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn Previewer.worker(p: Previewer, renderer: render.Renderer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let state = State.at(p.root)
     defer State.close(move state)
     while !p.requests.is_closed() {
         let .Ok(req) = try p.requests.recv() else { break }
         if p.replies.len() != 0 { state.reuse = render.FrameReuse.new() }
-        let frame = try state.draw(renderer, req, compose)
+        let frame = try state.draw(renderer, req)
         p.clicks.with { mut slot =>
             if slot.is_none() { slot = state.click_times() }
         }
