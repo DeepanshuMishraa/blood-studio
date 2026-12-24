@@ -197,7 +197,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             if d.id != ix { continue }
             let revision = d.model.revision
             let child = ui.Cmds.new<editorui.Msg>()
-            editorui.on(mut d.model, event, mut child)
+            editorui.on(mut d.model, move event, mut child)
             child.drain { move effect => cmds.push(effect.map(|move sub: editorui.Msg| -> Msg { .Edit(ix, move sub) })) }
             if d.model.revision != revision { cmds.after(std.time.millis(350), .Save(ix, d.model.revision)) }
             if d.model.request is .Some(.Back) {
@@ -205,6 +205,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
                 s.library_open = true
                 cmds.send(.Close(.Project(ix)))
             }
+            break
         }
         .Refresh => refresh(mut s)
         .Sort => s.lib.oldest = !s.lib.oldest
