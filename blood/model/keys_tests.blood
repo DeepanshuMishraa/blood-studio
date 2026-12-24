@@ -1,0 +1,70 @@
+namespace cue.keys_tests
+
+priv const CMD: cue.Mods = cue.Mods { cmd: true }
+
+priv fn press(start: f64, key: str, mods: cue.Mods) -> cue.KeyPress {
+    cue.KeyPress { start, end: start + 0.1, key: key.clone(), mods }
+}
+
+priv fn project(move presses: Vec<cue.KeyPress>, filter: cue.KeyFilter) -> cue.Project {
+    let p = cue.Project.new("t", cue.Source {
+        kind: .Recording, width: 1920, height: 1080, fps: 60.0, duration: 20.0, has_camera: false,
+        camera_offset: 0.0, has_system_audio: false, has_mic: false, points_w: 960.0, points_h: 540.0,
+    })
+    p.keys.presses = move presses
+    p.keys.style.filter = filter
+    p
+}
+
+test "shortcuts hide typing and show combinations" {
+    let p = project([press(1.0, "h", cue.Mods {}), press(1.2, "i", cue.Mods {}), press(2.0, "k", CMD), press(5.0, "esc", cue.Mods {})], .Shortcuts)
+    let s = cue.keys.shown(p)
+    assert s.len() == 2
+    assert s[0].caps == ["⌘", "K"]
+    assert s[1].caps == ["esc"]
+    assert cue.keys.shown_at(s, 1.1).is_none()
+    assert cue.keys.shown_at(s, 2.5).is_some()
+}
+
+test "typing grows one cap and delete edits it" {
+    let m = cue.Mods {}
+    let p = project([press(1.0, "h", m), press(1.2, "e", m), press(1.4, "y", m), press(1.6, "delete", m), press(1.8, "space", m), press(5.0, "o", m)], .All)
+    let s = cue.keys.shown(p)
+    let caps = s.map { x => x.caps[0].clone() }
+    assert caps == ["h", "he", "hey", "he", "he ", "o"]
+    for i in 0..5 { assert s[i].enter == 1.0 }
+    assert s[5].enter == 5.0
+    assert s[0].end <= s[1].start
+}
+
+test "presses in cut spans are dropped" {
+    let p = project([press(3.0, "k", CMD)], .Shortcuts)
+    assert p.split_at(2.0) && p.split_at(4.0)
+    assert p.remove_segment(1)
+    assert cue.keys.shown(p).is_empty()
+}
+
+test "joined layout and presets round trip" {
+    let p = project([press(1.0, "z", cue.Mods { shift: true, ..CMD })], .Shortcuts)
+    p.keys.style.layout = .Joined
+    assert cue.keys.shown(p)[0].caps == ["⇧ ⌘ Z"]
+    for pr in cue.KEY_PRESET_ALL { assert cue.KeyPreset.of(pr.style()) == .Some(pr) }
+}
+
+test "raw events pair into presses" {
+    provide { std.sys.MemFs } {
+        let path = "/cursor.json"
+        let raw = "{\"keys\":[{\"t\":1.0,\"k\":\"down\",\"code\":40,\"key\":\"k\",\"mods\":[\"cmd\"]},{\"t\":1.3,\"k\":\"up\",\"code\":40},{\"t\":2.0,\"k\":\"down\",\"code\":36,\"key\":\"return\",\"mods\":[]}],\"keys_access\":true}"
+        std.sys.Fs.write(path, std.bytes.of_str(raw))?
+        let track = cue.keys.load(path, 9.0)
+        assert track.capture == .Recorded
+        assert track.presses.len() == 2
+        assert track.presses[0].start == 1.0 && track.presses[0].end == 1.3
+        assert track.presses[0].mods.cmd
+        assert track.presses[1].end == 9.0
+        std.sys.Fs.write(path, std.bytes.of_str("{\"keys\":[],\"keys_access\":false}"))?
+        assert cue.keys.load(path, 9.0).capture == .Denied
+        std.sys.Fs.write(path, std.bytes.of_str("{\"events\":[]}"))?
+        assert cue.keys.load(path, 9.0).capture == .Off
+    }
+}

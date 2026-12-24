@@ -1,0 +1,155 @@
+namespace gfx
+
+@derive(Copy, Eq, Show)
+pub struct R { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn R.new(x: f32, y: f32, w: f32, h: f32) -> R { R { x, y, w, h } }
+pub fn R.cx(r: R) -> f32 { r.x + r.w / 2.0 }
+pub fn R.cy(r: R) -> f32 { r.y + r.h / 2.0 }
+pub fn R.inset(r: R, d: f32) -> R {
+    R.new(r.x + d, r.y + d, (r.w - 2.0 * d).max(1.0), (r.h - 2.0 * d).max(1.0))
+}
+pub fn R.skia(r: R) -> Option<R> {
+    if !r.x.is_finite() || !r.y.is_finite() || !(r.x + r.w).is_finite() || !(r.y + r.h).is_finite() { return .None }
+    .Some(R.new(r.x, r.y, r.w.max(0.01), r.h.max(0.01)))
+}
+
+priv fn aspect_rect(r: R, aspect: f32, cover: bool) -> R {
+    let (w, h) = if (r.w / aspect > r.h) != cover { (r.h * aspect, r.h) } else { (r.w, r.w / aspect) }
+    R.new(r.cx() - w / 2.0, r.cy() - h / 2.0, w, h)
+}
+
+pub fn R.fit(r: R, aspect: f32) -> R { aspect_rect(r, aspect, false) }
+pub fn R.cover(r: R, aspect: f32) -> R { aspect_rect(r, aspect, true) }
+
+priv const QUARTER: f32 = 1.5707963267948966
+
+pub fn rounded_rect_point(r: R, radius: f32, u: f32) -> (f32, f32) {
+    let rad = radius.clamp(0.0, r.w.min(r.h).max(0.0) / 2.0)
+    let sw = (r.w - 2.0 * rad).max(0.0)
+    let sh = (r.h - 2.0 * rad).max(0.0)
+    let arc = QUARTER * rad
+    let total = 2.0 * (sw + sh) + 4.0 * arc
+    if total <= 0.0 { return (r.x, r.y) }
+    let d = (u - u.floor()) * total
+    let left = r.x + rad
+    let top = r.y + rad
+    let right = r.x + r.w - rad
+    let bottom = r.y + r.h - rad
+    for i in 0..4 {
+        let len = if i % 2 == 0 { sw } else { sh }
+        if d <= len {
+            return match i {
+                0 => (left + d, r.y)
+                1 => (r.x + r.w, top + d)
+                2 => (right - d, r.y + r.h)
+                _ => (r.x, bottom - d)
+            }
+        }
+        d -= len
+        if d <= arc && rad > 0.0 {
+            let a = (i.to_f32() - 1.0) * QUARTER + d / rad
+            let cx = if i < 2 { right } else { left }
+            let cy = if i == 0 || i == 3 { top } else { bottom }
+            return (cx + rad * a.cos(), cy + rad * a.sin())
+        }
+        d -= arc
+    }
+    (left, r.y)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f32, pub y: f32 }
+
+pub fn Point.from_xy(x: f32, y: f32) -> Point { Point { x, y } }
+
+@derive(Copy, Eq, Show)
+pub struct Transform {
+    pub sx: f32 = 1.0
+    pub ky: f32 = 0.0
+    pub kx: f32 = 0.0
+    pub sy: f32 = 1.0
+    pub tx: f32 = 0.0
+    pub ty: f32 = 0.0
+}
+
+pub fn Transform.identity() -> Transform { Transform {} }
+pub fn Transform.from_row(sx: f32, ky: f32, kx: f32, sy: f32, tx: f32, ty: f32) -> Transform {
+    Transform { sx, ky, kx, sy, tx, ty }
+}
+pub fn Transform.from_translate(tx: f32, ty: f32) -> Transform { Transform { tx, ty } }
+pub fn Transform.from_scale(sx: f32, sy: f32) -> Transform { Transform { sx, sy } }
+pub fn Transform.from_rotate(angle: f32) -> Transform {
+    let (s, c) = (angle * 0.017453292519943295).sin_cos()
+    Transform.from_row(c, s, -s, c, 0.0, 0.0)
+}
+
+priv fn dot(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    (a.to_f64() * b.to_f64() + c.to_f64() * d.to_f64()).to_f32()
+}
+
+pub fn Transform.pre_concat(a: Transform, b: Transform) -> Transform {
+    Transform.from_row(
+        dot(a.sx, b.sx, a.kx, b.ky), dot(a.ky, b.sx, a.sy, b.ky),
+        dot(a.sx, b.kx, a.kx, b.sy), dot(a.ky, b.kx, a.sy, b.sy),
+        dot(a.sx, b.tx, a.kx, b.ty) + a.tx, dot(a.ky, b.tx, a.sy, b.ty) + a.ty
+    )
+}
+pub fn Transform.pre_translate(t: Transform, x: f32, y: f32) -> Transform { t.pre_concat(Transform.from_translate(x, y)) }
+pub fn Transform.pre_scale(t: Transform, x: f32, y: f32) -> Transform { t.pre_concat(Transform.from_scale(x, y)) }
+pub fn Transform.post_translate(t: Transform, x: f32, y: f32) -> Transform { Transform.from_translate(x, y).pre_concat(t) }
+
+pub fn Transform.map(t: Transform, x: f32, y: f32) -> Point {
+    Point.from_xy(t.sx * x + t.kx * y + t.tx, t.ky * x + t.sy * y + t.ty)
+}
+
+pub fn Transform.invert(t: Transform) -> Option<Transform> {
+    if t.kx == 0.0 && t.ky == 0.0 {
+        if t.sx == 0.0 || t.sy == 0.0 { return .None }
+        let x = 1.0 / t.sx
+        let y = 1.0 / t.sy
+        return .Some(Transform.from_row(x, 0.0, 0.0, y, -t.tx * x, -t.ty * y))
+    }
+    let det = t.sx.to_f64() * t.sy.to_f64() - t.kx.to_f64() * t.ky.to_f64()
+    if !det.is_finite() || det.abs() <= 0.000000000014551915 { return .None }
+    let x = (t.kx.to_f64() * t.ty.to_f64() - t.sy.to_f64() * t.tx.to_f64()) / det
+    let y = (t.ky.to_f64() * t.tx.to_f64() - t.sx.to_f64() * t.ty.to_f64()) / det
+    .Some(Transform.from_row((t.sy.to_f64() / det).to_f32(), (-t.ky.to_f64() / det).to_f32(),
+        (-t.kx.to_f64() / det).to_f32(), (t.sx.to_f64() / det).to_f32(), x.to_f32(), y.to_f32()))
+}
+
+pub struct H { pub rows: [[f64; 3]; 3] }
+
+pub fn homography(src: [(f64, f64); 4], dst: [(f64, f64); 4]) -> Option<H> {
+    let a: [[f64; 9]; 8] = [[0.0; 9]; 8]
+    for i in 0..4 {
+        let (x, y) = src[i]
+        let (u, v) = dst[i]
+        a[i * 2] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u]
+        a[i * 2 + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v]
+    }
+    for col in 0..8 {
+        let piv = col
+        for i in col + 1..8 {
+            if a[i][col].abs() >= a[piv][col].abs() { piv = i }
+        }
+        if a[piv][col].abs() < 0.000000000001 { return .None }
+        let tmp = a[piv]
+        a[piv] = a[col]
+        a[col] = tmp
+        let d = a[col][col]
+        for k in col..9 { a[col][k] /= d }
+        for row in 0..8 {
+            if row == col { continue }
+            let f = a[row][col]
+            for k in col..9 { a[row][k] -= f * a[col][k] }
+        }
+    }
+    .Some(H { rows: [[a[0][8], a[1][8], a[2][8]], [a[3][8], a[4][8], a[5][8]], [a[6][8], a[7][8], 1.0]] })
+}
+
+pub fn apply(h: H, x: f64, y: f64) -> (f64, f64) {
+    let w = h.rows[2][0] * x + h.rows[2][1] * y + h.rows[2][2]
+    ((h.rows[0][0] * x + h.rows[0][1] * y + h.rows[0][2]) / w,
+        (h.rows[1][0] * x + h.rows[1][1] * y + h.rows[1][2]) / w)
+}

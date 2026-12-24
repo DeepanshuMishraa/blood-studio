@@ -1,0 +1,119 @@
+namespace core
+
+priv const LAPTOP: f32 = 16.0 / 9.0
+priv const PHONE: f32 = 9.0 / 19.5
+priv const LANDSCAPE: (f32, f32) = (1920.0, 1080.0)
+priv const PORTRAIT: (f32, f32) = (1080.0, 1920.0)
+
+priv fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.5 }
+
+priv fn inside(r: Rect, w: f32, h: f32) -> bool {
+    r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= w + 0.5 && r.y + r.h <= h + 0.5
+}
+
+priv fn pair() -> cue.Pair { cue.Pair { capture: "x", gap: 0.0, margin: 0.0 } }
+
+test "side by side lines up at one height and keeps each shape" {
+    let pp = pair()
+    let p = panes(pp, LANDSCAPE, LAPTOP, PHONE)
+    assert close(p.host.h, p.paired.h)
+    assert close(p.host.w / p.host.h * 100.0, LAPTOP * 100.0)
+    assert close(p.paired.w / p.paired.h * 100.0, PHONE * 100.0)
+    assert close(p.host.x + p.host.w, p.paired.x)
+    assert inside(p.host, 1920.0, 1080.0) && inside(p.paired, 1920.0, 1080.0)
+    pp.swap = true
+    let s = panes(pp, LANDSCAPE, LAPTOP, PHONE)
+    assert s.paired.x < s.host.x
+}
+
+test "gap spaces them and negative gap overlaps" {
+    let pp = pair()
+    pp.gap = 5.0
+    let apart = panes(pp, LANDSCAPE, 1.0, 1.0)
+    assert close(apart.paired.x - (apart.host.x + apart.host.w), 54.0)
+    pp.gap = -10.0
+    let over = panes(pp, LANDSCAPE, 1.0, 1.0)
+    assert close((over.host.x + over.host.w) - over.paired.x, 108.0)
+    assert over.paired_on_top
+    pp.host_on_top = true
+    let host_top = panes(pp, LANDSCAPE, 1.0, 1.0)
+    assert !host_top.paired_on_top
+}
+
+test "balance and align size and line up the smaller one" {
+    let pp = pair()
+    pp.balance = 50.0
+    pp.align = .End
+    let big = panes(pp, LANDSCAPE, 1.0, 1.0)
+    assert big.paired.h > big.host.h * 1.9
+    assert close(big.host.y + big.host.h, big.paired.y + big.paired.h)
+    pp.align = .Start
+    let top = panes(pp, LANDSCAPE, 1.0, 1.0)
+    assert close(top.host.y, top.paired.y)
+}
+
+test "margin keeps everything inside" {
+    let balances: [f32; 3] = [-60.0, 0.0, 60.0]
+    for arrangement in ARRANGEMENT_ALL {
+        for balance in balances {
+            let pp = cue.Pair { arrangement, balance, gap: 0.0, margin: 5.0, size: 95.0 }
+            let r = panes(pp, PORTRAIT, LAPTOP, PHONE)
+            for pane in [r.host, r.paired] {
+                assert pane.x >= 53.5 && pane.y >= 53.5 && pane.x + pane.w <= 1026.5 && pane.y + pane.h <= 1866.5
+            }
+        }
+    }
+}
+
+test "stacked shares a column" {
+    let pp = pair()
+    pp.arrangement = .Stack
+    let p = panes(pp, PORTRAIT, LAPTOP, LAPTOP)
+    assert close(p.host.w, p.paired.w) && close(p.host.x, p.paired.x)
+    assert close(p.host.y + p.host.h, p.paired.y)
+}
+
+test "front goes where it is placed" {
+    let pp = pair()
+    pp.arrangement = .Front
+    pp.place = cue.V2 {}
+    let tl = panes(pp, LANDSCAPE, LAPTOP, PHONE)
+    assert close(tl.paired.x, 0.0) && close(tl.paired.y, 0.0)
+    pp.place = cue.V2 { x: 1.0, y: 1.0 }
+    let br = panes(pp, LANDSCAPE, LAPTOP, PHONE)
+    assert close(br.paired.x + br.paired.w, 1920.0) && close(br.paired.y + br.paired.h, 1080.0)
+    assert br.paired_on_top
+    assert close(br.paired.w / br.paired.h * 100.0, PHONE * 100.0)
+}
+
+test "cascade fans from corner to corner" {
+    let pp = pair()
+    pp.arrangement = .Cascade
+    let p = panes(pp, LANDSCAPE, LAPTOP, LAPTOP)
+    assert close(p.host.x, 0.0) && close(p.host.y, 0.0)
+    assert close(p.paired.x + p.paired.w, 1920.0) && close(p.paired.y + p.paired.h, 1080.0)
+}
+
+test "paired time holds at its ends" {
+    let pp = cue.Pair.new("x")
+    pp.offset = 2.0
+    assert cue.Pair.time_in(pp, 1.0, 10.0) == 0.0
+    assert cue.Pair.time_in(pp, 5.0, 10.0) == 3.0
+    assert cue.Pair.time_in(pp, 50.0, 10.0) == 10.0
+}
+
+test "a missing capture says so" {
+    provide { std.sys.MemFs } {
+        let .Err(e) = try load_pair_from("/definitely/not/here/rec-1") else { assert false; return }
+        assert e == .Missing("rec-1")
+        assert e.message().contains("rec-1")
+    }
+}
+
+test "paired projects are read without following nested pairs" {
+    provide { std.sys.Host } {
+        let p = load_pair_from("blood/core/fixtures/rec")?
+        assert p.pair.is_none()
+        assert p.name == "rec"
+    }
+}

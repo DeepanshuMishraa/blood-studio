@@ -1,0 +1,162 @@
+namespace core
+
+pub const ARRANGEMENT_ALL: [cue.Arrangement; 4] = [cue.Arrangement.Side, cue.Arrangement.Stack, cue.Arrangement.Front, cue.Arrangement.Cascade]
+pub const ALIGN_ALL: [cue.Align; 3] = [cue.Align.Start, cue.Align.Center, cue.Align.End]
+pub const PAIR_GAP: (f32, f32) = (-50.0, 30.0)
+pub const PAIR_MARGIN: (f32, f32) = (0.0, 20.0)
+pub const PAIR_BALANCE: (f32, f32) = (-60.0, 60.0)
+pub const PAIR_SIZE: (f32, f32) = (25.0, 95.0)
+
+namespace cue
+
+pub fn Arrangement.label(a: Arrangement) -> str {
+    match a {
+        .Side => "Side by side"
+        .Stack => "Stacked"
+        .Front => "In front"
+        .Cascade => "Cascade"
+    }
+}
+
+pub fn Arrangement.suggested_aspect(a: Arrangement) -> AspectRatio {
+    if a is .Stack { cue.TALL } else { cue.WIDE }
+}
+
+pub fn Arrangement.can_overlap(a: Arrangement, gap: f32) -> bool {
+    a is .Front | .Cascade || gap < 0.0
+}
+
+pub fn Pair.new(capture: str) -> Pair { Pair { capture: capture.clone() } }
+
+pub fn Pair.clamped(p: Pair) -> Pair {
+    let out = p.clone()
+    out.clamp_in()
+    out
+}
+
+pub fn Pair.dir(p: Pair) -> str needs { std.sys.Env } { std.path.join_in(std.path.host_flavor(), core.root(), p.capture) }
+
+pub fn Pair.time_in(p: Pair, t: f64, paired_len: f64) -> f64 {
+    (t - p.offset).clamp(0.0, paired_len.max(0.0))
+}
+
+namespace core
+
+@derive(Eq, Show)
+pub enum PairError { Missing(str), Unreadable(str) }
+
+pub fn PairError.message(e: PairError) -> str {
+    match e {
+        .Missing(name) => "The paired capture \"$name\" is no longer in the library. Remove it from the Pair panel or pick another; this capture is unchanged."
+        .Unreadable(detail) => "The paired capture can't be opened: $detail Remove it from the Pair panel or pick another."
+    }
+}
+
+pub fn load_pair(pair: cue.Pair) -> (str, cue.Project) needs { std.sys.Env, std.sys.Fs } fails { PairError } {
+    let dir = cue.Pair.dir(pair)
+    let p = load_pair_from(dir)?
+    (dir, p)
+}
+
+priv fn load_pair_from(dir: str) -> cue.Project needs { std.sys.Fs } fails { PairError } {
+    if !(std.sys.Fs.exists(project_path(dir)) ?? false) {
+        fail .Missing(std.path.file_name_in(std.path.host_flavor(), dir) ?? "")
+    }
+    let p = load(dir) catch { e => fail PairError.Unreadable(e.message.clone()) }
+    p.pair = .None
+    p.sanitize()
+    p
+}
+
+pub fn drawn_aspect(p: cue.Project, look: cue.PairLook) -> f32 {
+    if look is .Shared { return content_aspect(p) }
+    let a = p.solo_canvas_aspect()
+    (std.num.max(a.w, 1).to_f32() / std.num.max(a.h, 1).to_f32()).clamp(0.1, 10.0)
+}
+
+pub fn content_aspect(p: cue.Project) -> f32 {
+    let w = std.num.max(p.source.width, 1).to_f32()
+    let h = std.num.max(p.source.height, 1).to_f32()
+    if p.appearance.crop is .Some(c) {
+        w *= c.w.max(0.01)
+        h *= c.h.max(0.01)
+    }
+    (w / h).clamp(0.1, 10.0)
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn Rect.contains(r: Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.x && p.1 >= r.y && p.0 < r.x + r.w && p.1 < r.y + r.h
+}
+
+pub fn Rect.center(r: Rect) -> (f32, f32) { (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+
+priv fn fit(r: Rect, aspect: f32) -> Rect {
+    let (x, y) = r.center()
+    let w = r.w
+    let h = w / aspect
+    if h > r.h { h = r.h; w = h * aspect }
+    Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Panes { pub host: Rect, pub paired: Rect, pub paired_on_top: bool }
+
+priv fn sized(inner: Rect, pct: f32, aspect: f32, max_w: f32) -> (f32, f32) {
+    let ph = inner.h * (pct / 100.0).min(1.0)
+    let pw = (ph * aspect).min(inner.w * max_w)
+    (pw, pw / aspect)
+}
+
+priv fn transpose(r: Rect) -> Rect { Rect { x: r.y, y: r.x, w: r.h, h: r.w } }
+
+priv fn row(inner: Rect, gap: f32, along: f32, w1: f32, w2: f32, s1: f32, s2: f32) -> (Rect, Rect) {
+    let (cx, cy) = inner.center()
+    let room = (inner.w - gap).max(2.0)
+    let f = (room / (w1 + w2)).min(inner.h / s1.max(s2))
+    let width = f * (w1 + w2) + gap
+    let band = f * s1.max(s2)
+    let x = cx - width / 2.0
+    let y = cy - band / 2.0
+    (
+        Rect { x, y: y + (band - f * s1) * along, w: f * w1, h: f * s1 },
+        Rect { x: x + f * w1 + gap, y: y + (band - f * s2) * along, w: f * w2, h: f * s2 },
+    )
+}
+
+pub fn panes(pair: cue.Pair, size: (f32, f32), host_aspect: f32, pair_aspect: f32) -> Panes {
+    let (w, h) = size
+    let short = w.min(h)
+    let gap = pair.gap / 100.0 * short
+    let margin = pair.margin / 100.0 * short
+    let inner = Rect { x: margin, y: margin, w: (w - margin * 2.0).max(2.0), h: (h - margin * 2.0).max(2.0) }
+    let (a1, a2) = if pair.swap { (pair_aspect, host_aspect) } else { (host_aspect, pair_aspect) }
+    let s1 = (-pair.balance / 100.0).exp2()
+    let s2 = (pair.balance / 100.0).exp2()
+    let along: f32 = match pair.align { .Start => 0.0, .Center => 0.5, .End => 1.0 }
+    let (first, second) = match pair.arrangement {
+        .Side => row(inner, gap, along, s1 * a1, s2 * a2, s1, s2)
+        .Stack => {
+            let (a, b) = row(transpose(inner), gap, along, s1 / a1, s2 / a2, s1, s2)
+            (transpose(a), transpose(b))
+        }
+        .Front => {
+            let (pw, ph) = sized(inner, pair.size, a2, 0.9)
+            let x = inner.x + (inner.w - pw) * pair.place.x
+            let y = inner.y + (inner.h - ph) * pair.place.y
+            (fit(inner, a1), Rect { x, y, w: pw, h: ph })
+        }
+        .Cascade => {
+            let (w1, h1) = sized(inner, pair.size * s1, a1, 0.8)
+            let (w2, h2) = sized(inner, pair.size * s2, a2, 0.8)
+            (
+                Rect { x: inner.x, y: inner.y, w: w1, h: h1 },
+                Rect { x: inner.x + inner.w - w2, y: inner.y + inner.h - h2, w: w2, h: h2 },
+            )
+        }
+    }
+    let (host, paired) = if pair.swap { (second, first) } else { (first, second) }
+    Panes { host, paired, paired_on_top: if pair.arrangement is .Front { !pair.swap } else { !pair.host_on_top } }
+}

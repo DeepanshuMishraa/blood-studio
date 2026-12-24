@@ -1,0 +1,114 @@
+/// 3D device mockups: loads the bundled .glb models, poses them (the Duo's hinge animation),
+/// rasterises them on the CPU and maps the recording onto their screens.
+///
+/// A render is split so the per-frame cost stays tiny: the device body and a per-pixel screen
+/// map are rendered once per pose and size (`Shot`), and each frame only samples the video
+/// through that map (`Shot.composite`).
+namespace device
+
+/// Which model file, independent of per-project state like the Duo's fold.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind {
+    IPhone18ProMax
+    GalaxyS26Ultra
+    IPhoneDuo
+    MacBookPro14M4
+}
+
+pub const KINDS: [Kind; 4] = [Kind.IPhone18ProMax, Kind.GalaxyS26Ultra, Kind.IPhoneDuo, Kind.MacBookPro14M4]
+
+pub fn Kind.of(d: cue.Device) -> Kind {
+    match d {
+        .IPhone18ProMax => Kind.IPhone18ProMax,
+        .GalaxyS26Ultra => Kind.GalaxyS26Ultra,
+        .IPhoneDuo(_) => Kind.IPhoneDuo,
+        .MacBookPro14M4(_) => Kind.MacBookPro14M4,
+    }
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .IPhone18ProMax => "iPhone 18 Pro Max",
+        .GalaxyS26Ultra => "Galaxy S26 Ultra",
+        .IPhoneDuo => "iPhone Duo",
+        .MacBookPro14M4 => "MacBook Pro 14-inch M4",
+    }
+}
+
+pub fn Kind.file(k: Kind) -> str {
+    match k {
+        .IPhone18ProMax => "devices/iphone-18-pro-max.glb",
+        .GalaxyS26Ultra => "devices/galaxy-s26-ultra.glb",
+        .IPhoneDuo => "devices/iphone-duo.glb",
+        // Sketchfab export is named for the M5 chassis. Same body as the 14-inch M4.
+        .MacBookPro14M4 => "devices/macbook_pro_14-inch_m5.glb",
+    }
+}
+
+/// Materials whose surfaces show the recording.
+pub fn Kind.screen_materials(k: Kind) -> Vec<str> {
+    match k {
+        .IPhone18ProMax | .GalaxyS26Ultra => ["Screen"],
+        .IPhoneDuo => ["C_NS_Screen_Inner", "C_NS_Screen_Outer"],
+        // Sketchfab hashed the display material. It is the only emissive surface.
+        .MacBookPro14M4 => ["HlQwFCAPWzetDQy"],
+    }
+}
+
+/// Inspector tile image, relative to the assets dir.
+pub fn thumb_rel(k: Kind) -> str {
+    match k {
+        .IPhone18ProMax => "ui/device-iphone-18-pro-max.png",
+        .GalaxyS26Ultra => "ui/device-galaxy-s26-ultra.png",
+        .IPhoneDuo => "ui/device-iphone-duo.png",
+        .MacBookPro14M4 => "ui/device-macbook-pro-14-m4.png",
+    }
+}
+
+/// Seconds a fold or unfold takes.
+pub const FOLD_SECS: f64 = 1.2
+
+/// Gentle start, firm middle, soft landing: how a hand opens a hinge.
+pub fn ease(t: f32) -> f32 {
+    let x = std.f32.clamp(t, 0.0, 1.0)
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
+priv struct Loaded { kind: Kind, rig: Shared<Rig> }
+
+/// The app owns one cache for preview and export; each caller releases its own rig handle.
+pub linear struct Rigs { priv loaded: Mutex<Vec<Loaded>> }
+
+pub fn Rigs.new() -> Rigs { Rigs { loaded: Mutex.new(Vec.new_linear<Loaded>()) } }
+
+pub fn Rigs.release(move r: Rigs) {
+    let Rigs { loaded } = move r
+    Vec.drain_with(Mutex.into_inner(move loaded)) { move l =>
+        let Loaded { kind: _, rig } = move l
+        Shared.release(move rig)
+    }
+}
+
+priv fn find_loaded(v: Vec<Loaded>, kind: Kind) -> Option<Shared<Rig>> {
+    for l in v { if l.kind == kind { return .Some(l.rig.share()) } }
+    .None
+}
+
+priv fn load_error(assets: str, kind: Kind, detail: str) needs { std.sys.Stdio } {
+    let path = std.path.join(assets, kind.file())
+    std.sys.Stdio.eprintln("Blood Studio: the ${kind.name()} mockup could not load from $path: $detail. Frames render without the device.")
+}
+
+pub fn Rigs.rig(r: Rigs, assets: str, kind: Kind) -> Option<Shared<Rig>> needs { std.sys.Fs, std.sys.Stdio } {
+    let held = r.loaded.with { mut v => find_loaded(v, kind) }
+    if move held is .Some(h) { return .Some(h) }
+    let rig = Rig.load(assets, kind) catch {
+        std.sys.IoError { kind: err, .. } => { load_error(assets, kind, "$err"); return .None },
+        e => { load_error(assets, kind, e.message()); return .None },
+    }
+    let shared = Shared.new(move rig)
+    r.loaded.with { mut v =>
+        if !v.any({ l => l.kind == kind }) { v.push_linear(Loaded { kind, rig: shared.share() }) }
+    }
+    .Some(shared)
+}

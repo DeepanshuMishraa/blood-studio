@@ -1,0 +1,125 @@
+namespace preview
+
+pub struct Fetcher {
+    priv path: str
+    priv w: u32
+    priv h: u32
+    priv fps: f32
+    priv duration: f64
+    priv colors: Option<media.Colorimetry> = .None
+    priv probed: bool = false
+    priv hardware: bool = false
+    priv reader: Option<media.VideoReader> = .None
+    priv current: Option<Shared<gfx.Pixmap>> = .None
+    priv time: f64 = 0.0
+    pub frame_id: u64 = 0
+}
+
+pub fn Fetcher.new(path: str, w: u32, h: u32, fps: f32, duration: f64) -> Fetcher {
+    Fetcher { path: path.clone(), w, h, fps: fps.clamp(1.0, 120.0), duration }
+}
+
+pub fn Fetcher.hardware_decode(mut f: Fetcher) { f.hardware = true }
+
+pub fn Fetcher.probed(mut f: Fetcher, info: media.Probe) {
+    f.colors = info.colorimetry
+    f.probed = true
+}
+
+pub fn Fetcher.sibling(f: Fetcher) -> Fetcher {
+    Fetcher { path: f.path.clone(), w: f.w, h: f.h, fps: f.fps, duration: f.duration, colors: f.colors, probed: f.probed }
+}
+
+priv fn release_pixels(move value: Option<Shared<gfx.Pixmap>>) {
+    match move value { .Some(pm) => Shared.release(move pm), .None => () }
+}
+
+priv fn close_reader(move value: Option<media.VideoReader>) needs { std.sys.Process } {
+    match move value { .Some(reader) => media.VideoReader.close(move reader), .None => () }
+}
+
+pub fn Fetcher.close(move f: Fetcher) needs { std.sys.Process } {
+    close_reader(move f.reader)
+    release_pixels(move f.current)
+}
+
+priv fn transport(mut f: Fetcher) -> media.Transport needs { std.sys.Process } {
+    if !f.probed {
+        if (try media.probe(f.path)) is .Ok(info) { f.probed(info) }
+        f.probed = true
+    }
+    if f.colors is .Some(colors) { return .Yuv420 { colors, hardware: f.hardware } }
+    .Rgba
+}
+
+priv fn available(f: Fetcher) -> Option<Shared<gfx.Pixmap>> {
+    if f.current is .Some(pm) { return .Some(pm.share()) }
+    .None
+}
+
+pub fn Fetcher.get(mut f: Fetcher, time: f64) -> Option<Shared<gfx.Pixmap>> needs { std.sys.Process } fails { media.MediaError } {
+    let step = 1.0 / f.fps.to_f64()
+    let t = time.clamp(0.0, (f.duration - 0.5 * step).max(0.0))
+    let ahead = f.current is .Some && t >= f.time
+    if ahead && t < f.time + step { return available(f) }
+    let sequential = ahead && f.reader is .Some(r) && t >= r.next_t - step && t < r.next_t + 0.75
+    if !sequential {
+        let mode = transport(mut f)
+        let next = media.VideoReader.open(f.path, t, f.w, f.h, f.fps, mode)?
+        close_reader(std.mem.replace(mut f.reader, .Some(move next)))
+    }
+    let reader = match move std.mem.replace(mut f.reader, .None) {
+        .Some(r) => move r
+        .None => return .None
+    }
+    let passed: Option<std.bytes.Bytes> = .None
+    let at = reader.next_t
+    let eof = false
+    while true {
+        let ft = reader.next_t
+        match move reader.read_raw() {
+            .Some(raw) => {
+                match move std.mem.replace(mut passed, .Some(move raw)) {
+                    .Some(old) => reader.recycle(move old)
+                    .None => ()
+                }
+                at = ft
+                if ft + step > t { break }
+            }
+            .None => { eof = true; break }
+        }
+    }
+    match move passed {
+        .Some(raw) => {
+            let px = reader.convert(move raw)
+            let pm = gfx.Pixmap { w: reader.w, h: reader.h, px: move px }
+            release_pixels(std.mem.replace(mut f.current, .Some(Shared.new(move pm))))
+            f.time = at
+            f.frame_id += 1
+        }
+        .None => ()
+    }
+    if eof { media.VideoReader.close(move reader) } else {
+        close_reader(std.mem.replace(mut f.reader, .Some(move reader)))
+    }
+    available(f)
+}
+
+pub fn Fetcher.get_joined(mut f: Fetcher, mut held: Fetcher, t: f64, join: Option<cue.Held>) -> Option<Shared<gfx.Pixmap>> needs { std.sys.Process } fails { media.MediaError } {
+    let live = match move f.get(t)? { .Some(pm) => move pm, .None => return .None }
+    if join is .Some(j) {
+        if !held.probed { held.colors = f.colors; held.probed = f.probed }
+        let edge = held.get(j.time) ?? Option.None
+        match move edge {
+            .Some(other) => {
+                let pm = live.with { a => other.with { b => render.dissolve(a, b, j.opacity) } }
+                Shared.release(move other)
+                Shared.release(move live)
+                f.frame_id += 1
+                return .Some(Shared.new(move pm))
+            }
+            .None => ()
+        }
+    }
+    .Some(move live)
+}

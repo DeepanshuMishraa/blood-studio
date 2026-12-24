@@ -1,0 +1,67 @@
+namespace media
+
+test "target specs match helper grammar" {
+    assert Target.Display(1).spec() == "display:1"
+    assert Target.Window(7).spec() == "window:7"
+    assert Target.Area { display: 1, x: 10.0, y: 20.0, w: 300.0, h: 200.0 }.spec() == "area:1:10:20:300:200"
+    assert Target.Phone("00008130-A1").spec() == "phone:00008130-A1"
+    assert Target.primary(Devices { displays: [], cameras: [], mics: [] }).spec() == "display:0"
+}
+
+test "last event surfaces helper errors" {
+    let result = try last_event("{\"event\":\"started\"}\n{\"event\":\"error\",\"message\":\"boom\"}\n")
+    assert result is .Err(.Helper(m)) && m == "boom"
+}
+
+test "record flags keep device names and paths as distinct arguments" {
+    let options = RecordOptions { camera: .Some("usb cam"), camera_preview: true, mic: .Some("usb mic"), keys: true, system_audio: true }
+    let args = record_args(.Display(0), "a b", options, "a sock")
+    let expected: Vec<str> = ["record", "--target", "display:0", "--out", "a b", "--fps", "1", "--camera", "usb cam",
+        "--camera-preview", "a sock", "--camera-preview-size", "320", "--mic", "usb mic", "--system-audio", "--keys"]
+    assert args == expected
+}
+
+test "recording waits for started and flushes pause resume stop" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live } {
+        let script = r#"printf '%s\n' 'noise' '{"event":"started","excluded_apps":2}' '{"event":"warning","message":"no mic"}'; read a && read b && read c && test "$a:$b:$c" = pause:resume:stop && sleep 0.03 && printf '%s\n' '{"event":"paused"}' '{"event":"resumed"}' '{"event":"stopped"}'"#
+        let reader = start_lines("/bin/sh", ["-c", script])?
+        let started = try wait_started(mut reader)
+        let r = Recording { reader: move reader, feed: .None, dir: "clip", excluded_apps: started.ok().unwrap_or(.None) }
+        let warnings = r.warnings()
+        let pause = try r.pause()
+        let resume = try r.resume()
+        let count = r.excluded_apps
+        let dir = Recording.stop(move r)?
+        assert dir == "clip" && pause is .Ok && resume is .Ok && count == .Some(2)
+        assert warnings.len() == 1 && warnings[0] == "no mic"
+    }
+}
+
+test "shot service ignores noise and stale ids and accepts an empty OCR reply" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let script = r#"read a; printf '%s\n' 'noise' '{"id":9,"event":"error","message":"stale"}' '{"id":1,"event":"ocr","text":""}'; read b; printf '%s\n' '{"id":2,"event":"screenshot","width":45,"height":67}'"#
+        let lines = start_lines("/bin/sh", ["-c", script])?
+        let s = ShotService { path: "unused", lines: .Some(move lines) }
+        defer ShotService.close(move s)
+        let text = s.recognize_text(.Display(0))?
+        assert text == ""
+        let (w, h) = s.screenshot(.Window(4), "quoted \" path")?
+        assert w == 45 && h == 67
+    }
+}
+
+test "camera protocol buffers split headers and bodies and consumes a frame at a time" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RCAM")
+    assert camera_frame(mut b) is .Waiting
+    b.push_u32_le(1)
+    b.push_byte(9)
+    assert camera_frame(mut b) is .Waiting
+    b.push_bytes([8u8, 7u8, 255u8])
+    b.push_str("{\"event\":\"error\",\"message\":\"busy\"}\n")
+    let result = camera_frame(mut b)
+    assert result is .Frame(f) && f.side == 1 && f.bgra.len() == 4 && f.bgra[0] == 9 && f.bgra[3] == 255
+    assert camera_frame(mut b) is .Failed(m) && m == "busy"
+}

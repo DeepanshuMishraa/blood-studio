@@ -1,0 +1,184 @@
+namespace core
+
+priv const SCRIPT: str = "Hello everyone, and welcome to Cue.\nToday I'll show you how to record your screen — in 3 easy steps. The first step is to open the capture bar."
+
+priv fn feed(mut t: Tracker, s: Script, mut h: Hearing, words: str, settled: bool) -> u64 {
+    h.apply(words, settled)
+    let _ = t.follow(s, h)
+    t.pos
+}
+
+priv fn say(mut t: Tracker, s: Script, mut h: Hearing, words: str) -> u64 {
+    for w in words.split_whitespace() { let _ = feed(mut t, s, mut h, w, true) }
+    t.pos
+}
+
+priv fn position(s: Script, word: str) -> u64 fails { NotFound } {
+    for i in 0..s.len() { if s.tokens[s.spoken[i]].key == word { return i } }
+    fail NotFound {}
+}
+
+test "parse keeps text and line breaks" {
+    let s = Script.parse(SCRIPT)
+    assert s.tokens[1].text == "everyone,"
+    assert s.tokens[1].key == "everyone"
+    assert s.tokens[6].break_before && s.tokens[6].text == "Today"
+    assert s.tokens[15].text == "—" && s.tokens[15].key.is_empty()
+    assert key("3") == "three"
+    assert key("I'll") == "ill"
+}
+
+test "follows word by word" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    assert say(mut t, s, mut h, "hello") == 1
+    assert say(mut t, s, mut h, "everyone and welcome") == 4
+    assert say(mut t, s, mut h, "to cue today") == 7
+}
+
+test "waits through asides and silence" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    let _ = say(mut t, s, mut h, "hello everyone")
+    assert say(mut t, s, mut h, "um sorry let me cough") == 2
+    assert say(mut t, s, mut h, "and welcome") == 4
+}
+
+test "a repeated word does not pull ahead" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    let p = say(mut t, s, mut h, "hello everyone and welcome to")
+    h.apply("to", false)
+    assert !t.follow(s, h)
+    assert t.pos == p
+}
+
+test "tolerates misheard and numeric words" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    let _ = say(mut t, s, mut h, "hello everyone and welcome to queue")
+    let p = say(mut t, s, mut h, "today ill show you how to record your screen in 3 easy")
+    assert p == position(s, "easy")? + 1
+}
+
+test "partial guesses move and settle" {
+    let s = Script.parse("Recognition happens on device")
+    let t = Tracker {}
+    let h = Hearing {}
+    assert feed(mut t, s, mut h, "recog", false) == 1
+    assert feed(mut t, s, mut h, "recognition happens", true) == 2
+}
+
+test "moves on the first syllables of a word" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    assert feed(mut t, s, mut h, "hello everyone and wel", false) == 4
+}
+
+test "script vocabulary is distinct bare words" {
+    let words: Vec<str> = ["Hello", "Cue's", "great"]
+    assert Script.parse("Hello, hello — Cue's great. Great!").vocabulary() == words
+}
+
+test "skipping ahead resyncs after a run of words" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    let _ = say(mut t, s, mut h, "hello")
+    let p = say(mut t, s, mut h, "first step is to open")
+    assert p == position(s, "open")? + 1
+}
+
+test "read tokens include trailing punctuation" {
+    let s = Script.parse("Wait — now go")
+    assert s.read_tokens(0) == 0
+    assert s.read_tokens(1) == 2
+    assert s.read_tokens(3) == 4
+}
+
+test "follows a real recogniser stream" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    assert feed(mut t, s, mut h, "Hello", false) == 1
+    assert feed(mut t, s, mut h, "Hello everyone", false) == 2
+    assert feed(mut t, s, mut h, "Hello everyone and welcome to", false) == 5
+    let _ = feed(mut t, s, mut h, "Hello everyone and welcome to Q.", false)
+    assert feed(mut t, s, mut h, "Hello, everyone, and welcome to Q.", true) == 5
+    let _ = feed(mut t, s, mut h, " Today I will", false)
+    let _ = feed(mut t, s, mut h, " Today I will show you how to record", false)
+    let p = feed(mut t, s, mut h, " Today, I will show you how to record your screen in 3 easy steps.", true)
+    assert p == position(s, "steps")? + 1
+}
+
+test "follows a dictation stream" {
+    let s = Script.parse(SCRIPT)
+    let t = Tracker {}
+    let h = Hearing {}
+    let said = "Hello everyone and welcome to Q today I will show you how to record your screen in three easy step steps the first step is to open the cap capture"
+    let words = said.split(" ")
+    for n in 1..=words.len() {
+        let _ = feed(mut t, s, mut h, std.text.join(words.slice(0, n), " "), false)
+    }
+    assert t.pos == position(s, "capture")? + 1
+}
+
+priv fn at(mut p: Pace, ms: u64, pos: u64, voiced: bool) -> u64 {
+    p.update(pos, voiced, ms * 1000000, 100)
+}
+
+priv fn steady(mut p: Pace) {
+    let times: [u64; 5] = [0, 330, 660, 1000, 1330]
+    for i in 0..times.len() { let _ = at(mut p, times[i], i + 1, true) }
+}
+
+test "pace leads while speaking steadily" {
+    let p = Pace {}
+    assert at(mut p, 0, 1, true) == 1
+    let times: [u64; 4] = [330, 660, 1000, 1330]
+    for i in 0..times.len() { let _ = at(mut p, times[i], i + 2, true) }
+    let shown = at(mut p, 1340, 5, true)
+    assert shown >= 6 && shown <= 7
+}
+
+test "pace holds its lead when the speaker stops then recognition catches up" {
+    let p = Pace {}
+    steady(mut p)
+    let led = at(mut p, 1340, 5, true)
+    assert led > 5
+    assert at(mut p, 1500, 5, false) == led
+    assert at(mut p, 1700, led, false) == led
+}
+
+test "pace drops a lead recognition never confirms" {
+    let p = Pace {}
+    steady(mut p)
+    assert at(mut p, 1340, 5, true) > 5
+    assert at(mut p, 3000, 5, true) == 5
+}
+
+test "pace follows the speaker back" {
+    let p = Pace {}
+    let times: [u64; 4] = [0, 330, 660, 1000]
+    for i in 0..times.len() { let _ = at(mut p, times[i], i + 10, true) }
+    assert at(mut p, 1100, 2, true) == 2
+}
+
+test "pace stops at the end of the script" {
+    let p = Pace {}
+    let times: [u64; 4] = [0, 200, 400, 600]
+    for i in 0..times.len() { let _ = p.update(i + 7, true, times[i] * 1000000, 10) }
+    assert p.update(10, true, 800000000, 10) == 10
+}
+
+test "helper lines parse" {
+    assert Heard.parse(r#"{"event":"heard","text":"hi there","final":true}"#) == .Some(.Words { text: "hi there", settled: true })
+    assert Heard.parse(r#"{"event":"level","level":0.5}"#) == .Some(.Level(0.5))
+    assert Heard.parse(r#"{"event":"ready"}"#) == .Some(.Ready)
+    assert Heard.parse("garbage").is_none()
+}

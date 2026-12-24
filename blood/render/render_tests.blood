@@ -1,0 +1,49 @@
+namespace render
+
+priv fn demo_project() -> cue.Project {
+    cue.Project.new("t", cue.Source {
+        kind: .Screenshot, width: 400, height: 250, fps: 0.0, duration: 0.0,
+        has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false,
+        points_w: 400.0, points_h: 250.0,
+    })
+}
+
+priv fn solid(w: u32, h: u32, c: u32) -> gfx.Pixmap fails { NotFound } {
+    let .Some(pm) = gfx.Pixmap.new(w, h) else { fail NotFound {} }
+    pm.fill(gfx.color(cue.rgb(c), 1.0))
+    pm
+}
+
+test "only_reuse_the_same_image_and_pose_without_independent_motion" {
+    let p = demo_project()
+    let scene = cue.Scene.still()
+    let first: u64 = 1
+    let next: u64 = 2
+    let reuse = FrameReuse.new()
+    assert !reuse.repeated(p, first, scene)
+    scene.time = 0.1
+    assert reuse.repeated(p, first, scene)
+    assert !reuse.repeated(p, next, scene)
+    scene.zoom_amount = 0.3
+    assert !reuse.repeated(p, next, scene)
+    scene.focus = .Some(cue.V2 { x: 0.2, y: 0.6 })
+    assert !reuse.repeated(p, next, scene)
+    assert reuse.repeated(p, next, scene)
+    p.source.has_camera = true
+    assert !reuse.repeated(p, next, scene)
+    p.source.has_camera = false
+    assert !reuse.repeated(p, next, scene)
+}
+
+test "borrowed frame inputs retain the original screen and matte" {
+    let p = demo_project()
+    let screen = solid(2, 1, 0x123456)?
+    let mask = cue.Mask8 { w: 2, h: 1, data: [0, 255] }
+    let scene = cue.Scene.still()
+    let side = PairSide { project: p, inputs: Inputs { screen: .Some(screen), mask: .Some(mask) }, scene }
+    let .Some(pm) = side.inputs.screen else { fail NotFound {} }
+    let .Some(m) = side.inputs.mask else { fail NotFound {} }
+    let .Some(person) = person_pixmap(pm, m, 0.0, 0.0) else { fail NotFound {} }
+    assert person.px[3] == 0 && person.px[7] == 255
+    assert screen.px[3] == 255
+}

@@ -1,0 +1,211 @@
+namespace core
+
+@derive(Eq)
+pub struct Capture {
+    pub dir: str
+    pub name: str
+    pub kind: cue.SourceKind
+    pub created: std.time.Timestamp
+    pub duration: Option<f64>
+}
+
+pub fn project_path(dir: str) -> str { child(dir, "project.json") }
+pub fn screenshot_file(dir: str) -> str { child(dir, "source.png") }
+pub fn screen_video(dir: str) -> str { child(dir, "screen.mp4") }
+pub fn music_file(dir: str, name: str) -> str { child(dir, name) }
+pub fn camera_video(dir: str) -> str { child(dir, "camera.mp4") }
+pub fn mask_file(dir: str) -> str { child(dir, "camera.mask") }
+pub fn cursor_file(dir: str) -> str { child(dir, "cursor.json") }
+
+priv fn local_now() -> std.time.DateTime needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.local(now) ?? std.time.utc(now)
+}
+
+pub fn default_name(kind: cue.SourceKind, at: std.time.DateTime) -> str {
+    let label: str = if kind is .Screenshot { "Screenshot" } else { "Screen Recording" }
+    let date = std.time.format_civil(at, "%m/%d/%y")
+    let hour = (at.time.hour.to_u64() + 11) % 12 + 1
+    let minute = std.time.format_civil(at, "%M")
+    let period: str = if at.time.hour < 12 { "AM" } else { "PM" }
+    "$label $date, $hour:$minute $period"
+}
+
+priv fn folder_name(kind: cue.SourceKind, at: std.time.DateTime) -> str {
+    let prefix: str = if kind is .Screenshot { "shot" } else { "rec" }
+    let stamp = std.time.format_civil(at, "%Y%m%d-%H%M%S-%N")
+    "$prefix-${stamp[..19]}"
+}
+
+pub fn new_capture_dir(kind: cue.SourceKind) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let base = root()
+    std.sys.Fs.make_dir_all(base)?
+    let stamp = folder_name(kind, local_now())
+    // Never share a folder between concurrent imports: a failed import removes its own folder.
+    loop (n: u64 = 0) {
+        let dir = if n == 0 { child(base, stamp) } else { child(base, "$stamp-$n") }
+        match try std.sys.Fs.create_dir_mode(dir, 448) {
+            .Ok(_) => return dir
+            .Err(e) => {
+                if !(e.kind is .Exists) { fail e }
+                continue(n + 1)
+            }
+        }
+    }
+}
+
+pub fn delete(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(dir)?
+}
+
+pub fn save(dir: str, p: cue.Project) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(p, std.json.PrettyOptions {}, mut out)
+    std.sys.Fs.write_atomic(project_path(dir), out)?
+}
+
+@derive(Eq, Show)
+pub struct ProjectError { pub message: str }
+
+pub fn load(dir: str) -> cue.Project needs { std.sys.Fs } fails { ProjectError } {
+    let path = project_path(dir)
+    let bytes = std.sys.Fs.read(path) catch { e => fail ProjectError { message: "Cannot read $path: $e" } }
+    std.json.decode_bytes<cue.Project>(bytes) catch {
+        e => fail ProjectError { message: "$path is not a valid project (${e.format_in(bytes)}). The media files in that folder are untouched." }
+    }
+}
+
+pub fn import_screenshot(dir: str, w: u32, h: u32, framing: cue.Framing) -> cue.Project
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let source = cue.Source {
+        kind: .Screenshot, width: w, height: h, fps: 0.0, duration: 0.0,
+        has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false,
+        points_w: w.to_f32(), points_h: h.to_f32(),
+    }
+    let p = cue.Project.new(default_name(.Screenshot, local_now()), source)
+    p.appearance = cue.Appearance.for_framing(framing)
+    save(dir, p)?
+    p
+}
+
+@derive(Copy, Eq)
+priv struct Revision {
+    id: Option<std.sys.FileId>
+    modified: std.time.Timestamp
+    changed: std.time.Timestamp
+    len: u64
+}
+
+priv fn revision(path: str) -> Option<Revision> needs { std.sys.Fs } {
+    let m = (try std.sys.Fs.stat(path)).ok()?
+    .Some(Revision { id: m.file_id(), modified: m.modified, changed: m.changed, len: m.len })
+}
+
+priv struct Entry {
+    dir: str
+    path: str
+    folder: Option<std.sys.FileId> = .None
+    created: Option<std.time.Timestamp> = .None
+    revision: Option<Revision> = .None
+    card: Option<Capture> = .None
+}
+
+priv fn read_card(mut e: Entry) -> Option<Capture> needs { std.sys.Fs } {
+    let p = (try load(e.dir)).ok()?
+    let folder = (try std.sys.Fs.stat(e.dir)).ok()?
+    if e.created.is_none() || e.folder != folder.file_id() {
+        e.folder = folder.file_id()
+        e.created = .Some(folder.modified)
+    }
+    let duration: Option<f64> = if p.source.kind is .Recording { .Some(p.out_duration()) } else { .None }
+    .Some(Capture {
+        dir: e.dir.clone(), name: move p.name, kind: p.source.kind, created: e.created ?? folder.modified,
+        duration,
+    })
+}
+
+// Keep just the cards, not full projects with hours of words and keystrokes.
+pub struct Index {
+    priv base: str = ""
+    priv stamp: Option<Revision> = .None
+    priv projects: Vec<Entry> = []
+}
+
+pub fn Index.new() -> Index { Index {} }
+
+priv fn refresh(mut index: Index, base: str) -> bool needs { std.sys.Fs } {
+    let stamp = revision(base)
+    if !index.projects.is_empty() && index.base == base && stamp.is_some() && stamp == index.stamp { return true }
+    let .Ok(entries) = try std.sys.Fs.list(base) else {
+        index.stamp = .None
+        return false
+    }
+    index.base = base.clone()
+    index.stamp = stamp
+    let old: Map<str, Entry> = []
+    let previous = std.mem.replace(mut index.projects, [])
+    for e in move previous { old.insert(e.dir.clone(), move e) }
+    for entry in entries {
+        if !(entry.kind is .Dir | .Symlink) { continue }
+        let dir = child(base, entry.name)
+        if old.remove(dir) is .Some(cached) {
+            index.projects.push(move cached)
+        } else {
+            let path = project_path(dir)
+            index.projects.push(Entry { dir, path })
+        }
+    }
+    true
+}
+
+priv fn scan_once(mut index: Index, base: str, retry: bool) -> Vec<Capture> needs { std.sys.Fs } {
+    if !refresh(mut index, base) { return [] }
+    let cards: Vec<Capture> = Vec.with_capacity(index.projects.len())
+    let missing = false
+    for e in mut index.projects {
+        let rev = revision(e.path)
+        if rev.is_none() {
+            // A recording directory can exist before its first project.json.
+            e.revision = .None
+            e.card = .None
+            if retry && !(std.sys.Fs.exists(e.dir) ?? true) { missing = true }
+            continue
+        }
+        if rev != e.revision || e.card.is_none() {
+            let card = read_card(mut e)
+            e.card = move card
+            e.revision = rev
+        }
+        if e.card is .Some(c) { cards.push(c.clone()) }
+    }
+    // On coarse filesystems a rename or deletion can share the last scan's tick.
+    if missing {
+        index.stamp = .None
+        return scan_once(mut index, base, false)
+    }
+    cards.sort_by { a, b => b.created.cmp(a.created).then(a.dir.cmp(b.dir)) }
+    cards
+}
+
+pub fn Index.scan(mut index: Index, base: str) -> Vec<Capture> needs { std.sys.Fs } {
+    scan_once(mut index, base, true)
+}
+
+pub fn list() -> Vec<Capture> needs { std.sys.Fs, std.sys.Env } {
+    let index = Index {}
+    index.scan(root())
+}
+
+pub fn format_duration(secs: f64) -> str {
+    let s = secs.round().to_u64()
+    let tail = s % 60
+    if tail < 10 { "${s / 60}:0$tail" } else { "${s / 60}:$tail" }
+}
+
+pub fn relative_age(at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let secs = std.time.between(at, std.sys.Clock.wall()).ns / 1000000000
+    if secs < 60 { return "just now" }
+    if secs < 3600 { return "${secs / 60} minutes ago" }
+    if secs < 86400 { return "${secs / 3600} hours ago" }
+    "${secs / 86400} days ago"
+}

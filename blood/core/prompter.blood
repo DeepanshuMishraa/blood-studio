@@ -1,0 +1,275 @@
+namespace core
+
+@derive(Eq)
+pub struct Token {
+    pub text: str
+    pub key: str
+    pub break_before: bool
+}
+
+@derive(Eq)
+pub struct Script {
+    pub tokens: Vec<Token> = []
+    priv spoken: Vec<u64> = []
+}
+
+pub fn Script.parse(text: str) -> Script {
+    let script = Script {}
+    for line in text.lines() {
+        let first = !script.tokens.is_empty()
+        for word in move line.split_whitespace() {
+            let k = key(word)
+            if !k.is_empty() { script.spoken.push(script.tokens.len()) }
+            script.tokens.push(Token { text: move word, key: move k, break_before: first })
+            first = false
+        }
+    }
+    script
+}
+
+pub fn Script.is_empty(s: Script) -> bool { s.spoken.is_empty() }
+pub fn Script.len(s: Script) -> u64 { s.spoken.len() }
+
+priv fn bare_word(text: str) -> str {
+    let start = text.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = text.decode_char(i)
+        if std.text.is_alphanumeric(ch.c) {
+            if start == text.len() { start = i }
+            end = i + ch.len
+        }
+        i += ch.len
+    }
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+pub fn Script.vocabulary(s: Script) -> Vec<str> {
+    let seen: Set<str> = []
+    let out: Vec<str> = []
+    for i in s.spoken {
+        let word = bare_word(s.tokens[i].text)
+        if !word.is_empty() && seen.insert(word.lower()) { out.push(move word) }
+        if out.len() == 100 { break }
+    }
+    out
+}
+
+pub fn Script.read_tokens(s: Script, pos: u64) -> u64 {
+    if pos == 0 || pos > s.len() { return 0 }
+    if pos == s.len() { return s.tokens.len() }
+    s.spoken[pos]
+}
+
+priv const NUMBERS: [str; 21] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+    "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+]
+
+pub fn key(word: str) -> str {
+    let k = ""
+    for c in word.chars() {
+        if std.text.is_alphanumeric(c) { k.push_char(std.text.lower_char(c)) }
+    }
+    let n = std.num.parse_u64(k) ?? std.u64.MAX
+    if n < NUMBERS.len() { return NUMBERS[n].clone() }
+    k
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+// At most two edits are accepted. Skip matching runs and branch only at a
+// mismatch, avoiding an allocated distance matrix for every recognition event.
+priv fn within_edits(a: str, b: str, left: u64) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let x = a.decode_char(i)
+        let y = b.decode_char(i)
+        if x.c != y.c {
+            if left == 0 { return false }
+            return within_edits(a[i + x.len..], b[i + y.len..], left - 1) ||
+                within_edits(a[i + x.len..], b[i..], left - 1) ||
+                within_edits(a[i..], b[i + y.len..], left - 1)
+        }
+        i += x.len
+    }
+    letters(a[i..]) + letters(b[i..]) <= left
+}
+
+priv fn same(heard: str, script: str) -> bool {
+    if heard == script { return true }
+    let h = letters(heard)
+    if h >= 3 && script.starts_with(heard) { return true }
+    let s = letters(script)
+    let least = std.num.min(h, s)
+    let allowed: u64 = if least <= 3 { 0 } else if least <= 6 { 1 } else { 2 }
+    allowed > 0 && std.num.max(h, s) - least <= allowed && within_edits(heard, script, allowed)
+}
+
+pub struct Hearing {
+    priv settled: Vec<str> = []
+    priv guess: Vec<str> = []
+}
+
+pub fn Hearing.new() -> Hearing { Hearing {} }
+
+pub fn Hearing.apply(mut h: Hearing, text: str, settled: bool) {
+    h.guess.clear()
+    for word in text.split_whitespace() {
+        let k = key(word)
+        if !k.is_empty() {
+            if settled { h.settled.push(move k) } else { h.guess.push(move k) }
+        }
+    }
+    if h.settled.len() > 32 {
+        h.settled = h.settled.slice(h.settled.len() - 32, h.settled.len())
+    }
+}
+
+pub fn Hearing.tail(h: Hearing, n: u64) -> Vec<str> {
+    let from = (h.settled.len() + h.guess.len()).saturating_sub(n)
+    let out: Vec<str> = []
+    for i in from..h.settled.len() { out.push(h.settled[i].clone()) }
+    for i in from.saturating_sub(h.settled.len())..h.guess.len() { out.push(h.guess[i].clone()) }
+    out
+}
+
+pub fn Hearing.clear(mut h: Hearing) {
+    h.settled.clear()
+    h.guess.clear()
+}
+
+@derive(Copy, Eq)
+pub struct Tracker { pub pos: u64 = 0 }
+
+priv const TAIL: u64 = 6
+
+priv fn score(script: Script, heard: [str], end: u64) -> u64 {
+    if !same(heard[heard.len() - 1], script.tokens[script.spoken[end]].key) { return 0 }
+    let start = (end + 1).saturating_sub(heard.len() + 2)
+    let size = end + 1 - start
+    let row: [u64; 9] = [0; 9]
+    for h in heard {
+        let diag: u64 = 0
+        for j in 0..size {
+            let up = row[j + 1]
+            let i = script.spoken[start + j]
+            row[j + 1] = if same(h, script.tokens[i].key) { diag + 1 } else { std.num.max(up, row[j]) }
+            diag = up
+        }
+    }
+    row[size]
+}
+
+pub fn Tracker.follow(mut t: Tracker, script: Script, heard: Hearing) -> bool {
+    let tail = heard.tail(TAIL)
+    if tail.is_empty() || script.is_empty() { return false }
+    let best: u64 = 0
+    let rank: u64 = 0
+    // Include the preceding words so a repeated guess anchors here rather
+    // than jumping to the next occurrence of the phrase.
+    let lo = t.pos.saturating_sub(3)
+    let hi = std.num.min(t.pos.saturating_add(24), script.len())
+    for end in lo..hi {
+        let ahead = end.saturating_sub(t.pos)
+        let needed: u64 = if ahead == 0 { 1 } else if ahead <= 3 { 2 } else { 3 }
+        let value = score(script, tail, end)
+        if value >= std.num.min(needed, tail.len()) && value > rank {
+            best = end
+            rank = value
+        }
+    }
+    if rank == 0 && tail.len() >= 4 {
+        let distance = std.u64.MAX
+        for end in 0..script.len() {
+            let value = score(script, tail, end)
+            let d = std.num.max(end, t.pos) - std.num.min(end, t.pos)
+            if value >= 4 && (value > rank || (value == rank && d <= distance)) {
+                best = end
+                rank = value
+                distance = d
+            }
+        }
+    }
+    if rank == 0 { return false }
+    let next = if best + 3 >= t.pos { std.num.max(t.pos, best + 1) } else { best + 1 }
+    let changed = next != t.pos
+    t.pos = next
+    changed
+}
+
+@derive(Copy)
+priv struct Advance { at: u64, pos: u64 }
+
+pub struct Pace {
+    priv moves: Vec<Advance> = []
+    priv shown: u64 = 0
+    priv led_at: Option<u64> = .None
+}
+
+pub fn Pace.new() -> Pace { Pace {} }
+
+priv fn lead(moves: [Advance]) -> u64 {
+    let first = moves[0]
+    let last = moves[moves.len() - 1]
+    let span = last.at.saturating_sub(first.at).to_f32() / 1000000000.0
+    if span < 0.4 || last.pos <= first.pos { return 0 }
+    std.num.min(((last.pos - first.pos).to_f32() / span * 0.5).round().to_u64(), 2)
+}
+
+/// `now` is monotonic nanoseconds, as returned by std.sys.Clock.now().
+pub fn Pace.update(mut p: Pace, pos: u64, voiced: bool, now: u64, len: u64) -> u64 {
+    if !p.moves.is_empty() && pos < p.moves[p.moves.len() - 1].pos {
+        p.moves.clear()
+        p.shown = pos
+        p.led_at = .None
+    }
+    if p.moves.is_empty() || pos != p.moves[p.moves.len() - 1].pos { p.moves.push(Advance { at: now, pos }) }
+    let last = p.moves[p.moves.len() - 1]
+    if p.moves.len() > 1 && now.saturating_sub(p.moves[0].at) > 3000000000 {
+        p.moves.retain { m => m.at == last.at || now.saturating_sub(m.at) <= 3000000000 }
+    }
+    if voiced && now.saturating_sub(last.at) < 900000000 {
+        let target = std.num.min(pos.saturating_add(lead(p.moves)), len)
+        if target > p.shown {
+            p.shown = target
+            p.led_at = .Some(now)
+        }
+    }
+    if p.shown < pos || p.led_at.is_none() || now.saturating_sub(p.led_at ?? now) > 1200000000 { p.shown = pos }
+    p.shown
+}
+
+@derive(Eq)
+pub enum Heard {
+    Ready, Downloading, Words { text: str, settled: bool }, Level(f32), Failed(str)
+}
+
+@derive(std.Json)
+priv struct ListenLine {
+    event: str
+    text: str = ""
+    final: bool = false
+    level: f32 = 0.0
+    message: str = ""
+    stage: str = ""
+}
+
+pub fn Heard.parse(line: str) -> Option<Heard> {
+    let l = (try std.json.decode<ListenLine>(line)).ok()?
+    match l.event {
+        "ready" => .Some(.Ready)
+        "progress" if l.stage == "download" => .Some(.Downloading)
+        "heard" => .Some(.Words { text: move l.text, settled: l.final })
+        "level" => .Some(.Level(l.level.clamp(0.0, 1.0)))
+        "error" => .Some(.Failed(move l.message))
+        _ => .None
+    }
+}
