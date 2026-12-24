@@ -1,0 +1,69 @@
+namespace helper
+
+priv extern service Devices {
+    @objc_class("AVCaptureDeviceDiscoverySession") fn discovery() -> Obj
+    @objc("discoverySessionWithDeviceTypes:mediaType:position:") fn session(cls: Obj, types: Obj, media: Obj, position: i64) -> Obj
+    @objc("devices") fn devices(session: Obj) -> Obj
+    @objc("uniqueID") fn id(device: Obj) -> Obj
+    @objc("localizedName") fn name(device: Obj) -> Obj
+    @c_symbol("AVCaptureDeviceTypeBuiltInWideAngleCamera") fn wide() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureDeviceTypeExternal") fn external() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureDeviceTypeContinuityCamera") fn continuity() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureDeviceTypeDeskViewCamera") fn desk() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureDeviceTypeMicrophone") fn mic() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVMediaTypeVideo") fn video() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVMediaTypeAudio") fn audio() -> std.ffi.Ptr<Obj>
+}
+
+@derive(std.Json, Eq)
+priv struct Device { id: str, name: str }
+
+priv fn devices(audio: bool) -> Obj needs { Native } {
+    let types = Mac.array(Mac.list())
+    let media = if audio {
+        Mac.add(types, Devices.mic().read())
+        Mac.add(types, Devices.external().read())
+        Devices.audio().read()
+    } else {
+        Mac.add(types, Devices.wide().read())
+        Mac.add(types, Devices.external().read())
+        Mac.add(types, Devices.continuity().read())
+        Mac.add(types, Devices.desk().read())
+        Devices.video().read()
+    }
+    Devices.devices(Devices.session(Devices.discovery(), types, media, 0))
+}
+
+priv fn device_info(device: Obj) -> Device needs { Mac, Devices } {
+    Device { id: text(Devices.id(device)), name: text(Devices.name(device)) }
+}
+
+priv fn device_list(audio: bool) -> Vec<Device> needs { Native } {
+    let items = devices(audio)
+    let result: Vec<Device> = []
+    for i in 0..Mac.count(items) { result.push(device_info(Mac.at(items, i))) }
+    result
+}
+
+@derive(Copy, std.Json)
+priv struct Display { id: u32, width: i64, height: i64, x: f64, y: f64, scale: f64 }
+
+@derive(std.Json)
+priv struct Listing { event: str = "list", displays: Vec<Display>, cameras: Vec<Device>, mics: Vec<Device> }
+
+priv fn run_list() needs { Native } fails { Error } {
+    let err: Option<Obj> = .None
+    let .Some(content) = Screen.wait(Screen.content(1), mut err) else {
+        fail error("Could not list capture targets: ${message(err)}. Grant Screen Recording permission in System Settings > Privacy & Security.")
+    }
+    let items = Screen.displays(content)
+    let displays: Vec<Display> = []
+    for i in 0..Mac.count(items) {
+        let d = Mac.at(items, i)
+        let frame = Screen.frame(d)
+        let id = Screen.id(d)
+        displays.push(Display { id, width: Screen.width(d), height: Screen.height(d),
+            x: frame.x, y: frame.y, scale: scale_for(id) })
+    }
+    emit(std.json.encode(Listing { displays, cameras: device_list(false), mics: device_list(true) }))
+}

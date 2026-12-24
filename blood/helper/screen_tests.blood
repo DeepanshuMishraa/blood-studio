@@ -1,0 +1,47 @@
+namespace helper
+
+test "targets preserve UInt32 ids and signed display-local points" {
+    assert target_spec("display:0")? == Spec { kind: .Display, id: 0 }
+    assert target_spec("window:4294967295")? == Spec { kind: .Window, id: std.u32.MAX }
+    let a = target_spec("area:8:-7.25:18.5:51:32.5")?
+    assert a.id == 8 && a.kind == .Area
+    assert a.rect == .Some(Rect { x: -7.25, y: 18.5, w: 51.0, h: 32.5 })
+    for invalid in ["display:4294967296", "window:-1", "unexpected", "area:1:0:0:21", "area:1:0:0:w:3"] {
+        assert (try target_spec(invalid)) is .Err(_)
+    }
+}
+
+test "source coordinates snap down and pixel dimensions are even" {
+    let r = Rect { x: -7.25, y: 5.5, w: 50.0, h: 32.5 }
+    assert area(r, 1.0) == Rect { x: -8.0, y: 5.0, w: 50.0, h: 32.0 }
+    assert area(r, 2.0) == Rect { x: -8.0, y: 5.0, w: 51.0, h: 33.0 }
+    assert area(Rect { w: 1.0, h: 0.0 }, 1.0) == Rect { w: 2.0, h: 2.0 }
+    assert !intersects(r, Rect { x: 42.75, y: 10.0, w: 20.0, h: 20.0 })
+    assert intersects(r, Rect { x: 42.74, y: 10.0, w: 20.0, h: 20.0 })
+}
+
+test "Darwin arm64 CGRect and CMTime ABI" {
+    assert std.mem.size_of<Rect>() == 32
+    assert std.mem.align_of<Rect>() == 8
+    assert std.mem.size_of<Time>() == 24
+    assert std.mem.align_of<Time>() == 8
+    assert std.mem.size_of<Obj>() == 8
+}
+
+test "argv keeps the first value and error replies quote JSON" {
+    let args: Vec<str> = ["record", "--fps", "24", "--fps", "60", "--mic"]
+    assert arg(args, "--fps") == .Some("24")
+    assert arg(args, "--mic") is .None
+    assert failure("\"id\":-1,", "line\n\"two\"") == r#"{"id":-1,"event":"error","message":"line\n\"two\""}"#
+}
+
+test "listing exposes the keys consumed by the capture bar" {
+    let listing = Listing { displays: [Display { id: 2, width: 1080, height: 720, x: -1080.0, y: 0.0, scale: 2.0 }],
+        cameras: [Device { id: "cam", name: "Studio" }], mics: [] }
+    let encoded = std.json.encode(listing)
+    let root = std.json.Cursor.new(encoded)
+    assert root.field("event")?.as_str()? == "list"
+    assert std.json.decode<Listing>(encoded)?.cameras[0].id == "cam"
+    assert encoded.contains("\"x\":-1080")
+    assert encoded.contains("\"mics\":[]")
+}
