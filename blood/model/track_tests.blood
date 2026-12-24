@@ -1,0 +1,33 @@
+namespace cue.track_tests
+
+test "Unicode casing keeps title scalar based and search context sensitive" {
+    assert cue.LetterCase.Title.apply("ßTRΑẞΕ") == "SStrαßε"
+    assert cue.LetterCase.Upper.apply("Straße ﬃ κόσμος") == "STRASSE FFI ΚΌΣΜΟΣ"
+    assert cue.LetterCase.Lower.apply("ΟΣ\u{301} ΟΣ\u{301}Α İ") == "ος\u{301} οσ\u{301}α i\u{307}"
+    assert cue.LetterCase.Title.apply("ΟΣ") == "Οσ"
+    assert cue.text.words(" あ　ß x ") == ["あ", "ß", "x"]
+    assert cue.text.trim("　x ") == "x"
+}
+
+test "a combined recording log supplies one frame without bundling its full tracks" {
+    let json = "{\"events\":[{\"t\":0,\"x\":1,\"y\":2,\"k\":\"other\"},{\"t\":1,\"x\":50,\"y\":40,\"k\":\"down\"}],\"keys\":[{\"t\":1,\"code\":10,\"key\":\"k\",\"k\":\"down\",\"mods\":[\"cmd\"]}]}"
+    let src = cue.Source { kind: .Recording, width: 100, height: 100, fps: 60.0, duration: 10.0, has_camera: true, camera_offset: 0.0, has_system_audio: false, has_mic: true, points_w: 100.0, points_h: 100.0 }
+    let p = cue.Project.new("sample", src)
+    let keys = std.json.decode<cue.KeyLog>(json)?.into_presses(src.duration)
+    p.keys.presses = move keys.presses
+    p.captions.transcript = .Some(cue.Transcript { locale: "en", words: [cue.Word { text: "Hey", start: 0.9, end: 1.2 }] })
+    let log = std.json.decode<cue.CursorLog>(json)?
+    let c = cue.CursorTrack.from_events(log.events, src)
+    c.rebuild(p.cursor.motion)
+    p.zoom.blocks = c.auto_blocks(src.duration, 1.8)
+    let tracks = cue.Tracks { cursor: .Some(move c), text: cue.TextTracks.new(p) }
+    let at = cue.timeline.scene_at(p, tracks, 1.0)
+    assert at.src_t == 1.0 && at.scene.zoom > 1.0 && at.scene.focus.is_some()
+    let .Some(draw) = at.scene.cursor else { assert false; return }
+    assert draw.pressed && draw.ripples.len() == 1 && draw.blur.len() == 32
+    let .Some(line) = at.scene.text.caption else { assert false; return }
+    let .Some(shown) = at.scene.text.keys else { assert false; return }
+    assert line.words[0].text == "Hey" && shown.caps == ["⌘", "K"]
+    let later = cue.timeline.scene_at(p, tracks, 4.0)
+    assert later.scene.text.any_captions && later.scene.text.caption.is_none()
+}
