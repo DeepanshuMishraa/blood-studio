@@ -1,0 +1,253 @@
+namespace editorui
+
+@derive(Copy, Eq)
+pub enum Grab { Move, Left, Right }
+
+@derive(Copy)
+pub struct TrackEvent {
+    item: Sel
+    kind: ui.DragKind
+    grab: Grab
+    delta: f64
+    start: f64
+    end: f64
+}
+
+pub struct Track {
+    pub scroll: f32 = 0.0
+    pub pps: f32 = 0.0
+    pub held: Option<TrackEvent> = .None
+}
+
+@derive(Copy)
+pub struct Axis {
+    fit: f32
+    pps: f32
+    scroll: f32
+    max_scroll: f32
+    width: f32
+}
+
+fn Model.axis(s: Model, width: f32) -> Axis {
+    let content = (width - 24.0).max(1.0)
+    let duration = s.duration().to_f32()
+    let fit = (content / duration).min(800.0)
+    let pps = s.track.pps.clamp(fit, 800.0)
+    let max_scroll = (duration * pps - content).max(0.0)
+    Axis { fit, pps, scroll: s.track.scroll.clamp(0.0, max_scroll), max_scroll, width }
+}
+
+fn Axis.x(a: Axis, time: f64) -> f32 { time.to_f32() * a.pps - a.scroll + 12.0 }
+fn Axis.time(a: Axis, x: f32) -> f64 { ((x + a.scroll - 12.0) / a.pps).to_f64() }
+
+fn visible_samples(x: f32, step: f32, count: u64, width: f32) -> (u64, u64) {
+    let first = (-x / step).floor().max(0.0).to_u64()
+    let end = ((width - x) / step).ceil().max(0.0).to_u64()
+    (std.num.min(first, count), std.num.min(end, count))
+}
+
+fn split_timecode(seconds: f64) -> (str, str) {
+    let t = seconds.max(0.0)
+    let m = (t / 60.0).to_u64()
+    let sub = ((t - m.to_f64() * 60.0) * 10.0).round().to_u64()
+    let sec = sub / 10
+    let whole = if sec < 10 { "${m}:0${sec}" } else { "${m}:${sec}" }
+    (move whole, ".${sub % 10}")
+}
+
+fn fmt_time(t: f64) -> str {
+    let (whole, sub) = split_timecode(t)
+    "${whole}${sub}"
+}
+
+priv fn adjusted(g: TrackEvent, delta: f64, total: f64) -> (f64, f64) {
+    match g.grab {
+        .Move => {
+            let len = g.end - g.start
+            let start = (g.start + delta).clamp(0.0, (total - len).max(0.0))
+            (start, start + len)
+        }
+        .Left => ((g.start + delta).min(g.end - 0.2).max(0.0), g.end)
+        .Right => (g.start, (g.end + delta).max(g.start + 0.2).min(total))
+    }
+}
+
+fn Model.track_event(mut s: Model, e: TrackEvent) {
+    if e.kind is .Start {
+        s.select(e.item)
+        s.track.held = .Some(e)
+        return
+    }
+    let .Some(g) = s.track.held else { return }
+    if e.kind is .End || e.kind is .Cancel { s.track.held = .None; s.dragging = false; return }
+    if g.item != e.item || (g.item is .Segment(_) && g.grab is .Move) { return }
+    if !s.dragging { s.history.snapshot(s.project); s.dragging = true }
+    let total = s.duration()
+    let delta = e.delta
+    let (start, end) = adjusted(g, delta, total)
+    match g.item {
+        .Zoom(i) => {
+            if i >= s.project.zoom.blocks.len() { return }
+            let b = s.project.zoom.blocks[i]
+            match g.grab {
+                .Move => { b.start = s.out_to_src(start); b.end = s.out_to_src(end) }
+                .Left => b.start = s.out_to_src((g.start + delta).clamp(0.0, total)).min(b.end - 0.3).max(0.0)
+                .Right => b.end = s.out_to_src((g.end + delta).clamp(0.0, total)).max(b.start + 0.3).min(s.project.source.duration.max(b.start + 0.3))
+            }
+            s.project.zoom.blocks[i] = b
+        }
+        .CamClip(i) => {
+            if i >= s.project.camera.clips.len() { return }
+            s.project.camera.clips[i].start = start
+            s.project.camera.clips[i].end = end
+        }
+        .Text(id) => {
+            for a in mut s.project.annotations {
+                if a.id == id { a.time = .Some(cue.Span { start, end }); break }
+            }
+        }
+        .Music(i) => {
+            match std.mem.replace(mut s.project.audio.music, .None) {
+                .Some(m) => {
+                    match g.grab {
+                        .Move => m.move_to(i, g.start + delta, total)
+                        .Left => m.trim(i, true, g.start + delta, total)
+                        .Right => m.trim(i, false, g.end + delta, total)
+                    }
+                    s.project.audio.music = .Some(move m)
+                }
+                .None => {}
+            }
+        }
+        .Segment(i) => {
+            if i >= s.project.segments.len() { return }
+            let seg = s.project.segments[i]
+            let lo: f64 = if i > 0 { s.project.segments[i - 1].end } else { 0.0 }
+            let hi = if i + 1 < s.project.segments.len() { s.project.segments[i + 1].start } else { s.project.source.duration }
+            let d = delta * seg.speed.to_f64()
+            if g.grab is .Left { seg.start = (g.start + d).clamp(lo, (seg.end - 0.1).max(lo)) }
+            else { seg.end = (g.end + d).clamp((seg.start + 0.1).min(hi), hi) }
+            s.project.segments[i] = seg
+        }
+    }
+    s.changed()
+}
+
+priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f32, start: f64, end: f64) {
+    let x = a.x(start)
+    let right = a.x(end)
+    if right < 0.0 || x > a.width { return }
+    let held = if s.track.held is .Some(g) { g.item == item } else { false }
+    let selected = s.sel == .Some(item)
+    v.stack("${item}", ui.Box { w: .Fill, h: .Fill }) { v =>
+        let chase = v.spring("chase", x, TAIL)
+        let up = v.spring("up", if held { 1.0 } else { 0.0 }, LIFT)
+        let pull = if held { (x - chase).clamp(-22.0, 22.0) } else { 0.0 }
+        let thin = pull.abs() * 0.18
+        let left = (x - pull.max(0.0)).max(0.0)
+        let wide = ((right - pull.min(0.0)).min(a.width) - left).max(3.0)
+        let live = start <= s.playhead && s.playhead < end
+        let glow = ui.clamp01(v.spring("glow", if live || selected { 1.0 } else { 0.0 }, ui.motion.SETTLE))
+        let color = if item is .Segment(_) { hue(0x593A40, 1.0) } else { blood() }
+        let face = ui.Style { radius: 9.0, clip_children: true, border_w: if selected { 1.5 } else { 0.0 }, border: .Some(bone()),
+            gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(hue(0x5C202A, 1.0), color, glow), to: hue(0x391820, 1.0), vertical: true }) }
+        at(mut v, "clip", left, y + thin / 2.0 - up * 3.0, wide, 30.0 - thin, v.style(face)) { v =>
+            if wide >= 40.0 {
+                v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { v =>
+                    v.text("name", label, type_of(mut v, bone(), 12.0, ui.FACE_SEMIBOLD))
+                }
+            }
+            bare(mut v, "drag", label, 9.0, .Select(item))
+            v.on_drag { ev =>
+                let grip = (ev.start_x - ev.rect.x)
+                let edge = (ev.rect.w / 3.0).min(10.0)
+                let grab: Grab = if grip < edge { .Left } else if grip > ev.rect.w - edge { .Right } else { .Move }
+                let event = TrackEvent { item, kind: ev.kind, grab, delta: ((ev.x - ev.start_x) / a.pps).to_f64(), start, end }
+                if item is .Segment(i) {
+                    event.start = s.project.segments[i].start
+                    event.end = s.project.segments[i].end
+                }
+                .Some(.Track(event))
+            }
+        }
+    }
+}
+
+fn Model.track_height(s: Model) -> f32 {
+    let h: f32 = 134.0
+    if !s.project.camera.clips.is_empty() { h += 34.0 }
+    if s.project.audio.music is .Some(_) { h += 34.0 }
+    for a in s.project.annotations { if a.time is .Some(_) { h += 34.0; break } }
+    h
+}
+
+fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let h = s.track_height()
+    let a = s.axis(w)
+    let head = v.spring("head", a.x(s.playhead), ui.motion.INSTANT)
+    let tail = v.spring("tail", a.x(s.playhead), TAIL)
+    v.stack("tracks", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(well()), radius: 18.0, clip_children: true }) }) { v =>
+        v.canvas("ticks", ui.Size { w, h }) { mut g, _ =>
+            let step = (a.pps * (18.0 / a.pps).ceil()).max(1.0)
+            let (first, last) = visible_samples(a.x(0.0), step, 10000000, w)
+            for i in first..last {
+                let x = a.x(0.0) + i.to_f32() * step
+                g.line(pt(x, 10.0), pt(x, if i % 5 == 0 { 20.0 } else { 15.0 }), thread(1.0, dust()))
+            }
+            let count = (a.pps * s.duration().to_f32() / 3.0).floor().to_u64()
+            if !s.peaks.is_empty() {
+                let (lo, hi) = visible_samples(a.x(0.0), 3.0, count, w)
+                for i in lo..hi {
+                    let x = a.x(0.0) + i.to_f32() * 3.0
+                    let t = s.out_to_src(a.time(x)) / s.project.source.duration.max(0.001)
+                    let j = (t.clamp(0.0, 1.0) * (s.peaks.len() - 1).to_f64()).to_u64()
+                    let size = (s.peaks[j] * 9.0).max(0.75)
+                    g.line(pt(x, 105.0 - size), pt(x, 105.0 + size), thread(2.0, dust()))
+                }
+            }
+        }
+        bare(mut v, "scrub", "Timeline", 18.0, .Play)
+        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Seek(a.time(ev.x - ev.rect.x))) } }
+        for i in 0..s.project.zoom.blocks.len() {
+            let b = s.project.zoom.blocks[i]
+            clip(s, mut v, a, .Zoom(i), "Zoom  ${hundredths(b.scale)}x", 26.0, s.project.out_time(b.start) ?? b.start, s.project.out_time(b.end) ?? b.end)
+        }
+        let t: f64 = 0.0
+        for i in 0..s.project.segments.len() {
+            let seg = s.project.segments[i]
+            clip(s, mut v, a, .Segment(i), "${s.project.name}  ·  ${hundredths(seg.speed)}x", 60.0, t, t + seg.out_len())
+            t += seg.out_len()
+        }
+        let row: f32 = 118.0
+        for i in 0..s.project.camera.clips.len() {
+            let c = s.project.camera.clips[i]
+            clip(s, mut v, a, .CamClip(i), "Camera", row, c.start, c.end)
+        }
+        if !s.project.camera.clips.is_empty() { row += 34.0 }
+        if s.project.audio.music is .Some(m) {
+            for i in 0..m.clips.len() {
+                let c = m.clips[i]
+                clip(s, mut v, a, .Music(i), m.file, row, c.start, c.end)
+            }
+            row += 34.0
+        }
+        for annotation in s.project.annotations {
+            if annotation.time is .Some(span) { clip(s, mut v, a, .Text(annotation.id), "Text", row, span.start, span.end) }
+        }
+        if a.max_scroll > 0.0 {
+            at(mut v, "scroll", 0.0, h - 13.0, w, 13.0, ui.StyleId.none()) { v =>
+                let width = w * a.fit / a.pps
+                let left = (w - width) * a.scroll / a.max_scroll
+                at(mut v, "thumb", left, 3.0, width, 5.0, v.style(ui.Style { radius: 3.0, bg: .Some(dust()) })) { _ => {} }
+                bare(mut v, "scroll-bar", "Scroll timeline", 3.0, .Fit)
+                v.on_drag { e => .Some(.Scroll { ratio: ui.clamp01((e.x - e.rect.x - width / 2.0) / (w - width)), width: w }) }
+            }
+        }
+        v.canvas("thread", ui.Size { w, h }) { mut g, _ =>
+            let bow = (head - tail).clamp(-70.0, 70.0)
+            g.quad_bezier(pt(head, 14.0), pt(head - bow * 0.35, h * 0.5), pt(head - bow, h), thread(2.5, bone()))
+            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(13.0, bone()))
+            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(6.0, blood()))
+        }
+    }
+}
