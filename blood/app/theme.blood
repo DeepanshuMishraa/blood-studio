@@ -1,5 +1,10 @@
 namespace app
 
+priv fn install_fonts(mut runner: ui.app.Runner<Window, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let root = std.path.join(gfx.Resources.dir(), "fonts/allo")
+    for entry in typeface.SANS { runner.font(entry.0, std.path.join(root, entry.1)) }
+}
+
 priv const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.34, bounce: 0.28 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.34 } }
 priv const GROW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.52, bounce: 0.16 }, exit: ui.motion.Spring { duration: 0.46, bounce: 0.12 } }
 priv const TAIL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.2 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.2 } }
@@ -73,7 +78,7 @@ priv fn slider(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: f32
     }
 }
 
-priv fn type_of(mut v: ui.View<Msg>, color: u32, size: f32 = 13.0, face: u8 = ui.FACE_MEDIUM) -> ui.StyleId {
+priv fn type_of(mut v: ui.View<Msg>, color: u32, size: f32 = 13.0, face: u8 = typeface.MEDIUM) -> ui.StyleId {
     v.style(ui.Style { color: .Some(hue(color)), font: ui.Font.sized(size, face) })
 }
 
@@ -90,7 +95,7 @@ priv fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, st: ui
 }
 
 priv fn bare(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), font: ui.Font.sized(0.0, typeface.REGULAR) })
     v.button_box(key, label, .Fill, .Fill, st, move msg)
 }
 
@@ -99,7 +104,7 @@ priv fn button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, move msg: 
     let fg = if primary { p.on_signal } else { p.text }
     let st = v.style(ui.Style { bg: .Some(hue(bg)), hover_bg: .Some(ui.Color.mix_srgb(hue(bg), hue(fg), 0.1)),
         pressed_bg: .Some(ui.Color.mix_srgb(hue(bg), hue(fg), 0.22)), color: .Some(hue(fg)), radius: 18.0,
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(16.0, 9.0), animate: true })
+        font: ui.Font.sized(13.0, typeface.SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(16.0, 9.0), animate: true })
     v.button_box(key, label, .Hug, .Fixed(36.0), st, move msg)
     v.spring_size()
 }
@@ -107,7 +112,7 @@ priv fn button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, move msg: 
 @inline
 priv fn field(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: str, send: (move str) -> Msg) {
     let style = v.style(ui.Style { bg: .Some(hue(p.well)), color: .Some(hue(p.text)), caret_ink: .Some(hue(p.danger)),
-        radius: 12.0, font: ui.Font.sized(14.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(12.0, 6.0) })
+        radius: 12.0, font: ui.Font.sized(14.0, typeface.MEDIUM), pad: ui.Insets.xy(12.0, 6.0) })
     v.field(key, label, value, ui.FieldSpec { style, h: .Fixed(38.0) }) { move next => send(move next) }
 }
 
@@ -128,7 +133,7 @@ priv fn tabs(mut v: ui.View<Msg>, p: Palette, key: str, names: [str], selected: 
                     let near = v.spring("near", if selected == i { 1.0 } else { 0.0 }, ui.motion.SNAP)
                     let fg = ui.Color.mix_srgb(hue(p.muted), hue(p.on_signal), ui.clamp01(near))
                     let st = v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.clear()), color: .Some(fg), text_align: .Some(.Center), pad: ui.Insets.xy(0.0, 7.0),
-                        hover_bg: .Some(hue(p.text, 0.06)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                        hover_bg: .Some(hue(p.text, 0.06)), font: ui.Font.sized(13.0, typeface.SEMIBOLD) })
                     v.button_box("b", names[i], .Fill, .Fill, st, send(i))
                 }
             }

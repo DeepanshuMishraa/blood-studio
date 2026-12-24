@@ -106,7 +106,7 @@ priv fn combination(s: Model, mut v: ui.View<Msg>, style: cue.KeyStyle) {
     let scale = if style.motion is .Pop { 1.0 - (1.0 - q) * 0.5 } else { 1.0 }
     let st = ui.Style { bg: .Some(bg.with_alpha(if style.finish is .Glass { 0.55 } else if style.finish is .Outline { 0.0 } else { 1.0 })),
         color: .Some(if style.finish is .Outline { bone() } else { fg }), radius: 8.0, opacity, pad: ui.Insets.xy(10.0, 6.0),
-        border_w: if style.finish is .Outline { 1.0 } else { 0.0 }, border: .Some(bone()), font: ui.Font.sized(size * scale, ui.FACE_SEMIBOLD),
+        border_w: if style.finish is .Outline { 1.0 } else { 0.0 }, border: .Some(bone()), font: ui.Font.sized(size * scale, typeface.SEMIBOLD),
         shadow_blur: if style.finish is .Keycap { 5.0 } else { 0.0 }, shadow_dy: 3.0, shadow_alpha: 0.5 }
     v.row("sample", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets { top: dy } }) { v =>
         if style.layout is .Joined { v.text("joined", "⌘  ⇧  K", v.style(st)) }

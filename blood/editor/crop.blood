@@ -181,7 +181,7 @@ fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
                 }
             }
             v.row("save", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
-                let spec = ui.FieldSpec { w: .Fixed(78.0), style: v.style(ui.Style { color: .Some(bone()), bg: .Some(plate()), radius: 8.0 }) }
+                let spec = ui.FieldSpec { w: .Fixed(78.0), style: field_style(mut v) }
                 v.field("width", "Width", "${(r.w * src.width.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: true, value: move value } }
                 note(mut v, "×")
                 v.field("height", "Height", "${(r.h * src.height.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: false, value: move value } }

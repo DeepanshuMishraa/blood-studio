@@ -100,7 +100,7 @@ priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
                     v.text("error", s.error, type_of(mut v, p.text, 15.0))
                     button(mut v, p, "dismiss", "OK", .Dismiss)
                 } else if s.choosing {
-                    v.text("title", "Open a library or project folder", type_of(mut v, p.text, 20.0, ui.FACE_BOLD))
+                    v.text("title", "Open a library or project folder", type_of(mut v, p.text, 20.0, typeface.BOLD))
                     field(mut v, p, "path", "Folder", s.location) { move value => .Browse(move value) }
                     v.key(.Enter, ui.Mods {}, .Accept)
                     button(mut v, p, "accept", "Open", .Accept, true)
@@ -134,7 +134,7 @@ priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
                 } else if lib.confirm is .Some(dir) {
                     for c in lib.cards {
                         if c.dir == dir {
-                            v.text("title", "Delete “${c.name}”?", type_of(mut v, p.text, 22.0, ui.FACE_BOLD))
+                            v.text("title", "Delete “${c.name}”?", type_of(mut v, p.text, 22.0, typeface.BOLD))
                             v.text("warning", "The capture and its edits leave your library for good.", type_of(mut v, p.muted))
                             v.row("actions", ui.Box { gap: 12.0 }) { v =>
                                 button(mut v, p, "keep", "Keep it", .Dismiss)
@@ -309,6 +309,7 @@ pub fn main() -> u8 {
         }
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
+        install_fonts(mut runner)
         let recording: Option<media.Recording> = .None
         defer close_recording(move recording)
         while runner.next(mut s, shell, draw, { s, move msg, cmds => update(mut s, move msg, mut cmds) }) {

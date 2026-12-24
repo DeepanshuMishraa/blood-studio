@@ -155,7 +155,7 @@ priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f
         at(mut v, "clip", left, y + thin / 2.0 - up * 3.0, wide, 30.0 - thin, v.style(face)) { v =>
             if wide >= 40.0 {
                 v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { v =>
-                    v.text("name", label, type_of(mut v, bone(), 12.0, ui.FACE_SEMIBOLD))
+                    v.text("name", label, type_of(mut v, bone(), 12.0, typeface.SEMIBOLD))
                 }
             }
             bare(mut v, "drag", label, 9.0, .Select(item))

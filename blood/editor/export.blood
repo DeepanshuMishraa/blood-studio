@@ -1,0 +1,176 @@
+namespace editorui
+
+@derive(Copy, Eq)
+pub struct ExportOptions {
+    pub fps: u32 = 60
+    pub short_side: u32 = 1080
+    pub gif: bool = false
+    pub clipboard: bool = false
+}
+
+pub enum ExportUi {
+    Closed, Settings
+    Running { camera: bool, done: u64, total: u64, bytes: u64, remaining: f64 }
+    Failed(str), Done
+}
+
+@derive(Copy)
+pub enum Delivery {
+    Target(bool), Format(bool), Fps(u32), Resolution(u32), Close, Start, Stop
+}
+
+pub fn ExportOptions.rate(o: ExportOptions) -> u32 { if o.gif { std.num.min(o.fps, 20) } else { o.fps } }
+
+pub fn ExportOptions.size(o: ExportOptions, project: cue.Project) -> cue.AspectRatio {
+    let a = project.canvas_aspect()
+    let scale = o.short_side.to_f32() / std.num.min(a.w, a.h).to_f32().max(1.0)
+    cue.AspectRatio {
+        w: (scale * a.w.to_f32()).round().max(2.0).to_u32() & 0xFFFFFFFE,
+        h: (scale * a.h.to_f32()).round().max(2.0).to_u32() & 0xFFFFFFFE,
+    }
+}
+
+priv fn bytes_label(bytes: u64) -> str {
+    if bytes < 1000000 { "${bytes / 1000} KB" }
+    else if bytes < 1000000000 { "${bytes / 1000000}.${bytes / 100000 % 10} MB" }
+    else { "${bytes / 1000000000}.${bytes / 100000000 % 10} GB" }
+}
+
+pub fn ExportOptions.estimate(o: ExportOptions, size: cue.AspectRatio, duration: f64) -> u64 {
+    let pixels = size.w.to_f64() * size.h.to_f64() * o.rate().to_f64()
+    if o.gif { (pixels * duration * 0.1).to_u64() }
+    else { ((pixels * 0.22).floor() / 8.0 * duration).to_u64() }
+}
+
+fn Model.open_export(mut s: Model, clipboard: bool) {
+    s.playing = false
+    s.menu = false
+    s.export_options.clipboard = clipboard
+    if s.project.source.kind is .Recording { s.export_ui = .Settings }
+    else if clipboard { s.request = .Some(.Copy) }
+    else { s.request = .Some(.Export) }
+}
+
+fn Delivery.apply(action: Delivery, mut s: Model) {
+    if s.export_ui is .Closed { return }
+    if s.export_ui is .Running { .. } {
+        if action is .Stop { s.request = .Some(.CancelExport); s.export_ui = .Closed }
+        return
+    }
+    if !(s.export_ui is .Settings) && !(action is .Close) { return }
+    match action {
+        .Target(clipboard) => s.export_options.clipboard = clipboard
+        .Format(gif) => s.export_options.gif = gif
+        .Fps(fps) => s.export_options.fps = fps
+        .Resolution(side) => s.export_options.short_side = side
+        .Close => s.export_ui = .Closed
+        .Start => {
+            s.export_ui = .Closed
+            if s.export_options.clipboard { s.request = .Some(.Copy) } else { s.request = .Some(.Export) }
+        }
+        .Stop => {}
+    }
+}
+
+pub fn Model.export_progress(mut s: Model, camera: bool, done: u64, total: u64, bytes: u64, remaining: f64) {
+    s.export_ui = .Running { camera, done, total, bytes, remaining }
+}
+
+pub fn Model.export_done(mut s: Model) { s.export_ui = .Done }
+pub fn Model.export_failed(mut s: Model, message: str) { s.export_ui = .Failed(message.clone()) }
+
+priv fn settings(s: Model, mut v: ui.View<Msg>) {
+    let o = s.export_options
+    let size = o.size(s.project)
+    let estimate = bytes_label(o.estimate(size, s.duration()))
+    v.row("dest", ui.Box { gap: 6.0, align: .Center, justify: .Center }) { v =>
+        pill(mut v, "file", "File", !o.clipboard, .Delivery(.Target(false)))
+        pill(mut v, "clipboard", "Clipboard", o.clipboard, .Delivery(.Target(true)))
+    }
+    v.row("format", ui.Box { gap: 6.0, align: .Center }) { v =>
+        note(mut v, "Format")
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        pill(mut v, "mp4", "MP4", !o.gif, .Delivery(.Format(false)))
+        pill(mut v, "gif", "GIF", o.gif, .Delivery(.Format(true)))
+    }
+    v.row("rate", ui.Box { gap: 6.0, align: .Center }) { v =>
+        note(mut v, "Frame rate")
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        if o.gif { note(mut v, "${o.rate()} fps") }
+        else {
+            for fps in [24u32, 30, 60] { pill(mut v, "${fps}", "${fps} fps", o.fps == fps, .Delivery(.Fps(fps))) }
+        }
+    }
+    v.row("resolution", ui.Box { gap: 6.0, align: .Center }) { v =>
+        note(mut v, "Resolution")
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        for side in [480u32, 720, 1080, 2160] {
+            let label = if side == 2160 { "4K" } else { "${side}p" }
+            pill(mut v, label, label, side == o.short_side, .Delivery(.Resolution(side)))
+        }
+    }
+    v.text("summary", "${size.w} × ${size.h}     ·     ${fmt_time(s.duration())}     ·     ~${estimate}", type_of(mut v, dust(), 13.0, ui.FACE_TABULAR_MONO))
+    v.row("buttons", ui.Box { gap: 6.0, justify: .End }) { v =>
+        pill(mut v, "close", "Cancel", false, .Delivery(.Close))
+        pill(mut v, "go", if o.clipboard { "Copy to clipboard" } else { "Export to file" }, true, .Delivery(.Start))
+    }
+}
+
+priv fn vial(mut v: ui.View<Msg>, fraction: f32, w: f32) {
+    let level = ui.clamp01(v.spring("level", fraction, ui.motion.SETTLE))
+    v.stack("vial", ui.Box { w: .Fixed(w), h: .Fixed(42.0), style: v.style(ui.Style { bg: .Some(hue(0x3A0A14, 1.0)), radius: 21.0, clip_children: true }) }) { v =>
+        v.canvas("fill", ui.Size { w, h: 42.0 }) { mut g, _ =>
+            for i in 0..64 {
+                let q = i.to_f32() / 64.0
+                let roll = (q * 9.0 + level * 60.0).sin() * 4.0 * (1.0 - level) * level * 4.0
+                let top = 42.0 - level * 44.0 + roll
+                let x = (q + 0.5 / 64.0) * w
+                if top < 42.0 { g.line(pt(x, top.max(-2.0)), pt(x, 44.0), ui.canvas.StrokeStyle { width: w / 64.0 + 0.8, ink: blood() }) }
+            }
+        }
+        v.col("value", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            v.text("percent", "${(fraction * 100.0).to_u32()}%", type_of(mut v, bone(), 15.0, typeface.BOLD))
+        }
+    }
+}
+
+fn export_sheet(s: Model, mut v: ui.View<Msg>, amount: f32) {
+    let vp = v.vp()
+    let running = s.export_ui is .Running { .. }
+    if !running { v.key(.Escape, ui.Mods {}, .Delivery(.Close)) }
+    if s.export_ui is .Settings { v.key(.Enter, ui.Mods {}, .Delivery(.Start)) }
+    let shade = ui.Style { overlay: true, blocks_input: true, bg: .Some(hue(0x040102, amount * 0.66)) }
+    v.stack("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(shade) }) { v =>
+        let width = (vp.w - 32.0).min(490.0)
+        let height: f32 = if s.export_ui is .Settings { 370.0 } else { 226.0 }
+        let x = (vp.w - 88.0) * (1.0 - amount) + (vp.w - width) / 2.0 * amount
+        let y = 20.0 + ((vp.h - height) / 2.0 - 20.0) * amount
+        let style = ui.Style { clip_children: true, bg: .Some(plate()), radius: 18.0 + 6.0 * amount, border_w: 1.0, border: .Some(line()), shadow_blur: 32.0, shadow_alpha: 0.42, shadow_dy: 10.0 }
+        at(mut v, "sheet", x, y, 72.0 + amount * (width - 72.0), 32.0 + amount * (height - 32.0), v.style(style)) { v =>
+            if amount > 0.6 && !(s.export_ui is .Closed) {
+                v.col("content", ui.Box { w: .Fixed(width), h: .Fixed(height), gap: 16.0, pad: ui.Insets.all(26.0), justify: .SpaceBetween, style: v.style(ui.Style { opacity: ui.clamp01((amount - 0.6) * 2.5) }) }) { v =>
+                    let title = match s.export_ui {
+                        .Running { camera, .. } => if camera { "Finding you in the camera video" } else if s.export_options.clipboard { "Preparing clipboard copy" } else { "Exporting video" }
+                        .Failed(_) => "Export failed"
+                        .Done => if s.export_options.clipboard { "Copied to clipboard" } else { "Exported" }
+                        _ => "Export"
+                    }
+                    v.text("title", title, type_of(mut v, bone(), 22.0, typeface.BOLD))
+                    match s.export_ui {
+                        .Settings => settings(s, mut v)
+                        .Running { done, total, bytes, remaining, .. } => {
+                            vial(mut v, ui.clamp01(done.to_f32() / total.to_f32().max(1.0)), width - 52.0)
+                            v.row("progress", ui.Box { gap: 6.0, align: .Center, justify: .SpaceBetween }) { v =>
+                                note(mut v, "${bytes_label(bytes)}    ·    ${fmt_time(remaining)} left")
+                                pill(mut v, "stop", "Stop", false, .Delivery(.Stop))
+                            }
+                        }
+                        .Failed(message) => { note(mut v, message); pill(mut v, "close", "Close", false, .Delivery(.Close)) }
+                        .Done => { vial(mut v, 1.0, width - 52.0); pill(mut v, "done", "Done", true, .Delivery(.Close)) }
+                        .Closed => {}
+                    }
+                }
+            }
+        }
+    }
+}

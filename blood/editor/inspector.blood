@@ -87,7 +87,7 @@ fn Panel.title(p: Panel) -> str {
 }
 
 fn note(mut v: ui.View<Msg>, text: str) {
-    v.label_styled(text, type_of(mut v, dust(), 12.0, ui.FACE_MEDIUM))
+    v.label_styled(text, type_of(mut v, dust(), 12.0, typeface.MEDIUM))
 }
 
 fn zoom_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
@@ -129,7 +129,7 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
     v.scroll(s.panel.title(), ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
         v.col("controls", ui.Box { w: .Fixed(width), h: .Hug, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
             if s.menu { clip_menu(s, mut v) }
-            v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, ui.FACE_BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
+            v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, typeface.BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
             match s.panel {
                 .Zoom => zoom_controls(s, mut v, w)
                 .Background => {
@@ -159,8 +159,8 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                         pill(mut v, "chrome-${label}", label, s.project.appearance.browser.chrome == style, .Chrome(style))
                     }
                     sliders(s, mut v, [Param.BrowserSize], w)
-                    v.field("url", "URL", s.project.appearance.browser.url, ui.FieldSpec {}) { move value => .BrowserField { tab: false, value: move value } }
-                    v.field("tab", "Tab", s.project.appearance.browser.tab, ui.FieldSpec {}) { move value => .BrowserField { tab: true, value: move value } }
+                    v.field("url", "URL", s.project.appearance.browser.url, ui.FieldSpec { style: field_style(mut v) }) { move value => .BrowserField { tab: false, value: move value } }
+                    v.field("tab", "Tab", s.project.appearance.browser.tab, ui.FieldSpec { style: field_style(mut v) }) { move value => .BrowserField { tab: true, value: move value } }
                     shadow_controls(s, mut v, w)
                 }
                 .Cursor => {

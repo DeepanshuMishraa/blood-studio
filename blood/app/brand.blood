@@ -78,7 +78,7 @@ priv fn logotype(mut v: ui.View<Msg>, p: Palette) {
                 g.line(pt(x + h * 0.25, 17.0 - h), pt(x - h * 0.25, 17.0 + h), thread(4.4, shade))
             }
         }
-        v.text("title", "Blood Studio", type_of(mut v, p.text, 18.0, ui.FACE_BOLD))
+        v.text("title", "Blood Studio", type_of(mut v, p.text, 18.0, typeface.BOLD))
     }
 }
 
@@ -104,7 +104,7 @@ priv fn tool_button(mut v: ui.View<Msg>, p: Palette, key: str, mark: Mark, label
             let ink = if record { hue(fg) } else { ui.Color.mix_srgb(hue(p.muted), hue(fg), q) }
             glyph(mut v, mark, ink, progress)
             if !compact {
-                v.text("label", label, type_of(mut v, if mark is .Search { p.muted } else { fg }, 13.0, ui.FACE_SEMIBOLD))
+                v.text("label", label, type_of(mut v, if mark is .Search { p.muted } else { fg }, 13.0, typeface.SEMIBOLD))
                 if mark is .Search {
                     v.rect("space", ui.Box { w: .Fixed(8.0) })
                     v.row("key", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.075)), radius: 5.0 }) }) { v =>
