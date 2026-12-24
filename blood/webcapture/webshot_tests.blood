@@ -1,0 +1,97 @@
+namespace webcapture
+
+test "webshot rejects non-web URLs and unsafe dimensions before launching a browser" {
+    provide { std.sys.Host } {
+        for url in ["", "not a url", "file:///test", "javascript:alert(1)", "--version", "data:text/html,hello"] {
+            assert (try webshot(url, "test.png", 800, 600, false, false, false, false)).is_err()
+        }
+        assert (try webshot("https://example.invalid", "test.png", 0, 600, false, false, false, false)).is_err()
+        assert (try webshot("https://example.invalid", "test.png", 800, 15001, true, false, false, false)).is_err()
+    }
+}
+
+priv const FIXTURE: str = """
+    <!doctype html>
+    <link rel="icon" href="data:,">
+    <style>
+        body { margin:0; font: 48px/75px sans-serif; background:white; color:black; text-align:center; height:1200px; }
+        #theme:before { content:"LIGHT MODE"; }
+        @media(prefers-color-scheme: dark) { #theme:before { content:"DARK MODE"; } }
+        footer { position:absolute; top:1010px; width:100%; }
+    </style>
+    <div id="theme"></div>
+    <div id="chat-widget">LIVE CHAT</div>
+    <div id="onetrust-banner-sdk">COOKIE BANNER</div>
+    <footer></footer>
+    <script>
+        addEventListener("scroll", () => {
+            if (scrollY > 500) document.querySelector("footer").textContent = "SCROLL COMPLETE";
+        });
+    </script>
+    """
+
+priv fn serve(listener: std.os.Fd) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 20_000_000_000
+    let client = loop {
+        check_time(deadline)?
+        let accepted = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue
+            },
+            e => fail e
+        }
+        break accepted
+    }
+    defer std.sys.Net.close_quiet(move client)
+    let request = std.bytes.Bytes.new()
+    while !request.view_of().ends_with("\r\n\r\n") {
+        let next = request.len() + 1
+        receive(client, mut request, next, deadline)?
+    }
+    let response = std.bytes.Bytes.new()
+    response.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${FIXTURE.len()}\r\nConnection: close\r\n\r\n$FIXTURE")
+    send(client, response, deadline)?
+}
+
+priv fn fixture(out: str, full: bool, hide_chat: bool, hide_cookies: bool) -> (u32, u32)
+    needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, CaptureError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    scope {
+        let server = fork { serve(listener)? }
+        let result = try webshot("http://127.0.0.1:$port/", out, 800, 480, full, full, hide_chat, hide_cookies)
+        let served = std.tasks.Task.join(move server)
+        match move result {
+            .Err(e) => fail e,
+            .Ok(dimensions) => {
+                if served is .Err(e) { fail e }
+                dimensions
+            }
+        }
+    }
+}
+
+@tag("integration")
+test "Chromium viewport and full scroll preserve layout, theme, overlays and OCR text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("studio-fixture")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "capture test.png")
+        let (vw, vh) = fixture(path, false, false, true)?
+        assert vw == 800 && vh == 480
+        let viewport = ocr(path)?
+        assert viewport.contains("LIGHT MODE")
+        assert viewport.contains("LIVE CHAT")
+        assert !viewport.contains("COOKIE")
+        let (w, h) = fixture(path, true, true, false)?
+        assert w == 800 && h == 1200
+        let scroll = ocr(path)?
+        assert scroll.contains("DARK MODE")
+        assert !scroll.contains("CHAT")
+        assert scroll.contains("COOKIE BANNER")
+        assert scroll.contains("SCROLL COMPLETE")
+    }
+}
