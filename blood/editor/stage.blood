@@ -78,6 +78,16 @@ priv fn transport(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
+    if s.picker is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .CloseColor)
+        return
+    }
+    if s.panel is .Captions && s.captions.draft is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .Caption(.Cancel))
+        v.key(.Enter, ui.Mods { cmd: true }, .Caption(.Save))
+        v.key(.Enter, ui.Mods { ctrl: true }, .Caption(.Save))
+        return
+    }
     if s.menu {
         v.key(.Escape, ui.Mods {}, .Cancel)
         if s.sel is .Some(.Segment(_)) || s.sel is .Some(.Music(_)) { v.key(.Enter, ui.Mods {}, .Clip(.Custom)) }

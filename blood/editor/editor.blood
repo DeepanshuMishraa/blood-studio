@@ -24,6 +24,9 @@ pub enum Msg {
     CropDimension { width: bool, value: str }, Dismiss(u64)
     Host(Request), Clip(ClipAction), Menu, SpeedInput(str), Confirm(Confirmation), Accept, Cancel
     Song(ui.DragEvent), ShowTracks, Cut, NewZoom(f64), CutAt(f64), Length(f64)
+    Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
+    PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
+    Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit)
 }
 
 pub struct Model {
@@ -61,6 +64,13 @@ pub struct Model {
     pub song_grab: Option<SongGrab> = .None
     pub pair_duration: f64 = 0.0
     pub transcribing: bool = false
+    pub picker: Option<ColorTarget> = .None
+    pub hex: str = ""
+    pub wallpapers: Vec<ui.ImageId> = []
+    pub shadows: Vec<ui.ImageId> = []
+    pub movement: cue.MovementPreview = cue.MovementPreview.new()
+    pub elapsed: f64 = 0.0
+    pub captions: CaptionPanel = CaptionPanel {}
     ticking: bool = false
 }
 
@@ -223,6 +233,12 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
             }
         }
         .ZoomStep(delta) => s.project.zoom.scale = (s.project.zoom.scale + delta).clamp(0.5, 4.0)
+        .Look(change) => change.apply(mut s)
+        .Color(color) => { if s.picker is .Some(target) { target.write(mut s.project, color); s.hex = color.hex() } }
+        .BrowserField { tab, value } => {
+            if tab { s.project.appearance.browser.tab = value.clone() }
+            else { s.project.appearance.browser.url = value.clone() }
+        }
         .CropSave => {
             let .Some(c) = s.crop else { return }
             let r = c.rect
@@ -234,8 +250,15 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
         .Aspect(aspect) => s.project.appearance.aspect = aspect
         .Chrome(chrome) => s.project.appearance.browser.chrome = chrome
         .Voice(voice) => s.project.audio.voice = voice
-        .Template(t) => s.project.captions.style = t.style()
-        .Preset(p) => s.project.keys.style = p.style()
+        .Template(t) => { s.project.captions.style = t.style(); s.project.captions.visible = true }
+        .Preset(p) => {
+            let keep = s.project.keys.style
+            s.project.keys.style = cue.KeyStyle { position: keep.position, filter: keep.filter, ..p.style() }
+            s.project.keys.visible = true
+        }
+        .Pair(edit) => edit.apply(mut s)
+        .KeyLook(edit) => edit.apply(mut s.project.keys.style)
+        .CaptionLook(edit) => edit.apply(mut s)
         .Layout(l) => {
             if s.layer() is .Some(i) {
                 s.project.camera.clips[i].layout = l
@@ -277,6 +300,20 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy => s.request = .Some(.Copy)
         .Escape => { s.finish_text(); s.tool = .Select; s.sel = .None; s.stroke = .None; s.menu = false; s.cutting = false }
         .Host(r) => s.request = .Some(r)
+        .Caption(action) => s.caption_action(move action)
+        .PickColor(target) => { s.picker = .Some(target); s.hex = target.read(s.project).hex() }
+        .Hex(value) => {
+            s.hex = move value
+            if cue.Rgb.parse(s.hex) is .Some(color) { s.edit(.Color(color)) }
+        }
+        .CloseColor => s.picker = .None
+        .Position { target, at, kind } => {
+            if kind is .Cancel { s.dragging = false; return }
+            if !s.dragging || kind is .Start { s.history.snapshot(s.project) }
+            s.dragging = !(kind is .End)
+            target.write(mut s, at)
+            s.changed()
+        }
         .ShowTracks => s.tracks_open = !s.tracks_open
         .Cut => s.cutting = !s.cutting
         .NewZoom(t) => { let _ = s.add_zoom(t) }
@@ -340,7 +377,7 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             c.drag(e, s.project.source)
             s.crop = .Some(c)
         }
-        .Panel(panel) => { s.drawer = !s.drawer || s.panel != panel; s.panel = panel }
+        .Panel(panel) => { s.drawer = !s.drawer || s.panel != panel; s.panel = panel; s.picker = .None; s.menu = false }
         .Select(sel) => s.select(sel)
         .Side(side) => { if s.effect() is .Some(i) { s.side = side; s.park(i) } }
         .Play => {
@@ -350,6 +387,7 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Tick => {
             s.ticking = false
+            s.elapsed += 0.016
             if s.playing {
                 let t = s.playhead + 0.016
                 s.seek(t)
@@ -380,7 +418,9 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AddZoom => { let t = s.playhead; let _ = s.add_zoom(t) }
         other => s.edit(other)
     }
-    if s.playing && !s.ticking { s.ticking = true; cmds.after(std.time.millis(16), .Tick) }
+    if s.drawer && s.panel is .Cursor { s.movement.sync(s.project.cursor) }
+    let animate = s.drawer && (s.panel is .Cursor || s.panel is .Captions || s.panel is .Keys)
+    if (s.playing || animate) && !s.ticking { s.ticking = true; cmds.after(std.time.millis(16), .Tick) }
     if s.generation != generation { cmds.after(std.time.millis(2800), .Dismiss(s.generation)) }
 }
 
