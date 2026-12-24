@@ -1,0 +1,271 @@
+namespace media
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct DisplayInfo {
+    pub id: u32
+    pub width: f32
+    pub height: f32
+    pub x: f32
+    pub y: f32
+    pub scale: f32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeviceInfo { pub id: str, pub name: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Devices {
+    pub displays: Vec<DisplayInfo>
+    pub cameras: Vec<DeviceInfo>
+    pub mics: Vec<DeviceInfo>
+}
+
+@derive(Eq, Show)
+pub enum Target {
+    Display(u32)
+    Window(u32)
+    Area { display: u32, x: f32, y: f32, w: f32, h: f32 }
+    Phone(str)
+}
+
+pub fn Target.primary(devices: Devices) -> Target {
+    if devices.displays.is_empty() { .Display(0) } else { .Display(devices.displays[0].id) }
+}
+
+pub fn Target.framing(t: Target) -> cue.Framing {
+    match t {
+        .Display(_) => .Bare
+        .Phone(_) => .Phone
+        _ => .Framed
+    }
+}
+
+priv fn coord(x: f32) -> str {
+    let s = "$x"
+    std.text.strip_suffix(s, ".0") ?? s.clone()
+}
+
+pub fn Target.spec(t: Target) -> str {
+    match t {
+        .Display(id) => "display:$id"
+        .Window(id) => "window:$id"
+        .Phone(id) => "phone:$id"
+        .Area { display, x, y, w, h } => "area:$display:${coord(x)}:${coord(y)}:${coord(w)}:${coord(h)}"
+    }
+}
+
+pub fn helper_path() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("CUE_HELPER") is .Some(path) { return path.clone() }
+    let win = std.os.target() is .Windows
+    let name = if win { "cue-helper.exe" } else { "cue-helper" }
+    let sep = if win { "\\" } else { "/" }
+    let exe = std.sys.Process.self_path() ?? ""
+    if (try std.text.rsplit_once(exe, sep)) is .Ok(parts) { return "${parts.before}$sep$name" }
+    name
+}
+
+@derive(std.Json)
+priv struct Event {
+    event: str = ""
+    id: u64 = 0
+    message: str = "unknown helper error"
+    width: u32 = 0
+    height: u32 = 0
+    text: str = ""
+    frames: Option<u64> = .None
+    excluded_apps: Option<u64> = .None
+}
+
+priv fn Event.check(move e: Event) -> Event fails { MediaError } {
+    if e.event == "error" { fail MediaError.Helper(move e.message) }
+    move e
+}
+
+priv fn last_event(text: str) -> Event fails { MediaError } {
+    let last: Option<Event> = .None
+    for line in std.text.lines(text) {
+        if (try std.json.decode<Event>(line)) is .Ok(e) {
+            last = .Some(Event.check(e.clone())?)
+        }
+    }
+    match move last {
+        .Some(e) => move e
+        .None => fail MediaError.Helper("The capture helper produced no output.")
+    }
+}
+
+pub fn list_devices() -> Devices needs { std.sys.Env, std.sys.Process } fails { MediaError } {
+    let out = output(command(helper_path(), ["list"]))?
+    let _ = last_event(out.stdout)?
+    let lines = std.text.lines(out.stdout)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if (try std.json.decode<Devices>(lines[i])) is .Ok(d) { return d.clone() }
+    }
+    fail MediaError.Helper("Unexpected helper output: missing device list")
+}
+
+@derive(Copy, Eq, Show)
+pub struct WebOptions {
+    pub width: u32
+    pub height: u32
+    pub full_page: bool
+    pub dark: bool
+    pub hide_chat: bool
+    pub hide_cookies: bool
+}
+
+pub fn webshot(url: str, out: str, opt: WebOptions) -> (u32, u32) needs { std.sys.Env, std.sys.Process } fails { MediaError } {
+    let args: Vec<str> = ["webshot", "--url", url.clone(), "--out", out.clone(), "--width", "${opt.width}", "--height", "${opt.height}"]
+    if opt.full_page { args.push("--full") }
+    if opt.dark { args.push("--dark") }
+    if opt.hide_chat { args.push("--hide-chat") }
+    if opt.hide_cookies { args.push("--hide-cookies") }
+    let event = last_event(output(command(helper_path(), move args))?.stdout)?
+    (event.width, event.height)
+}
+
+priv struct Lines {
+    child: std.sys.IoChild
+    buf: std.bytes.Bytes
+    scanned: u64 = 0
+}
+
+priv fn start_lines(path: str, move args: Vec<str>) -> Lines needs { std.sys.Process } fails { MediaError } {
+    Lines { child: spawn(command(path, move args), true)?, buf: std.bytes.Bytes.new() }
+}
+
+priv fn next_line(mut lines: Lines, deadline: u64) -> Option<str> needs { std.sys.Clock } fails { std.sys.IoError } {
+    while true {
+        let n = lines.buf.len()
+        while lines.scanned < n {
+            let at = lines.scanned
+            lines.scanned += 1
+            if lines.buf.byte(at) == '\n' {
+                let text = lines.buf.to_str_range(0, at) ?? ""
+                lines.buf.consume(at + 1)
+                lines.scanned = 0
+                return .Some(text)
+            }
+        }
+        let now = std.sys.Clock.now()
+        let left = if deadline > now { deadline - now } else { 0u64 }
+        if lines.child.read_stdout_within(mut lines.buf, left)? == 0 {
+            if n == 0 { return .None }
+            let text = lines.buf.to_str() ?? ""
+            lines.buf.clear()
+            lines.scanned = 0
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+pub struct ShotService {
+    priv path: str
+    priv lines: Option<Lines> = .None
+    priv next_id: u64 = 1
+}
+
+pub fn ShotService.new() -> ShotService needs { std.sys.Env, std.sys.Process } { ShotService { path: helper_path() } }
+
+pub fn ShotService.close(move s: ShotService) needs { std.sys.Process } {
+    let current = move s.lines
+    retire(move current)
+}
+
+priv fn Lines.close(move lines: Lines) needs { std.sys.Process } { std.sys.IoChild.abort(move lines.child) }
+
+priv fn retire(move current: Option<Lines>) needs { std.sys.Process } {
+    match move current {
+        .Some(lines) => Lines.close(move lines)
+        .None => ()
+    }
+}
+
+priv fn ShotService.take(mut s: ShotService) -> Lines needs { std.sys.Process } fails { MediaError } {
+    match move std.mem.replace(mut s.lines, .None) {
+        .Some(lines) => move lines
+        .None => start_lines(s.path, ["serve"])?
+    }
+}
+
+pub fn ShotService.warm_screenshots(mut s: ShotService) needs { std.sys.Process } {
+    match move (try s.take()) {
+        .Ok(lines) => {
+            if (try lines.child.write_all("{\"cmd\":\"warm\"}\n")) is .Ok {
+                retire(std.mem.replace(mut s.lines, .Some(move lines)))
+            } else {
+                std.sys.IoChild.abort(move lines.child)
+            }
+        }
+        .Err(_) => ()
+    }
+}
+
+priv const SECOND: u64 = 1000000000
+
+priv fn exchange(mut lines: Lines, request: str, id: u64, seconds: u64) -> Event needs { std.sys.Clock } fails { std.sys.IoError } {
+    lines.child.write_all(request)?
+    let deadline = std.sys.Clock.now() + seconds * SECOND
+    while std.sys.Clock.now() < deadline {
+        let line = next_line(mut lines, deadline)?
+        if line is .Some(text) {
+            if (try std.json.decode<Event>(text)) is .Ok(e) && e.id == id { return e.clone() }
+        } else { fail std.sys.io(.BrokenPipe, "screenshot service exited") }
+    }
+    fail std.sys.io(.TimedOut, "cue-helper")
+}
+
+priv fn ShotService.capture(mut s: ShotService, target: Target, out: str, ocr: bool) -> Event needs { std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let cmd = if ocr { "ocr" } else { "screenshot" }
+    let seconds = if ocr { 45u64 } else { 30u64 }
+    let spec = target.spec()
+    if ocr || !(target is .Phone) {
+        match move (try s.take()) {
+            .Ok(lines) => {
+                let id = s.next_id
+                s.next_id += 1
+                let req = "{\"cmd\":\"$cmd\",\"id\":$id,\"target\":${std.json.encode(spec)}"
+                if !ocr { req.push(",\"out\":${std.json.encode(out)}") }
+                req.push("}\n")
+                match move (try exchange(mut lines, req, id, seconds)) {
+                    .Ok(e) => {
+                        retire(std.mem.replace(mut s.lines, .Some(move lines)))
+                        return Event.check(move e)?
+                    }
+                    .Err(_) => std.sys.IoChild.abort(move lines.child)
+                }
+            }
+            .Err(_) => ()
+        }
+    }
+    let args: Vec<str> = [cmd.clone(), "--target", spec]
+    if !ocr { args.append_cloned(["--out", out.clone()]) }
+    let once = command(s.path, move args)
+    once.timeout_ns = seconds * SECOND
+    last_event(output(once)?.stdout)?
+}
+
+pub fn ShotService.screenshot(mut s: ShotService, target: Target, out: str) -> (u32, u32) needs { std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let e = s.capture(target, out, false)?
+    (e.width, e.height)
+}
+
+pub fn ShotService.recognize_text(mut s: ShotService, target: Target) -> str needs { std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let e = s.capture(target, "", true)?
+    move e.text
+}
+
+pub fn screenshot(target: Target, out: str) -> (u32, u32) needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let s = ShotService.new()
+    defer ShotService.close(move s)
+    s.screenshot(target, out)?
+}
+
+pub fn recognize_text(target: Target) -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { MediaError } {
+    let s = ShotService.new()
+    defer ShotService.close(move s)
+    s.recognize_text(target)?
+}
