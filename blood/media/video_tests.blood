@@ -1,0 +1,61 @@
+namespace media
+
+test "colorimetry mirrors ffmpeg defaults" {
+    assert Colorimetry.from_stream("yuv420p", "bt709", "tv") == .Some(.Bt709)
+    assert Colorimetry.from_stream("yuv420p", "unknown", "tv") == .Some(.Bt601)
+    assert Colorimetry.from_stream("yuv420p", "bt709", "pc") == .None
+    assert Colorimetry.from_stream("yuv420p10le", "bt709", "tv") == .None
+    assert Colorimetry.from_stream("yuv420p", "bt2020nc", "tv") == .None
+}
+
+priv fn difference(a: u8, b: u8) -> u64 {
+    if a > b { (a - b).to_u64() } else { (b - a).to_u64() }
+}
+
+test "RGBA to YUV420 round trips through BT709" {
+    let colors: Vec<u8> = [255, 0, 0, 0, 255, 0, 0, 0, 255, 30, 140, 220, 255, 255, 255, 0, 0, 0, 128, 64, 200, 250, 200, 20]
+    let rgba = Vec.filled(8 * 4 * 4, 255u8)
+    for y in 0..4 {
+        for x in 0..8 {
+            for k in 0..3 { rgba[(y * 8 + x) * 4 + k] = colors[((y / 2) * 4 + x / 2) * 3 + k] }
+        }
+    }
+    let yuv = rgba_to_yuv420(rgba, 8, 4)
+    let back = yuv420_to_rgba(yuv, 8, 4, .Bt709)
+    for i in 0..rgba.len() { assert difference(rgba[i], back[i]) <= 3 }
+}
+
+priv fn compare(path: str, tagged: bool) needs { std.sys.Process } fails { MediaError } {
+    let args: Vec<str> = ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]
+    if tagged { args.append_cloned(["-colorspace", "bt709", "-color_range", "tv"]) }
+    args.push(path.clone())
+    let result = output(command("ffmpeg", move args))?
+    assert result.status == .Code { code: 0 }
+    let info = probe(path)?
+    assert info.width == 320 && info.height == 240 && info.fps == 30.0 && info.duration == 1.0
+    assert audio_stream_count(path) == 0 && !is_rotated(path)
+    let colors = match info.colorimetry { .Some(c) => c, .None => fail MediaError.Probe("no color metadata") }
+    let reader = VideoReader.open(path, 0.3, 320, 240, 30.0, .Yuv420 { colors, hardware: false })?
+    let first = reader.read()
+    let next = reader.read().unwrap_or([])
+    VideoReader.close(move reader)
+    let ours = first.unwrap_or([])
+    let theirs = frame_at(path, 0.3, 320, 240).unwrap_or([])
+    assert ours.len() == 320 * 240 * 4 && theirs.len() == ours.len()
+    assert next.len() == ours.len() && next != ours
+    let diff = 0u64
+    for i in 0..ours.len() { diff += difference(ours[i], theirs[i]) }
+    assert diff < ours.len()
+}
+
+test "YUV transport matches ffmpeg RGBA, tagged and plain" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        if (try output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let path = "${std.sys.temp_dir()}/studio-yuv-${std.sys.Process.pid()}.mkv"
+        for tagged in [true, false] {
+            let r = try compare(path, tagged)
+            std.sys.Fs.remove(path)?
+            assert r is .Ok
+        }
+    }
+}
