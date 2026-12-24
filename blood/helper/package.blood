@@ -40,7 +40,11 @@ Package {
             "maxFrameRate", "lockForConfiguration:", "setActiveVideoMinFrameDuration:", "setActiveVideoMaxFrameDuration:",
             "unlockForConfiguration", "startRunning", "stopRunning", "synchronizationClock",
             "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
-            "pixelBufferPool", "appendPixelBuffer:withPresentationTime:", "setPreviewWhilePaused:", "bytes"]
+            "pixelBufferPool", "appendPixelBuffer:withPresentationTime:", "setPreviewWhilePaused:", "bytes",
+            "URLAssetWithURL:options:", "tracksWithMediaType:", "assetReaderWithAsset:error:",
+            "assetReaderTrackOutputWithTrack:outputSettings:", "startReading", "copyNextSampleBuffer",
+            "nominalFrameRate", "naturalSize", "setQualityLevel:", "setOutputPixelFormat:",
+            "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]
