@@ -1,0 +1,33 @@
+namespace desktop
+
+test "the primary X11 monitor comes first even when physically on the right" {
+    let list = monitors("Monitors: 2\n 0: +DP-1 1600/344x900/194-1600+100 DP-1\n 1: +*eDP-1 1920/340x1080/190+0+0 eDP-1\n")
+    assert list.len() == 2
+    assert list[0].name == "eDP-1" && list[0].pixels() == (1920, 1080)
+    assert list[1].frame.x == -1600.0 && list[1].frame.y == 100.0
+    assert x_pointer("X=-123\nY=20\nSCREEN=0\n") == (-123.0, 20.0)
+}
+
+test "X11 stacking order excludes tiny windows and the process itself" {
+    let rows = "0x1 0 10 1 1 80 90 ex.Editor host text\n0x2 0 11 1 1 180 100 br.Browser host title\n0x3 0 12 1 1 2 30 x.x host small\n0x4 0 13 1 1 300 600 app.App host self\n"
+    let list = x_windows(rows, "_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0x2, 0x1, 0x4, 0x3", 13)
+    assert list.len() == 2
+    assert list[0].id == 1 && list[0].app == "Editor"
+    assert list[1].id == 2 && list[1].pid == 11
+}
+
+test "clipboard file URIs cannot inject a second item" {
+    assert file_uri("/tmp/a b#c\nd.png") == "file:///tmp/a%20b%23c%0Ad.png\r\n"
+}
+
+@target(os: "linux")
+test "live desktop queries work with or without an X server" {
+    provide { std.sys.Host, System } {
+        let all = core.Screen.all()
+        for s in all { assert s.frame.w > 0.0 && s.frame.h > 0.0 }
+        let p = core.pointer()
+        assert p.0.is_finite() && p.1.is_finite()
+        for w in core.windows() { assert w.frame.w >= 80.0 && w.frame.h >= 60.0 }
+        assert core.app_icon_png(-1, 24.0).is_none()
+    }
+}

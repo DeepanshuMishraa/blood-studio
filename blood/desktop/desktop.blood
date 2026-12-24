@@ -1,0 +1,110 @@
+namespace desktop
+
+pub bundle System = { Mac, Win, Live }
+
+pub layer Live(): core.Desktop needs { Mac, Win, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let sounds: Mutex<Vec<Obj>> = Mutex.new<Vec<Obj>>([])
+    defer finish_sounds(move sounds)
+    let players: Mutex<Vec<std.sys.IoChild>> = new_players()
+    defer stop_players(move players)
+
+    fn displays() -> Vec<core.Screen> {
+        if std.os.target() is .MacOs { return mac_displays() }
+        if std.os.target() is .Windows { return win_displays() }
+        monitors(output("xrandr", ["--listmonitors"]))
+    }
+    fn pointer() -> (f32, f32) {
+        if std.os.target() is .MacOs { return mac_pointer() }
+        if std.os.target() is .Windows { return win_pointer() }
+        x_pointer(output("xdotool", ["getmouselocation", "--shell"]))
+    }
+    fn windows() -> Vec<core.WindowInfo> {
+        let me = std.sys.Process.pid().to_i32()
+        if std.os.target() is .MacOs { return mac_windows(me) }
+        if std.os.target() is .Windows { return win_windows(me) }
+        x_windows(output("wmctrl", ["-lpGx"]), output("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"]), me)
+    }
+    fn raise(pid: i32, id: u32) {
+        if std.os.target() is .MacOs { mac_raise(pid); return }
+        if std.os.target() is .Windows { let _ = Win.activate(id.to_u64()); return }
+        let _ = output("xdotool", ["windowactivate", "$id"])
+    }
+    fn icon(pid: i32, side: f64) -> Option<Vec<u8>> {
+        if side <= 0.0 || !side.is_finite() { return .None }
+        if std.os.target() is .MacOs { return mac_icon(pid, side) }
+        let pixels = (side * 2.0).round().clamp(1.0, 4096.0).to_u32()
+        if std.os.target() is .Windows { return win_icon(pid, pixels) }
+        x_icon(pid, pixels)
+    }
+    fn copy_item(item: core.ClipboardItem) -> bool {
+        if std.os.target() is .MacOs { return mac_copy(item) }
+        if std.os.target() is .Windows { return win_copy(item) }
+        linux_copy(item)
+    }
+    fn play(file: str, volume: f32) {
+        let path = std.path.join_in(std.path.host_flavor(), gfx.Resources.dir(), "sounds/$file")
+        if !(std.sys.Fs.exists(path) ?? false) {
+            std.sys.Stdio.eprintln("Sound $path is missing; nothing played.")
+            return
+        }
+        if std.os.target() is .MacOs { mac_play(sounds, path, volume); return }
+        play_external(players, path, volume)
+    }
+}
+
+priv fn command(program: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 5000000000
+    cmd
+}
+
+priv fn output(program: str, move args: Vec<str>) -> str needs { std.sys.Process } {
+    let .Ok(out) = try std.sys.Process.run_status(command(program, move args)) else { return "" }
+    if out.status is .Code(0) { move out.stdout } else { "" }
+}
+
+priv fn png_output(cmd: std.sys.Command) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let out = (try std.sys.run_bytes(cmd, 16777216)).ok()?
+    if out.status is .Code(0) && !out.truncated && !out.stdout.is_empty() { return .Some(move out.stdout) }
+    .None
+}
+
+priv fn pipe(cmd: std.sys.Command, data: [u8]) -> bool needs { std.sys.Process } {
+    let .Ok(process) = try std.sys.spawn_stdin(cmd) else { return false }
+    if (try process.write_all(data)).is_err() {
+        std.sys.PipeChild.abort(move process)
+        return false
+    }
+    (try std.sys.PipeChild.close_exit(move process)) is .Ok(.Code(0))
+}
+
+priv fn new_players() -> Mutex<Vec<std.sys.IoChild>> {
+    Mutex.new(Vec.new_linear<std.sys.IoChild>())
+}
+
+priv fn stop_players(move active: Mutex<Vec<std.sys.IoChild>>) needs { std.sys.Process } {
+    let players = Mutex.into_inner(move active)
+    players.drain_with { move process => std.sys.IoChild.abort(move process) }
+}
+
+priv fn play_external(active: Mutex<Vec<std.sys.IoChild>>, path: str, volume: f32) needs { std.sys.Process, std.sys.Stdio } {
+    let level = (volume * 100.0).round().to_u32()
+    let cmd = command("ffplay", ["-nostats", "-loglevel", "error", "-nodisp", "-autoexit", "-volume", "$level", path.clone()])
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = .Null
+    opts.stderr = .Null
+    let .Ok(process) = try std.sys.spawn_io(cmd, opts) else {
+        std.sys.Stdio.eprintln("Could not play $path. Install ffplay to enable sound effects.")
+        return
+    }
+    active.with { players =>
+        let previous = std.mem.replace(mut players, Vec.new_linear<std.sys.IoChild>())
+        previous.drain_with { move child =>
+            if (try child.try_wait()) is .Ok(.None) { players.push_linear(move child) }
+            else { std.sys.IoChild.abort(move child) }
+        }
+        players.push_linear(move process)
+    }
+}
