@@ -25,6 +25,13 @@ coordinates. `window:ID` asks for one window; Wayland does not allow the
 caller to force a specific window by ID. The chooser is authoritative. No
 X11 fallback is attempted on denial or failure.
 
+The native completion callback receives a generation-checked `std.hot` token,
+not a pointer to the request. Timeout retires that token, so a late callback
+cannot retain a result or reach another request's slot. Teardown drains
+queued GLib work before releasing the private context. GLib tasks hold their
+own context references; `RTLD_NODELETE` keeps native code mapped even after
+the caller releases its library handle.
+
 Linux runtime requirements: a desktop session bus, `xdg-desktop-portal`
 with a ScreenCast backend for the compositor, libportal with
 `xdp_portal_initable_new`, PipeWire, and GStreamer 1.x. On Ubuntu 24.04 the

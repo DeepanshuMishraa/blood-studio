@@ -57,12 +57,16 @@ priv struct Pending {
     priv result: u64 = 0
 }
 
+priv fn deliver(data: u64, result: u64, retain: (u64, u64) -> u64) {
+    let _ = std.hot.try_with_box_mut<Pending, ()>(data, { mut slot =>
+        if slot.result == 0 { slot.result = retain(slot.retain, result) }
+    })
+}
+
 @target(os: "linux")
 @c_fn("cue_portal_ready")
 priv fn ready(_source: u64, result: u64, data: u64) {
     provide { std.Unsafe } { provide { Native } {
-        let _ = std.hot.try_with_box_mut<Pending, ()>(data, { mut slot =>
-            slot.result = Native.get(slot.retain, result)
-        })
+        deliver(data, result, { retain, value => Native.get(retain, value) })
     } }
 }
