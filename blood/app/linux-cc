@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -eu
+cc=${CLANG:-clang-19}
+for arg; do
+    case "$arg" in
+        */linux/*_linux.c)
+            # Blood 0.0.22 forbids inline assembly in external packages. Opt out of
+            # ui_linux.h's ELF autolink directives and link those libraries below.
+            exec "$cc" -U__ELF__ "$@" ;;
+    esac
+done
+for arg; do
+    case "$arg" in
+        -c|-E|--version|-S) exec "$cc" "$@" ;;
+    esac
+done
+libs=(-lwgpu_native -lfontconfig -lharfbuzz -lfreetype -lwayland-client -lxkbcommon -lxcb)
+if pkg-config --exists xcb-randr; then libs+=(-lxcb-randr); fi
+if pkg-config --exists dbus-1; then libs+=(-ldbus-1); fi
+exec "$cc" -L/usr/local/lib -Wl,--push-state,--no-as-needed "${libs[@]}" -Wl,--pop-state "$@"
