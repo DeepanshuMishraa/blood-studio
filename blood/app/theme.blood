@@ -31,6 +31,48 @@ priv fn mix(a: f32, b: f32, q: f32) -> f32 { a + (b - a) * q }
 priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
 priv fn thread(w: f32, c: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: w, ink: c, caps: ui.CAP_ROUND } }
 
+priv fn switch_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: .Fixed(38.0) }) { v =>
+        let l = v.spring("l", if on { 17.0 } else { 3.0 }, LEFT_EDGE)
+        let r = v.spring("r", if on { 35.0 } else { 21.0 }, RIGHT_EDGE)
+        let k = v.spring("k", if on { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        v.row("r", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("n", label, type_of(mut v, p.text, 14.0))
+            v.stack("sw", ui.Box { w: .Fixed(38.0), h: .Fixed(24.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.mix_srgb(hue(p.key), hue(p.signal), ui.clamp01(k))) }) }) { v =>
+                at(mut v, "th", l, 3.0, r - l, 18.0, v.style(ui.Style { radius: 9.0, bg: .Some(hue(0xffffff)) })) { _ => {} }
+            }
+        }
+        bare(mut v, "toggle", label, move msg)
+        v.describe_switch(on)
+    }
+}
+
+priv fn slider(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: f32, w: f32, send: f32 -> Msg) {
+    v.col(key, ui.Box { w: .Fixed(w), gap: 8.0 }) { v =>
+        let x = v.spring("x", value, ui.motion.POP).clamp(0.0, 1.0)
+        let lag = v.spring("lag", value, TAIL)
+        v.row("cap", ui.Box { justify: .SpaceBetween }) { v =>
+            v.text("label", label, type_of(mut v, p.muted))
+            v.text("value", "${(value * 100.0).round().to_u64()}%", type_of(mut v, p.text, 13.0, ui.FACE_TABULAR_MONO))
+        }
+        v.stack("track", ui.Box { h: .Fixed(26.0) }) { v =>
+            v.canvas("cord", ui.Size { w, h: 26.0 }) { g, _ =>
+                let head = 9.0 + x * (w - 18.0)
+                let sag = ((x - lag) * 90.0).clamp(-9.0, 9.0)
+                g.line(pt(9.0, 13.0), pt(w - 9.0, 13.0), thread(4.0, hue(p.text, 0.10)))
+                g.quad_bezier(pt(9.0, 13.0), pt((9.0 + head) / 2.0, 13.0 + sag * 2.0), pt(head, 13.0), thread(4.0, hue(p.signal)))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(18.0, hue(p.text)))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(6.0, hue(p.signal)))
+            }
+            bare(mut v, "drag", label, send(value))
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { return .None }
+                .Some(send(ui.clamp01((ev.x - ev.rect.x - 9.0) / (ev.rect.w - 18.0))))
+            }
+        }
+    }
+}
+
 priv fn type_of(mut v: ui.View<Msg>, color: u32, size: f32 = 13.0, face: u8 = ui.FACE_MEDIUM) -> ui.StyleId {
     v.style(ui.Style { color: .Some(hue(color)), font: ui.Font.sized(size, face) })
 }
