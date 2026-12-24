@@ -1,0 +1,147 @@
+namespace render
+
+pub fn Renderer.key_sample(r: Renderer, style: cue.KeyStyle, w: u32, h: u32) -> Option<gfx.Pixmap> {
+    let pm = gfx.Pixmap.new(w, h)?
+    let caps: Vec<str> = if style.layout == .Separate { ["⌘", "K"] } else { ["⌘ K"] }
+    let st = style
+    st.size = 0.5 * 1080.0 / 1.9
+    st.position = cue.V2 { x: 0.5, y: 0.5 }
+    let group = cue.Shown { caps, start: 0.0, end: 10.0, enter: 0.0, held: 0.0 }
+    r.fonts.with { fonts => draw_shown(mut pm, fonts, st, group, 5.0) }
+    .Some(pm)
+}
+
+pub fn draw_shown(mut canvas: gfx.Pixmap, fonts: gfx.Fonts, style: cue.KeyStyle, group: cue.Shown, time: f64) {
+    let .Some(font) = regular(fonts) else { return }
+    let (cw, ch) = (canvas.w.to_f32(), canvas.h.to_f32())
+    let k = cw.min(ch) / 1080.0
+    let size = style.size * k
+    let cap_h = size * 1.9
+    let motion = cap_motion(style, group.enter, group.held, group.end, time, cap_h)
+    if motion.alpha <= 0.0 { return }
+    let gap = size * 0.3
+    let pad = size * 0.55
+    let margin = (cap_h * 0.6).ceil()
+    let rects: Vec<gfx.R> = []
+    let x = margin
+    let row_w: f32 = 0.0
+    for label in group.caps {
+        let w = (run_width(fonts, font, label, glyph_size(label, size)) + pad * 2.0).max(cap_h)
+        rects.push(gfx.R.new(x, margin, w, cap_h))
+        x += w + gap
+        row_w += w
+    }
+    row_w += gap * rects.len().saturating_sub(1).to_f32()
+    let (lw, lh) = ((row_w + margin * 2.0).ceil(), (cap_h + margin * 2.0).ceil())
+    let .Some(layer) = gfx.Pixmap.new(lw.to_u32(), lh.to_u32()) else { return }
+    let cx = (style.position.x * cw).clamp(row_w / 2.0, (cw - row_w / 2.0).max(row_w / 2.0))
+    let cy = (style.position.y * ch).clamp(cap_h / 2.0, (ch - cap_h / 2.0).max(cap_h / 2.0))
+    let radius = cap_h * 0.24
+    let c = key_colors(style.tone)
+    if style.finish != .Outline { key_shadow(mut layer, rects, radius, cap_h, style.tone) }
+    if style.finish == .Glass { frost(mut layer, canvas, (cx - lw / 2.0, cy - lh / 2.0), rects, radius, size) }
+    for i in 0..rects.len() {
+        let face = draw_key(mut layer, rects[i], radius, style.finish, motion.pressed, c, k)
+        let ink = if style.finish == .Glass || style.finish == .Outline { c.on_clear } else { c.text }
+        let label = group.caps[i]
+        label_centered(mut layer, fonts, font, label, face, glyph_size(label, size), ink)
+    }
+    let xf = gfx.Transform.from_translate(cx, cy + motion.lift).pre_scale(motion.scale, motion.scale).pre_translate(-lw / 2.0, -lh / 2.0)
+    canvas.draw_pixmap(0, 0, layer, gfx.PixmapPaint { opacity: motion.alpha, quality: .Bilinear }, xf, .None)
+}
+
+priv fn key_shadow(mut layer: gfx.Pixmap, rects: [gfx.R], radius: f32, h: f32, tone: cue.Tone) {
+    let .Some(sh) = gfx.Pixmap.new(layer.w, layer.h) else { return }
+    for r in rects {
+        let shape = gfx.R.new(r.x + h * 0.04, r.y + h * 0.1, r.w - h * 0.08, r.h)
+        gfx.fill_rounded(mut sh, shape, radius, gfx.paint_color(gfx.Color.BLACK), .None)
+    }
+    gfx.blur(mut sh, h * 0.16)
+    stamp(mut layer, sh, 0, 0, if tone == .Light { 0.28 } else { 0.5 }, .None)
+}
+
+priv fn frost(mut layer: gfx.Pixmap, canvas: gfx.Pixmap, origin: (f32, f32), rects: [gfx.R], radius: f32, size: f32) {
+    let .Some(back) = gfx.Pixmap.new(layer.w, layer.h) else { return }
+    stamp(mut back, canvas, (-origin.0).round().to_i32(), (-origin.1).round().to_i32(), 1.0, .None)
+    gfx.blur(mut back, (size * 0.45).max(2.0))
+    let .Some(mask) = gfx.Mask.new(layer.w, layer.h) else { return }
+    for r in rects {
+        if gfx.rounded_rect_path(r, radius) is .Some(path) { mask.fill_path(path, .Winding, true, gfx.Transform.identity()) }
+    }
+    stamp(mut layer, back, 0, 0, 1.0, .Some(mask))
+}
+
+priv fn vertical(rect: gfx.R, top: gfx.Color, bottom: gfx.Color, end: f32) -> gfx.Paint {
+    let stops: Vec<gfx.GradientStop> = [gfx.GradientStop.new(0.0, top), gfx.GradientStop.new(end, bottom)]
+    let start = gfx.Point.from_xy(rect.x, rect.y)
+    let finish = gfx.Point.from_xy(rect.x, rect.y + rect.h)
+    gfx.Paint { shader: gfx.linear_gradient(start, finish, move stops) ?? gfx.Shader.SolidColor(top) }
+}
+
+priv fn rim(mut layer: gfx.Pixmap, path: gfx.Path, rect: gfx.R, strength: f32, k: f32) {
+    let paint = vertical(rect, gfx.color(cue.WHITE, strength.min(1.0)), gfx.color(cue.WHITE, 0.0), 0.45)
+    layer.stroke_path(path, paint, gfx.Stroke { width: (1.2 * k).max(1.0) }, gfx.Transform.identity(), .None)
+}
+
+priv fn draw_key(mut layer: gfx.Pixmap, rect: gfx.R, radius: f32, finish: cue.Finish, pressed: f32, c: Colors, k: f32) -> gfx.R {
+    match finish {
+        .Keycap => {
+            let lip = rect.h * 0.09
+            let sink = lip * 0.75 * pressed
+            gfx.fill_rounded(mut layer, rect, radius, gfx.paint_color(gfx.color(c.lip, 1.0)), .None)
+            let inset = rect.h * 0.025
+            let face = gfx.R.new(rect.x + inset, rect.y + sink, rect.w - inset * 2.0, rect.h - lip)
+            let fr = radius * 0.92
+            if gfx.rounded_rect_path(face, fr) is .Some(path) {
+                let fill = vertical(face, gfx.color(c.high, 1.0), gfx.color(c.low, 1.0), 1.0)
+                layer.fill_path(path, fill, .Winding, gfx.Transform.identity(), .None)
+                let top = gfx.R.new(face.x, face.y, face.w, face.h * 0.55)
+                let gloss = vertical(top, gfx.color(cue.WHITE, c.gloss), gfx.color(cue.WHITE, 0.0), 1.0)
+                gfx.fill_rounded(mut layer, top, fr, gloss, .None)
+                rim(mut layer, path, face, c.gloss.max(0.2) * 1.4, k)
+            }
+            return face
+        },
+        .Glass => {
+            if gfx.rounded_rect_path(rect, radius) is .Some(path) {
+                let fill = vertical(rect, gfx.color(c.tint, c.tint_a * 0.75), gfx.color(c.tint, c.tint_a), 1.0)
+                layer.fill_path(path, fill, .Winding, gfx.Transform.identity(), .None)
+                rim(mut layer, path, rect, 0.5, k)
+                border_stroke(mut layer, path, cue.WHITE, 0.12, k.max(1.0), .Butt)
+            }
+        },
+        .Flat => gfx.fill_rounded(mut layer, rect, radius, gfx.paint_color(gfx.color(c.low, 1.0)), .None),
+        .Outline => {
+            if gfx.rounded_rect_path(rect, radius) is .Some(path) {
+                gfx.fill_rounded(mut layer, rect, radius, gfx.paint_color(gfx.color(c.tint, 0.08)), .None)
+                border_stroke(mut layer, path, c.on_clear, 0.9, (2.0 * k).max(1.0), .Butt)
+            }
+        },
+    }
+    rect
+}
+
+priv fn run_width(fonts: gfx.Fonts, main: gfx.Font, text: str, px: f32) -> f32 {
+    let w: f32 = 0.0
+    for ch in text.chars() { w += fonts.face_for(main, ch).metrics(ch, px).advance_width }
+    w
+}
+
+priv fn label_centered(mut pm: gfx.Pixmap, fonts: gfx.Fonts, main: gfx.Font, text: str, rect: gfx.R, px: f32, color: cue.Rgb) {
+    let top = std.f32.MIN
+    let bottom = std.f32.MAX
+    for ch in text.chars() {
+        if std.text.is_whitespace(ch) { continue }
+        let m = fonts.face_for(main, ch).metrics(ch, px)
+        top = top.max((m.ymin + m.height.to_i32()).to_f32())
+        bottom = bottom.min(m.ymin.to_f32())
+    }
+    if top < bottom { top = px * 0.7; bottom = 0.0 }
+    let base = rect.cy() + (top + bottom) / 2.0
+    let x = rect.cx() - run_width(fonts, main, text, px) / 2.0
+    for ch in text.chars() {
+        let font = fonts.face_for(main, ch)
+        gfx.draw_text(mut pm, font, std.text.from_scalar(ch), x, base, px, color, 1.0)
+        x += font.metrics(ch, px).advance_width
+    }
+}
