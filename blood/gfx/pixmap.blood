@@ -1,0 +1,138 @@
+namespace gfx
+
+/// Premultiplied RGBA8, row-major with no padding.
+@derive(Eq)
+pub struct Pixmap { pub w: u32, pub h: u32, pub px: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+pub const Color.BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 }
+pub const Color.WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 }
+pub const Color.TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 }
+
+pub fn Color.from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Color { Color { r, g, b, a } }
+pub fn color(c: cue.Rgb, a: f32) -> Color {
+    Color.from_rgba8(c.r, c.g, c.b, (a.clamp(0.0, 1.0) * 255.0).round().to_u8())
+}
+
+priv fn premul(v: u8, a: u8) -> u8 { ((v.to_u32() * a.to_u32() + 127) / 255).to_u8() }
+
+pub fn Color.premultiply(c: Color) -> Color {
+    Color.from_rgba8(premul(c.r, c.a), premul(c.g, c.a), premul(c.b, c.a), c.a)
+}
+
+priv fn pixel_count(w: u32, h: u32) -> Option<u64> {
+    let n = w.to_u64() * h.to_u64()
+    if n == 0 || n > image.MAX_RASTER_PIXELS { return .None }
+    .Some(n)
+}
+
+pub fn Pixmap.new(w: u32, h: u32) -> Option<Pixmap> {
+    let n = pixel_count(w, h)?
+    .Some(Pixmap { w, h, px: Vec.filled(n * 4, 0) })
+}
+
+pub fn Pixmap.from_vec(w: u32, h: u32, move px: Vec<u8>) -> Option<Pixmap> {
+    if pixel_count(w, h)? * 4 != px.len() { return .None }
+    .Some(Pixmap { w, h, px })
+}
+
+pub fn Pixmap.pixel(pm: Pixmap, x: u32, y: u32) -> Option<Color> {
+    if x >= pm.w || y >= pm.h { return .None }
+    let i = (y.to_u64() * pm.w.to_u64() + x.to_u64()) * 4
+    .Some(Color.from_rgba8(pm.px[i], pm.px[i + 1], pm.px[i + 2], pm.px[i + 3]))
+}
+
+priv fn fill_pixels(mut d: [u8], c: Color) {
+    let packed = c.r.to_u32() | (c.g.to_u32() << 8) | (c.b.to_u32() << 16) | (c.a.to_u32() << 24)
+    let lanes = std.simd.u32x8.splat(packed)
+    let i: u64 = 0
+    while i + 32 <= d.len() {
+        lanes.store(mut d, i)
+        i += 32
+    }
+    while i < d.len() {
+        d[i] = c.r
+        d[i + 1] = c.g
+        d[i + 2] = c.b
+        d[i + 3] = c.a
+        i += 4
+    }
+}
+
+pub fn Pixmap.fill(mut pm: Pixmap, c: Color) {
+    let d = pm.px.view_of_mut()
+    fill_pixels(mut d, c.premultiply())
+}
+
+priv fn premultiply_rgba(mut d: [u8]) -> bool {
+    let opaque = true
+    let i: u64 = 0
+    while i < d.len() {
+        let a = d[i + 3]
+        if a != 255 {
+            opaque = false
+            d[i] = premul(d[i], a)
+            d[i + 1] = premul(d[i + 1], a)
+            d[i + 2] = premul(d[i + 2], a)
+        }
+        i += 4
+    }
+    opaque
+}
+
+pub fn pixmap_from_rgba(w: u32, h: u32, move rgba: Vec<u8>) -> Option<Pixmap> {
+    let pm = Pixmap.from_vec(w, h, move rgba)?
+    let d = pm.px.view_of_mut()
+    let _ = premultiply_rgba(mut d)
+    .Some(pm)
+}
+
+pub fn Pixmap.take_demultiplied(move pm: Pixmap) -> Vec<u8> {
+    let d = pm.px
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i + 3] != 255 {
+            let a = d[i + 3].to_f64() / 255.0
+            for k in 0..3 {
+                d[i + k] = if a > 0.0 { (d[i + k].to_f64() / a + 0.5).to_u8() } else { 0 }
+            }
+        }
+        i += 4
+    }
+    d
+}
+
+priv fn decoded(bytes: [u8]) -> Option<(Pixmap, bool)> {
+    let img = (try image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })).ok()?
+    let pm = Pixmap { w: img.w, h: img.h, px: img.pixels }
+    let d = pm.px.view_of_mut()
+    let opaque = premultiply_rgba(mut d)
+    .Some((pm, opaque))
+}
+
+pub fn Pixmap.decode(bytes: [u8]) -> Option<Pixmap> {
+    let (pm, _) = decoded(bytes)?
+    .Some(pm)
+}
+
+pub fn Pixmap.open(path: str) -> Option<Pixmap> needs { std.sys.Fs } {
+    let data = (try std.sys.Fs.read(path)).ok()?
+    Pixmap.decode(data)
+}
+
+priv fn straight(pm: Pixmap) -> image.Image {
+    image.Image { w: pm.w, h: pm.h, pixels: Pixmap.take_demultiplied(pm.clone()) }
+}
+
+pub fn Pixmap.encode_png(pm: Pixmap) -> Option<Vec<u8>> { (try image.png_encode(straight(pm))).ok() }
+pub fn Pixmap.encode_jpeg(pm: Pixmap, quality: u32) -> Option<Vec<u8>> {
+    (try image.jpeg_encode(straight(pm), quality)).ok()
+}
+pub fn Pixmap.encode_webp(pm: Pixmap) -> Option<Vec<u8>> { (try image.webp_encode(straight(pm))).ok() }
+
+pub fn Pixmap.save_png(pm: Pixmap, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(bytes) = pm.encode_png() else { return false }
+    (try std.sys.Fs.write(path, bytes)).is_ok()
+}
