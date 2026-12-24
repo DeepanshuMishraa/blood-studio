@@ -1,0 +1,95 @@
+namespace grab
+
+struct CaptureError { message: str }
+
+@derive(Copy, Eq, Show)
+struct Rect { x: i32, y: i32, w: u32, h: u32 }
+
+@derive(Copy, Eq, Show)
+enum Target {
+    Display(u32)
+    Window(u64)
+    Area { display: u32, rect: Rect }
+}
+
+fn invalid(message: str) -> CaptureError { CaptureError { message: message.clone() } }
+
+fn display_id(s: str) -> u32 fails { CaptureError } {
+    try { std.num.parse_u32(s)? } catch { _ => fail invalid("Invalid display id.") }
+}
+
+fn coord(s: str) -> u32 fails { CaptureError } {
+    let n = try { std.num.parse_f64(s)? } catch { _ => fail invalid("Invalid area coordinate.") }
+    if !n.is_finite() || n < 0.0 || n > 65535.0 { fail invalid("Area is outside display bounds.") }
+    n.round().to_u32()
+}
+
+fn parse_target(spec: str) -> Target fails { CaptureError } {
+    let parts = spec.split(":")
+    if parts.len() == 2 {
+        if parts[0] == "display" { return .Display(display_id(parts[1])?) }
+        if parts[0] == "window" {
+            let id = try { std.num.parse_u64(parts[1])? } catch { _ => fail invalid("Invalid window id.") }
+            if id == 0 { fail invalid("Choose a window before capturing.") }
+            return .Window(id)
+        }
+    }
+    if parts.len() == 6 && parts[0] == "area" {
+        let display = display_id(parts[1])?
+        let x = coord(parts[2])?.to_i32()
+        let y = coord(parts[3])?.to_i32()
+        let w = coord(parts[4])?
+        let h = coord(parts[5])?
+        if w == 0 || h == 0 || w.to_u64() * h.to_u64() > 134217728 { fail invalid("Invalid area dimensions.") }
+        return .Area { display, rect: Rect { x, y, w, h } }
+    }
+    fail invalid("Choose a display, window or area.")
+}
+
+struct Source {
+    windows: bool
+    server: str
+    window: Option<u64> = .None
+    area: Option<Rect> = .None
+    bounds: Option<desktop.Display> = .None
+}
+
+fn select_monitor(displays: Vec<desktop.Display>, id: u32, area: Option<Rect>) -> desktop.Display fails { CaptureError } {
+    for d in displays {
+        if id != 0 && id != d.id { continue }
+        let .Some(a) = area else { return d }
+        let scale = d.scale
+        let x = (a.x.to_f32() * scale).round()
+        let y = (a.y.to_f32() * scale).round()
+        let width = (a.w.to_f32() * scale).round()
+        let height = (a.h.to_f32() * scale).round()
+        if x < 0.0 || y < 0.0 || width < 1.0 || height < 1.0 || x + width > d.width || y + height > d.height {
+            fail invalid("Area is outside display bounds.")
+        }
+        return desktop.Display { id: d.id, x: d.x + x, y: d.y + y, width, height, scale }
+    }
+    fail invalid("The selected monitor is not connected.")
+}
+
+fn args(mut cmd: std.sys.Command, words: Vec<str>) {
+    for word in words { std.sys.arg(mut cmd, word) }
+}
+
+fn Source.command(s: Source, fps: u32, mouse: bool) -> std.sys.Command {
+    let cmd = std.sys.command("ffmpeg")
+    let driver = if s.windows { "gdigrab" } else { "x11grab" }
+    let draw = if mouse { "1" } else { "0" }
+    args(mut cmd, ["-hide_banner", "-loglevel", "error", "-nostats", "-n",
+                   "-f", driver, "-framerate", "$fps", "-probesize", "32", "-draw_mouse", draw])
+    let input = if s.windows { "desktop" } else { s.server.clone() }
+    if s.window is .Some(id) {
+        if s.windows { input = "hwnd=$id" }
+        else { args(mut cmd, ["-window_id", "$id"]) }
+    } else if s.area is .Some(r) {
+        args(mut cmd, ["-video_size", "${r.w}x${r.h}"])
+        if s.windows { args(mut cmd, ["-offset_x", "${r.x}", "-offset_y", "${r.y}"]) }
+        else { input = "${s.server}+${r.x},${r.y}" }
+    }
+    args(mut cmd, ["-i", input])
+    cmd
+}

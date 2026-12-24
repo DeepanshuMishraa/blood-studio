@@ -1,0 +1,118 @@
+namespace grab
+
+fn desktop_source(spec: str) -> Source needs { std.sys.Env, desktop.Native } fails { CaptureError } {
+    let windows = std.os.target() is .Windows
+    if !windows && !(std.os.target() is .Linux) { fail invalid("Use the native macOS capture helper on this platform.") }
+    let server = std.sys.Env.var("DISPLAY") ?? ""
+    if !windows && server == "" {
+        fail invalid("X11 capture requires an X11 session.")
+    }
+    let src = Source { windows, server }
+    let bounds = match parse_target(spec)? {
+        .Display(id) => select_monitor(desktop.displays(), id, .None)?
+        .Window(id) => {
+            let .Some(d) = desktop.window(id) else { fail invalid("The selected window is not visible.") }
+            src.window = .Some(id)
+            d
+        }
+        .Area { display, rect } => select_monitor(desktop.displays(), display, .Some(rect))?
+    }
+    src.bounds = .Some(bounds)
+    if src.window is .None {
+        src.area = .Some(Rect { x: bounds.x.to_i32(), y: bounds.y.to_i32(), w: bounds.width.to_u32(), h: bounds.height.to_u32() })
+    }
+    src
+}
+
+@derive(std.Json)
+struct Request {
+    id: u64 = 0
+    cmd: str
+    target: str = ""
+    out: str = ""
+}
+
+fn ocr(spec: str) -> str needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+    let (pid, seed) = std.sys.Fs.temp_seed("studio-ocr")
+    let dir = std.path.join(std.sys.temp_dir(), "studio-ocr-$pid-$seed")
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { _ => fail invalid("Could not create the OCR workspace.") }
+    defer {
+        if (try std.sys.Fs.remove_tree(dir)) is .Err(e) { std.sys.Stdio.eprintln("Could not remove OCR workspace: $e") }
+    }
+    let path = std.path.join(dir, "frame.png")
+    let _ = screenshot(spec, path)?
+    try { webcapture.ocr(path)? } catch { e => fail invalid(e.message) }
+}
+
+fn exchange(req: Request) needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+    if req.cmd == "warm" { return }
+    if req.cmd == "ocr" {
+        let text = ocr(req.target)?
+        emit("{\"event\":\"ocr\",\"id\":${req.id},\"text\":${std.json.encode(text)}}")?
+        return
+    }
+    if req.cmd != "screenshot" { fail invalid("Unknown capture request.") }
+    let size = screenshot(req.target, req.out)?
+    emit("{\"event\":\"screenshot\",\"id\":${req.id},\"path\":${std.json.encode(req.out)},\"width\":${size.width},\"height\":${size.height}}")?
+}
+
+fn serve() needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError } {
+    let input = std.bytes.Bytes.new()
+    loop {
+        let .Some(text) = line(mut input)? else { return }
+        let .Ok(req) = try std.json.decode<Request>(text) else {
+            report(0, "Invalid capture request.")
+            continue
+        }
+        try { exchange(req)? } catch { e => report(req.id, e.message) }
+    }
+}
+
+fn webshot(argv: Vec<str>) needs { std.sys.Host } fails { CaptureError } {
+    let url = required(argv, "--url")?
+    let out = required(argv, "--out")?
+    let w = std.num.parse_u32(flag(argv, "--width") ?? "1440") ?? 0
+    let h = std.num.parse_u32(flag(argv, "--height") ?? "900") ?? 0
+    let (width, height) = try {
+        webcapture.webshot(url, out, w, h, enabled(argv, "--full"), enabled(argv, "--dark"),
+            enabled(argv, "--hide-chat"), enabled(argv, "--hide-cookies"))?
+    } catch { e => fail invalid(e.message) }
+    emit("{\"event\":\"webshot\",\"path\":${std.json.encode(out)},\"width\":$width,\"height\":$height}")?
+}
+
+fn run_command(argv: Vec<str>) needs { std.sys.Host, desktop.Native, portal.Native } fails { CaptureError, std.sys.IoError } {
+    if argv.is_empty() { fail invalid("Expected a capture command.") }
+    match argv[0] {
+        "list" => {
+            let devices = inputs()
+            let displays: Vec<desktop.Display> = if wayland() { [] } else { desktop.displays() }
+            emit("{\"event\":\"list\",\"displays\":${std.json.encode(displays)},\"cameras\":${std.json.encode(devices.cameras)},\"mics\":${std.json.encode(devices.mics)}}")?
+        }
+        "serve" => serve()?
+        "webshot" => webshot(argv)?
+        "ocr" => exchange(Request { cmd: "ocr", target: required(argv, "--target")? })?
+        "screenshot" => exchange(Request { cmd: "screenshot", target: required(argv, "--target")?, out: required(argv, "--out")? })?
+        "record" => {
+            let spec = required(argv, "--target")?
+            let out = required(argv, "--out")?
+            let opts = options(argv)?
+            if enabled(argv, "--keys") {
+                emit("{\"event\":\"warning\",\"message\":\"Keystroke capture is unavailable on this desktop.\"}")?
+            }
+            if wayland() { record_portal(spec, out, opts)? }
+            else { record(desktop_source(spec)?, opts, out)? }
+        }
+        _ => fail invalid("Unknown capture command.")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, desktop.Native, portal.Native } {
+            try { run_command(std.os.args())?; 0u8 } catch {
+                CaptureError { message } => { report(0, message); 1u8 }
+                std.sys.IoError { path, kind } => { report(0, "$path: ${kind.message()}"); 1u8 }
+            }
+        }
+    }
+}

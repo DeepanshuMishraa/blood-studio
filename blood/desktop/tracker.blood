@@ -77,6 +77,10 @@ pub fn sample(mut tracker: Option<Tracker>, t: f64) needs { Native } {
     }
 }
 
+pub fn event_count(tracker: Option<Tracker>) -> u64 {
+    if tracker is .Some(active) { active.track.events.len() } else { 0 }
+}
+
 pub fn finish(move tracker: Option<Tracker>) -> str needs { Native } {
     match move tracker {
         .Some(active) => active.finish(),
