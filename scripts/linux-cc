@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+cc=${STUDIO_CLANG:-clang-19}
+gpu=${WGPU_PREFIX:-/usr/local}
+case " $* " in
+    *"/linux/"*"_linux.c "*)
+        exec "$cc" -U__ELF__ -DUI_LINUX_HAS_WGPU=1 -I"$gpu/include" "$@"
+        ;;
+    *" -c "*|*" -E "*|*" --version "*)
+        exec "$cc" "$@"
+        ;;
+    *)
+        exec "$cc" "$@" -L"$gpu/lib" -Wl,-rpath,"$gpu/lib" -lwgpu_native \
+            -lfontconfig -lharfbuzz -lfreetype -lwayland-client -lxkbcommon -lxcb -lxcb-randr
+        ;;
+esac

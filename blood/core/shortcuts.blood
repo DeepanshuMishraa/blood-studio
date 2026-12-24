@@ -1,0 +1,208 @@
+namespace core
+
+@derive(Copy, Eq, Ord, Hash, std.Json)
+pub enum GlobalAction {
+    ShowBar, ScreenshotArea, CaptureText, ScreenshotDisplay, ScreenshotWindow,
+    RecordDisplay, RecordArea, StopRecording
+}
+
+pub const GLOBAL_ACTION_ALL: [GlobalAction; 8] = [
+    GlobalAction.ShowBar, GlobalAction.ScreenshotArea, GlobalAction.CaptureText,
+    GlobalAction.ScreenshotDisplay, GlobalAction.ScreenshotWindow, GlobalAction.RecordArea,
+    GlobalAction.RecordDisplay, GlobalAction.StopRecording,
+]
+
+pub fn GlobalAction.label(a: GlobalAction) -> str {
+    match a {
+        .ShowBar => "Open capture bar"
+        .ScreenshotArea => "Screenshot area"
+        .CaptureText => "Capture text"
+        .ScreenshotDisplay => "Screenshot display"
+        .ScreenshotWindow => "Screenshot window"
+        .RecordDisplay => "Record display"
+        .RecordArea => "Record area"
+        .StopRecording => "Stop recording"
+    }
+}
+
+pub const CMD: cue.Mods = cue.Mods { cmd: true }
+pub const CMD_SHIFT: cue.Mods = cue.Mods { cmd: true, shift: true }
+pub const CTRL_SHIFT: cue.Mods = cue.Mods { ctrl: true, shift: true }
+
+pub fn GlobalAction.default_shortcut(a: GlobalAction) -> Shortcut {
+    let key: str = match a {
+        .ShowBar => "Space"
+        .ScreenshotArea => "A"
+        .CaptureText => "T"
+        .ScreenshotDisplay => "F"
+        .ScreenshotWindow => "W"
+        .RecordDisplay => "D"
+        .RecordArea => "R"
+        .StopRecording => "S"
+    }
+    Shortcut { mods: if a is .CaptureText { CMD_SHIFT } else { CTRL_SHIFT }, key }
+}
+
+@derive(Copy, Eq, Ord, Hash, std.Json)
+pub enum EditorCommand {
+    Undo, Redo, PlayPause, SplitAtPlayhead, DeleteSelection, StepBack, StepForward,
+    ToolSelect, ToolShapes, ToolText, ToolPixelate, ToolSpotlight, ToolPen,
+    ToolHighlighter, Crop, Export, CopyToClipboard, ZoomIn, ZoomOut
+}
+
+pub const EDITOR_COMMAND_ALL: [EditorCommand; 19] = [
+    EditorCommand.ToolSelect, EditorCommand.ToolShapes, EditorCommand.ToolText,
+    EditorCommand.ToolPixelate, EditorCommand.ToolSpotlight, EditorCommand.ToolPen,
+    EditorCommand.ToolHighlighter, EditorCommand.Undo, EditorCommand.Redo,
+    EditorCommand.DeleteSelection, EditorCommand.PlayPause, EditorCommand.SplitAtPlayhead,
+    EditorCommand.StepBack, EditorCommand.StepForward, EditorCommand.ZoomIn,
+    EditorCommand.ZoomOut, EditorCommand.Crop, EditorCommand.Export, EditorCommand.CopyToClipboard,
+]
+
+pub fn EditorCommand.label(c: EditorCommand) -> str {
+    match c {
+        .Undo => "Undo"
+        .Redo => "Redo"
+        .PlayPause => "Play / pause"
+        .SplitAtPlayhead => "Split at playhead"
+        .DeleteSelection => "Delete selection"
+        .StepBack => "Previous frame"
+        .StepForward => "Next frame"
+        .ToolSelect => "Select"
+        .ToolShapes => "Shapes"
+        .ToolText => "Text"
+        .ToolPixelate => "Blur"
+        .ToolSpotlight => "Spotlight"
+        .ToolPen => "Draw"
+        .ToolHighlighter => "Highlighter"
+        .Crop => "Crop"
+        .Export => "Export"
+        .CopyToClipboard => "Copy to clipboard"
+        .ZoomIn => "Zoom in"
+        .ZoomOut => "Zoom out"
+    }
+}
+
+pub fn EditorCommand.default_shortcut(c: EditorCommand) -> Shortcut {
+    let mods = match c {
+        .Undo | .Export | .ZoomIn | .ZoomOut => CMD
+        .Redo | .CopyToClipboard => CMD_SHIFT
+        _ => cue.Mods {}
+    }
+    let key: str = match c {
+        .Undo | .Redo => "Z"
+        .PlayPause => "Space"
+        .SplitAtPlayhead | .CopyToClipboard => "C"
+        .DeleteSelection => "Backspace"
+        .StepBack => "Left"
+        .StepForward => "Right"
+        .ToolSelect => "V"
+        .ToolShapes => "S"
+        .ToolText => "T"
+        .ToolPixelate => "B"
+        .ToolSpotlight => "F"
+        .ToolPen => "P"
+        .ToolHighlighter => "H"
+        .Crop => "R"
+        .Export => "E"
+        .ZoomIn => "="
+        .ZoomOut => "-"
+    }
+    Shortcut { mods, key }
+}
+
+@derive(Eq, std.Json, Show)
+pub struct Shortcut {
+    pub mods: cue.Mods
+    pub key: str
+}
+
+pub fn Shortcut.new(mods: cue.Mods, key: str) -> Shortcut { Shortcut { mods, key: key.clone() } }
+
+priv fn key_token(key: str) -> Option<str> {
+    for name in ["Space", "Left", "Right", "Up", "Down", "Backspace", "Delete", "Enter", "Tab", "Escape", "Home", "End", "PageUp", "PageDown"] {
+        if key == name.ascii_lower_str() { return .Some(name.clone()) }
+    }
+    if key.starts_with("f") {
+        let n = std.num.parse_u64(key[1..]) ?? 0
+        if n >= 1 && n <= 20 { return .Some("F$n") }
+    }
+    if key.len() == 1 && (std.text.is_ascii_alnum(key.byte(0)) || "`\\[],=-.';/".contains(key)) {
+        return .Some(key.ascii_upper_str())
+    }
+    .None
+}
+
+pub fn Shortcut.from_keystroke(mods: cue.Mods, key: str) -> Option<Shortcut> {
+    // macOS consumes Shift for punctuation: ⌘⇧2 can arrive as ⌘"@".
+    let shifted = "!@#$$%^&*()_+{}|:\"<>?~"
+    let plain = "1234567890-=[]\\;',./`"
+    if key.len() == 1 && (try shifted.find(key)) is .Ok(i) {
+        return .Some(Shortcut { mods: cue.Mods { shift: true, ..mods }, key: plain[i..i + 1].clone() })
+    }
+    .Some(Shortcut { mods, key: key_token(key)? })
+}
+
+pub fn Shortcut.matches(s: Shortcut, mods: cue.Mods, key: str) -> bool {
+    let .Some(k) = Shortcut.from_keystroke(mods, key) else { return false }
+    s.mods == k.mods && (s.key == k.key || (s.key == "Backspace" && k.key == "Delete") || (s.key == "Delete" && k.key == "Backspace"))
+}
+
+pub fn Shortcut.hotkey_string(s: Shortcut) -> str {
+    let out = ""
+    if s.mods.ctrl { out.push("ctrl+") }
+    if s.mods.alt { out.push("alt+") }
+    if s.mods.shift { out.push("shift+") }
+    if s.mods.cmd { out.push("cmd+") }
+    out.push(match s.key { "=" => "Equal", "-" => "Minus", _ => s.key.clone() })
+    out
+}
+
+pub fn Shortcut.parse_hotkey(text: str) -> Option<Shortcut> {
+    let parts = text.split("+")
+    let key = (try parts.pop()).ok()?
+    let m = cue.Mods {}
+    for part in parts {
+        match part.ascii_lower_str() {
+            "ctrl" => m.ctrl = true
+            "alt" => m.alt = true
+            "shift" => m.shift = true
+            "cmd" => m.cmd = true
+            _ => return .None
+        }
+    }
+    let token = match key.ascii_lower_str() {
+        "equal" => "="
+        "minus" => "-"
+        s => key_token(s)?
+    }
+    .Some(Shortcut { mods: m, key: token })
+}
+
+pub fn modifier_glyphs(m: cue.Mods) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.ctrl { out.push("⌃") }
+    if m.alt { out.push("⌥") }
+    if m.shift { out.push("⇧") }
+    if m.cmd { out.push("⌘") }
+    out
+}
+
+pub fn Shortcut.glyphs(s: Shortcut) -> Vec<str> {
+    let out = modifier_glyphs(s.mods)
+    out.push(match s.key {
+        "Left" => "←"
+        "Right" => "→"
+        "Up" => "↑"
+        "Down" => "↓"
+        "Backspace" => "⌫"
+        "Delete" => "⌦"
+        "Enter" => "↩"
+        "Tab" => "⇥"
+        "Escape" => "Esc"
+        _ => s.key.clone()
+    })
+    out
+}
+
+pub fn Shortcut.display(s: Shortcut) -> str { std.text.join(s.glyphs(), "") }

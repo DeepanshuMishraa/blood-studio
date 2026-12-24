@@ -1,0 +1,61 @@
+namespace editorui
+
+priv const PARAMS: [Param; 50] = [
+    Param.Padding, Param.BgBlur, Param.BgNoise, Param.Radius, Param.BorderThickness,
+    Param.ShadowOpacity, Param.ShadowBlur, Param.ZoomScale, Param.PosX, Param.PosY,
+    Param.RotX, Param.RotY, Param.RotZ, Param.AutoZoomScale, Param.BrowserSize,
+    Param.SceneShadowOpacity, Param.CursorSize, Param.CursorRotate, Param.MotionBlur, Param.ClickVolume,
+    Param.Tilt, Param.Snappiness, Param.Drag, Param.Weight, Param.ShrinkSize,
+    Param.Roundness, Param.CamSize, Param.CamPadding, Param.PopOut, Param.CamBgBlur,
+    Param.EdgeSoftness, Param.EdgeInset, Param.CamBorderThickness, Param.MasterVolume, Param.MicVolume,
+    Param.SystemVolume, Param.MusicVolume, Param.CaptionSize, Param.CaptionRest, Param.CaptionStroke,
+    Param.CaptionBg, Param.CaptionShadow, Param.KeySize, Param.KeyLinger, Param.PairGap,
+    Param.PairMargin, Param.PairBalance, Param.PairSize, Param.PairX, Param.PairY,
+]
+
+priv fn still() -> cue.Project {
+    cue.Project.new("t", cue.Source {
+        kind: .Screenshot, width: 10, height: 10, fps: 0.0, duration: 0.0,
+        has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false,
+        points_w: 10.0, points_h: 10.0,
+    })
+}
+
+test "set clamps and get reads back" {
+    let p = still()
+    Param.Padding.set(mut p, 999.0)
+    assert Param.Padding.get(p) == 40.0
+    Param.RotY.set(mut p, -20.0)
+    assert p.zoom.rotation.y == -20.0
+    assert Param.RotY.get(p) == -20.0
+}
+
+test "every param default is inside its range" {
+    let p = still()
+    for param in PARAMS {
+        let (lo, hi) = param.range()
+        let v = param.get(p)
+        assert v >= lo && v <= hi
+    }
+}
+
+test "keyframe controls write the keyframe only" {
+    let b = cue.ZoomBlock.new(0.0, 1.0, 1.0, .None).start_keyframe()
+    assert Param.RotY.set_keyframe(mut b, 25.0)
+    assert Param.PosX.set_keyframe(mut b, 9999.0)
+    assert b.rotation.y == 25.0
+    assert b.position.x == 1500.0
+    assert Param.PosX.get_keyframe(b) == .Some(1500.0)
+    assert !Param.Padding.set_keyframe(mut b, 10.0)
+    assert Param.Padding.get_keyframe(b) is .None
+}
+
+test "format matches reference style" {
+    assert Param.ZoomScale.fmt(1.0) == "1.00x"
+    assert Param.Padding.fmt(10.0) == "10%"
+    assert Param.PosX.fmt(-533.0) == "-533"
+    assert Param.PairX.fmt(0.0) == "Left"
+    assert Param.PairX.fmt(50.0) == "Center"
+    assert Param.PairY.fmt(100.0) == "Bottom"
+    assert Param.PairY.fmt(25.0) == "50 toward top"
+}
