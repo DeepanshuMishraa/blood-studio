@@ -1,0 +1,67 @@
+namespace render
+
+priv fn camera_transform(rect: gfx.R, cam: gfx.Pixmap, mirror: bool) -> gfx.Transform {
+    let cover = rect.cover(cam.w.to_f32() / cam.h.to_f32())
+    let sx = cover.w / cam.w.to_f32()
+    gfx.Transform {
+        sx: if mirror { -sx } else { sx }, sy: cover.h / cam.h.to_f32(),
+        tx: if mirror { cover.x + cover.w } else { cover.x }, ty: cover.y,
+    }
+}
+
+/// Three box passes reach three radii. Beyond that, blurring a whole transparent canvas
+/// would give the same result at much greater cost.
+priv fn blurred_backdrop(cam: gfx.Pixmap, xf: gfx.Transform, rect: gfx.R, corner: f32, radius: f32,
+    size: (u32, u32)) -> Option<(i32, i32, gfx.Pixmap)> {
+    let pad = 3.0 * radius.round() + 2.0
+    let (cw, ch) = (size.0.to_f32(), size.1.to_f32())
+    let x0 = (rect.x - pad).floor().clamp(0.0, cw - 1.0)
+    let y0 = (rect.y - pad).floor().clamp(0.0, ch - 1.0)
+    let x1 = (rect.x + rect.w + pad).ceil().min(cw).max(x0 + 1.0)
+    let y1 = (rect.y + rect.h + pad).ceil().min(ch).max(y0 + 1.0)
+    let (w, h) = ((x1 - x0).to_u32(), (y1 - y0).to_u32())
+    let local = gfx.R.new(rect.x - x0, rect.y - y0, rect.w, rect.h)
+    let mask = gfx.rounded_mask(w, h, local, corner)?
+    let layer = gfx.Pixmap.new(w, h)?
+    layer.draw_pixmap(0, 0, cam, gfx.PixmapPaint { quality: .Bilinear }, xf.post_translate(-x0, -y0), .Some(mask))
+    gfx.blur(mut layer, radius)
+    .Some((x0.to_i32(), y0.to_i32(), layer))
+}
+
+priv fn camera_backdrop(r: Renderer, mut canvas: gfx.Pixmap, cam: gfx.Pixmap, cp: CamPlace,
+    xf: gfx.Transform, mask: gfx.Mask, removal: cue.BackgroundRemoval) needs { std.sys.Fs } {
+    let rect = cp.rect
+    let blur = removal.replacement_blur / 100.0 * rect.w * 0.06
+    if removal.replacement is .None {
+        if blurred_backdrop(cam, xf, rect, cp.radius, blur, (canvas.w, canvas.h)) is .Some(bg) {
+            stamp(mut canvas, bg.2, bg.0, bg.1, 1.0, .Some(mask))
+        }
+    } else {
+        let size = (rect.w.max(2.0).to_u32(), rect.h.max(2.0).to_u32())
+        if cached_fill(r, removal.replacement, size, blur, 0.0) is .Some(bg) {
+            defer Shared.release(move bg)
+            bg.with { pm => stamp(mut canvas, pm, rect.x.to_i32(), rect.y.to_i32(), 1.0, .Some(mask)) }
+        }
+    }
+}
+
+priv fn draw_camera_image(r: Renderer, mut canvas: gfx.Pixmap, cam: cue.Camera, scene: cue.Scene, inp: Inputs,
+    cp: CamPlace, pixels: gfx.Pixmap, mask: gfx.Mask) needs { std.sys.Fs } {
+    let xf = camera_transform(cp.rect, pixels, scene.camera_look.mirror)
+    let paint = gfx.PixmapPaint { quality: .Bilinear }
+    if inp.mask is .Some(m) && cam.needs_person_mask() {
+        if cam.style is .Background { camera_backdrop(r, mut canvas, pixels, cp, xf, mask, cam.removal) }
+        let soft = if cam.style is .Cutout { cam.removal.edge_softness } else { 30.0 }
+        let inset = if cam.style is .Cutout { cam.removal.edge_inset } else { 20.0 }
+        if person_pixmap(pixels, m, soft, inset) is .Some(person) {
+            let pop = 1.0 + cam.removal.pop_out / 100.0 * 0.35
+            let cx = cp.rect.cover(pixels.w.to_f32() / pixels.h.to_f32()).cx()
+            let bottom = cp.rect.y + cp.rect.h
+            let pxf = gfx.Transform.from_translate(cx, bottom).pre_scale(pop, pop).pre_translate(-cx, -bottom).pre_concat(xf)
+            let clip: Option<view gfx.Mask> = if cam.removal.pop_out > 0.0 { .None } else { .Some(mask) }
+            canvas.draw_pixmap(0, 0, person, paint, pxf, clip)
+        }
+    } else {
+        canvas.draw_pixmap(0, 0, pixels, paint, xf, .Some(mask))
+    }
+}
