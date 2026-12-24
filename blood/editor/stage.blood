@@ -56,6 +56,7 @@ priv fn transport(s: Model, mut v: ui.View<Msg>, width: f32) {
         v.spacer("gap", .Fill, .Fixed(1.0))
         if s.project.source.kind is .Recording { pill(mut v, "split", "Split", false, .Split) }
         pill(mut v, "zoom", "+ Zoom", false, .AddZoom)
+        pill(mut v, "text", "+ Text", false, .AddText)
         if s.project.source.has_camera { pill(mut v, "camera", "+ Camera", false, .AddCamera) }
         if s.sel is .Some(_) { pill(mut v, "del", "Delete", false, .Delete) }
         v.spacer("gap2", .Fill, .Fixed(1.0))
@@ -66,6 +67,11 @@ priv fn transport(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
+    if s.editing is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .FinishText)
+        v.key(.Enter, ui.Mods {}, .FinishText)
+        return
+    }
     for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
         v.key(.Char('z'), mods, .Undo)
         v.key(.Char('z'), ui.Mods { shift: true, ..mods }, .Redo)
@@ -76,6 +82,16 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
         v.key(.Char('\\'), mods, .Panel(s.panel))
     }
     v.key(.Char('r'), ui.Mods {}, .Crop)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char('v'), ui.Mods {}, .Tool(.Select))
+    if !s.has_timeline() {
+        v.key(.Char('s'), ui.Mods {}, .Tool(.Shape(s.last_shape)))
+        v.key(.Char('t'), ui.Mods {}, .Tool(.Text))
+        v.key(.Char('b'), ui.Mods {}, .Tool(.Pixelate))
+        v.key(.Char('f'), ui.Mods {}, .Tool(.Spotlight))
+        v.key(.Char('p'), ui.Mods {}, .Tool(.Pen))
+        v.key(.Char('h'), ui.Mods {}, .Tool(.Highlighter))
+    }
     v.key(.Backspace, ui.Mods {}, .Delete)
     v.key(.Delete, ui.Mods {}, .Delete)
     if s.has_timeline() {
@@ -96,7 +112,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
     }
     shortcuts(s, mut v)
     let w = (vp.w - 32.0).max(1.0)
-    let deck: f32 = if s.has_timeline() { s.track_height() + 48.0 } else { 0.0 }
+    let deck: f32 = if s.has_timeline() { s.track_height() + 48.0 } else { 46.0 }
     let h = (vp.h - deck - 88.0).max(1.0)
     let side = (w * 0.31).clamp(230.0, 304.0)
     let open = ui.clamp01(v.spring("drawer", if s.drawer { 1.0 } else { 0.0 }, ui.motion.MORPH))
@@ -120,7 +136,12 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
                     if !s.image.is_none() {
                         v.image("preview", ui.Size { w: pw, h: ph }, s.image)
                     }
-                    if s.has_timeline() { bare(mut v, "tap", "Play or pause", 9.0, .Play) }
+                    annotation_surface(s, mut v, pw, ph)
+                }
+                if !s.notice.is_empty() {
+                    at(mut v, "notice", 14.0, h - 52.0, available - 28.0, 38.0, v.style(ui.Style { bg: .Some(plate()), radius: 16.0, pad: ui.Insets.xy(12.0, 10.0), animate: true, fade_enter: true, fade_exit: true })) { v =>
+                        note(mut v, s.notice)
+                    }
                 }
                 v.row("tools", ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 2.0), align: .Center, gap: 6.0 }) { v =>
                     v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, ui.FACE_SEMIBOLD))
@@ -136,13 +157,14 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             if open > 0.001 {
                 let slide = ease_sheet(open)
                 at(mut v, "sheet", w - side * slide, 0.0, side, h, v.style(ui.Style { opacity: open })) { v =>
-                    inspector(s, mut v, side, h)
+                    if s.editing is .Some(id) { text_controls(s, mut v, id, side, h) }
+                    else { inspector(s, mut v, side, h) }
                 }
             }
         }
         if s.has_timeline() {
             transport(s, mut v, w)
             timeline(s, mut v, w)
-        }
+        } else { annotation_tools(s, mut v) }
     }
 }
