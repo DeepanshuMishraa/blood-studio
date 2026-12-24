@@ -35,6 +35,7 @@ priv fn transpose(src: [u8], mut dst: [u8], w: u64, h: u64) {
 @overflow(wrap)
 priv fn box_rows(mut data: [u8], w: u64, r: u64, passes: u64, mut scratch: [u8]) {
     let win = std.simd.i32x4.splat((2 * r + 1).to_i32())
+    let reciprocal = std.simd.i32x4.splat(((8_388_608 + 2 * r) / (2 * r + 1)).to_i32())
     let stride = w * 4
     for row in 0..data.len() / stride {
         let base = row * stride
@@ -44,7 +45,10 @@ priv fn box_rows(mut data: [u8], w: u64, r: u64, passes: u64, mut scratch: [u8])
             for i in 0..std.num.min(r + 1, w) { sum += image.expand4(scratch, i * 4) }
             if r + 1 > w { sum += image.expand4(scratch, stride - 4) * std.simd.i32x4.splat((r + 1 - w).to_i32()) }
             for i in 0..w {
-                put_pixel(mut data, base + i * 4, sum / win)
+                // Below 32768 samples, rounding the reciprocal up adds less
+                // than one input count and the product still fits in i32.
+                let avg = if r < 16384 { (sum * reciprocal) >> std.simd.i32x4.splat(23) } else { sum / win }
+                put_pixel(mut data, base + i * 4, avg)
                 let add = std.num.min(i + r + 1, w - 1)
                 let sub = if i > r { i - r } else { 0 }
                 sum += image.expand4(scratch, add * 4) - image.expand4(scratch, sub * 4)

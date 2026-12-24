@@ -1,6 +1,8 @@
 namespace gfx
 
-priv struct Contour { points: Vec<Point>, closed: bool = false }
+@derive(Copy)
+priv struct Curve { start: u64, end: u64, a: Point, b: Point, c: Point, d: Point, cubic: bool }
+priv struct Contour { points: Vec<Point>, curves: Vec<Curve> = [], closed: bool = false }
 pub struct Path { priv contours: Vec<Contour> }
 pub struct PathBuilder { priv contours: Vec<Contour> }
 
@@ -117,13 +119,21 @@ priv fn flatten(mut points: Vec<Point>, control: Point, control2: Point, end: Po
 
 pub fn PathBuilder.cubic_to(mut b: PathBuilder, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
     let i = active(mut b)
-    flatten(mut b.contours[i].points, Point.from_xy(x1, y1), Point.from_xy(x2, y2), Point.from_xy(x, y), true)
+    curve_to(mut b.contours[i], Point.from_xy(x1, y1), Point.from_xy(x2, y2), Point.from_xy(x, y), true)
 }
 
 pub fn PathBuilder.quad_to(mut b: PathBuilder, x1: f32, y1: f32, x: f32, y: f32) {
     let i = active(mut b)
     let c = Point.from_xy(x1, y1)
-    flatten(mut b.contours[i].points, c, c, Point.from_xy(x, y), false)
+    curve_to(mut b.contours[i], c, c, Point.from_xy(x, y), false)
+}
+
+priv fn curve_to(mut contour: Contour, b: Point, c: Point, d: Point, cubic: bool) {
+    let start = contour.points.len() - 1
+    let a = contour.points[start]
+    flatten(mut contour.points, b, c, d, cubic)
+    let end = contour.points.len() - 1
+    contour.curves.push(Curve { start, end, a, b, c, d, cubic })
 }
 
 priv fn conic(mut path: PathBuilder, a: Point, b: Point, c: Point, weight: f32, level: u64) {
