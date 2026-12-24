@@ -1,0 +1,405 @@
+/// Caption and keystroke looks saved with a project.
+namespace cue
+
+@derive(std.Json, Eq, Show)
+pub struct Word {
+    pub text: str
+    pub start: f64
+    pub end: f64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Transcript {
+    pub locale: str
+    pub words: Vec<Word>
+}
+
+/// Typeface a caption is set in.
+@derive(std.Json, Copy, Eq, Show)
+pub enum CaptionFont { Simple, Bold, Mono, Serif, Hand }
+
+pub const CAPTION_FONT_ALL: [CaptionFont; 5] = [CaptionFont.Simple, CaptionFont.Bold, CaptionFont.Mono, CaptionFont.Serif, CaptionFont.Hand]
+
+pub fn CaptionFont.label(x: CaptionFont) -> str {
+    match x {
+        .Simple => "Simple",
+        .Bold => "Bold",
+        .Mono => "Mono",
+        .Serif => "Serif",
+        .Hand => "Hand",
+    }
+}
+
+/// Font family the UI previews this face with.
+pub fn CaptionFont.family(f: CaptionFont) -> str {
+    match f {
+        .Simple | .Bold => "Geist",
+        .Mono => "Geist Mono",
+        .Serif => "Georgia",
+        .Hand => "Noteworthy",
+    }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum LetterCase { AsSpoken, Upper, Title, Lower }
+
+/// How a line comes on: whole, word by word, or only the word being spoken.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Reveal { Line, Word, Single }
+
+/// Where a line's words sit while it reveals word by word.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Growth {
+    /// Laid out as the full line; words fill their final places.
+    Full
+    /// Grows rightward from where the full line starts.
+    Expanding
+    /// Stays centred as it grows.
+    Centered
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Stroke {
+    pub width: f32
+    pub color: Rgb
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Backdrop {
+    pub color: Rgb
+    /// 0..=100
+    pub opacity: f32
+}
+
+/// How the word being spoken stands out.
+@derive(Copy, Eq, Show)
+pub enum Active {
+    /// Like the rest.
+    Plain
+    /// In its own colour.
+    Fill(Rgb)
+    /// On a marker swatch, with `text` over it.
+    Marker { swatch: Rgb, text: Rgb }
+}
+
+@derive(std.Json, Copy)
+priv struct MarkerInk {
+    swatch: Rgb
+    text: Rgb
+}
+
+impl std.Json for Active {
+    fn to_json(a: Self, mut out: [u8], mut at: u64) {
+        match a {
+            .Plain => std.json.put_str(mut out, mut at, "Plain"),
+            .Fill(c) => {
+                cue.codec.put_tag(mut out, mut at, "Fill")
+                std.Json.to_json(c, mut out, mut at)
+                std.json.put(mut out, mut at, "}")
+            }
+            .Marker { swatch, text } => {
+                cue.codec.put_tag(mut out, mut at, "Marker")
+                std.Json.to_json(MarkerInk { swatch, text }, mut out, mut at)
+                std.json.put(mut out, mut at, "}")
+            }
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let tag = cue.codec.open_tag(bytes, mut at, depth)?
+        if !tag.held {
+            if tag.name == "Plain" { return Active.Plain }
+            fail cue.codec.bad(start, "a word style")
+        }
+        let a: Active = if tag.name == "Fill" {
+            Active.Fill(std.Json.from_json_at<Rgb>(bytes, mut at, depth + 1)?)
+        } else if tag.name == "Marker" {
+            let m = std.Json.from_json_at<MarkerInk>(bytes, mut at, depth + 1)?
+            Active.Marker { swatch: m.swatch, text: m.text }
+        } else {
+            fail cue.codec.bad(start, "a word style")
+        }
+        cue.codec.close_tag(bytes, mut at)?
+        a
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "a word style") }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct CaptionStyle {
+    pub font: CaptionFont
+    /// Text height in px on a 1080-short-side canvas.
+    pub size: f32
+    pub case: LetterCase
+    pub fill: Rgb
+    /// Opacity (0..=100) of words other than the one being spoken.
+    pub rest_opacity: f32
+    pub stroke: Option<Stroke>
+    pub backdrop: Option<Backdrop>
+    /// Drop shadow strength, 0..=100; 0 is none.
+    pub shadow: f32
+    pub active: Active
+    pub reveal: Reveal
+    pub growth: Growth
+    /// Centre of the caption on the canvas: fractions across and down, 0..=1.
+    pub position: V2
+}
+
+pub fn V2.unit(p: V2) -> V2 { V2 { x: p.x.clamp(0.0, 1.0), y: p.y.clamp(0.0, 1.0) } }
+
+pub fn CaptionStyle.clamped(s: CaptionStyle) -> CaptionStyle {
+    let out = s
+    out.size = s.size.clamp(16.0, 120.0)
+    out.rest_opacity = s.rest_opacity.clamp(0.0, 100.0)
+    out.shadow = s.shadow.clamp(0.0, 100.0)
+    if s.stroke is .Some(k) { out.stroke = .Some(Stroke { width: k.width.clamp(0.0, 12.0), ..k }) }
+    if s.backdrop is .Some(b) { out.backdrop = .Some(Backdrop { opacity: b.opacity.clamp(0.0, 100.0), ..b }) }
+    out.position = s.position.unit()
+    out
+}
+
+/// A built-in look. The style it produces is a starting point the user can edit and save.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Template { Clarity, Shade, Signal, Highlighter, Rally, Dispatch, Folio, Jot, Beat }
+
+pub const TEMPLATE_ALL: [Template; 9] = [Template.Clarity, Template.Shade, Template.Signal, Template.Highlighter, Template.Rally, Template.Dispatch, Template.Folio, Template.Jot, Template.Beat]
+
+pub fn Template.name(x: Template) -> str {
+    match x {
+        .Clarity => "Clarity",
+        .Shade => "Shade",
+        .Signal => "Signal",
+        .Highlighter => "Highlighter",
+        .Rally => "Rally",
+        .Dispatch => "Dispatch",
+        .Folio => "Folio",
+        .Jot => "Jot",
+        .Beat => "Beat",
+    }
+}
+
+priv const INK: Rgb = Rgb { r: 0x12, g: 0x12, b: 0x14 }
+
+pub fn Template.style(t: Template) -> CaptionStyle {
+    let s = CaptionStyle {
+        font: .Simple,
+        size: 44.0,
+        case: .AsSpoken,
+        fill: WHITE,
+        rest_opacity: 100.0,
+        stroke: .None,
+        backdrop: .None,
+        shadow: 45.0,
+        active: Active.Plain,
+        reveal: .Line,
+        growth: .Full,
+        position: V2 { x: 0.5, y: 0.86 },
+    }
+    match t {
+        .Clarity => {
+            s.reveal = .Word
+            s.growth = .Centered
+        }
+        .Shade => {
+            s.rest_opacity = 45.0
+            s.backdrop = .Some(Backdrop { color: INK, opacity: 82.0 })
+            s.shadow = 0.0
+        }
+        .Signal => s.active = Active.Fill(rgb(0xff7a3d)),
+        .Highlighter => s.active = Active.Marker { swatch: rgb(0xd7f54a), text: INK },
+        .Rally => {
+            s.font = .Bold
+            s.size = 54.0
+            s.case = .Upper
+            s.active = Active.Fill(rgb(0xffd43b))
+            s.stroke = .Some(Stroke { width: 3.0, color: INK })
+        }
+        .Dispatch => {
+            s.font = .Mono
+            s.size = 40.0
+            s.backdrop = .Some(Backdrop { color: BLACK, opacity: 92.0 })
+            s.shadow = 0.0
+            s.active = Active.Fill(rgb(0x5fe38f))
+        }
+        .Folio => {
+            s.font = .Serif
+            s.fill = rgb(0x2a241c)
+            s.rest_opacity = 70.0
+            s.backdrop = .Some(Backdrop { color: rgb(0xf6efdc), opacity: 96.0 })
+            s.shadow = 0.0
+        }
+        .Jot => {
+            s.font = .Hand
+            s.size = 46.0
+            s.active = Active.Fill(rgb(0xff6b9d))
+        }
+        .Beat => {
+            s.font = .Bold
+            s.size = 76.0
+            s.case = .Upper
+            s.fill = rgb(0xffe04a)
+            s.stroke = .Some(Stroke { width: 5.0, color: INK })
+            s.reveal = .Single
+        }
+    }
+    s
+}
+
+/// A style the user saved from the editor, kept across projects.
+@derive(std.Json, Eq, Show)
+pub struct SavedStyle {
+    pub name: str
+    pub style: CaptionStyle
+}
+
+/// Captions for one project.
+@derive(std.Json, Eq, Show)
+pub struct Captions {
+    pub visible: bool = true
+    pub transcript: Option<Transcript> = .None
+    pub style: CaptionStyle = Template.style(Template.Clarity)
+}
+
+// ---------------------------------------------------------------- keystrokes
+
+/// Modifiers held with a press.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Mods {
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    pub cmd: bool = false
+}
+
+/// One key press, timed in source (recording) seconds.
+@derive(std.Json, Eq, Show)
+pub struct KeyPress {
+    pub start: f64
+    pub end: f64
+    /// What the key types on the recording's layout ("a", "7", "ß"), or a special key's name
+    /// ("return", "left", "F5").
+    pub key: str
+    pub mods: Mods = Mods {}
+}
+
+/// Whether a recording asked for keys, and what came of it. `Off` also covers phones and
+/// projects from before keys; `Denied` means macOS refused Input Monitoring.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KeyCapture { Off, Recorded, Denied }
+
+/// What the caps are made of.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Finish { Keycap, Glass, Flat, Outline }
+
+pub const FINISH_ALL: [Finish; 4] = [Finish.Keycap, Finish.Glass, Finish.Flat, Finish.Outline]
+
+pub fn Finish.label(x: Finish) -> str {
+    match x {
+        .Keycap => "Keycap",
+        .Glass => "Glass",
+        .Flat => "Flat",
+        .Outline => "Outline",
+    }
+}
+
+/// The caps' colours.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Tone { Dark, Light, Ember }
+
+pub const TONE_ALL: [Tone; 3] = [Tone.Dark, Tone.Light, Tone.Ember]
+
+pub fn Tone.label(x: Tone) -> str {
+    match x {
+        .Dark => "Dark",
+        .Light => "Light",
+        .Ember => "Ember",
+    }
+}
+
+/// How the keys come and go.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KeyMotion { Pop, Rise, Fade }
+
+pub const KEY_MOTION_ALL: [KeyMotion; 3] = [KeyMotion.Pop, KeyMotion.Rise, KeyMotion.Fade]
+
+pub fn KeyMotion.label(x: KeyMotion) -> str {
+    match x {
+        .Pop => "Pop",
+        .Rise => "Rise",
+        .Fade => "Fade",
+    }
+}
+
+/// Which presses show. `Shortcuts` keeps typing private.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KeyFilter { Shortcuts, All }
+
+/// How a combination is laid out: a cap per key, or one cap holding all of it.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KeyLayout { Separate, Joined }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct KeyStyle {
+    pub finish: Finish = Finish.Keycap
+    pub tone: Tone = Tone.Dark
+    pub motion: KeyMotion = KeyMotion.Pop
+    pub filter: KeyFilter = KeyFilter.Shortcuts
+    pub layout: KeyLayout = KeyLayout.Separate
+    /// Glyph height in px on a 1080-short-side canvas.
+    pub size: f32 = 34.0
+    /// Seconds a combination stays after its keys are released.
+    pub linger: f32 = 0.9
+    /// Centre of the keys on the canvas: fractions across and down, 0..=1.
+    pub position: V2 = V2 { x: 0.5, y: 0.86 }
+}
+
+pub fn KeyStyle.clamped(s: KeyStyle) -> KeyStyle {
+    KeyStyle { size: s.size.clamp(18.0, 80.0), linger: s.linger.clamp(0.2, 3.0), position: s.position.unit(), ..s }
+}
+
+/// A built-in look; a starting point the user can tune.
+@derive(std.Json, Copy, Eq, Show)
+pub enum KeyPreset { Keycap, Porcelain, Ember, Glass, Ink, Outline }
+
+pub const KEY_PRESET_ALL: [KeyPreset; 6] = [KeyPreset.Keycap, KeyPreset.Porcelain, KeyPreset.Ember, KeyPreset.Glass, KeyPreset.Ink, KeyPreset.Outline]
+
+pub fn KeyPreset.name(x: KeyPreset) -> str {
+    match x {
+        .Keycap => "Keycap",
+        .Porcelain => "Porcelain",
+        .Ember => "Ember",
+        .Glass => "Glass",
+        .Ink => "Ink",
+        .Outline => "Outline",
+    }
+}
+
+pub fn KeyPreset.style(p: KeyPreset) -> KeyStyle {
+    match p {
+        .Keycap => KeyStyle {},
+        .Porcelain => KeyStyle { tone: .Light },
+        .Ember => KeyStyle { tone: .Ember },
+        .Glass => KeyStyle { finish: .Glass, motion: .Rise, layout: .Joined },
+        .Ink => KeyStyle { finish: .Flat, motion: .Fade, layout: .Joined, size: 30.0 },
+        .Outline => KeyStyle { finish: .Outline, tone: .Light, motion: .Fade },
+    }
+}
+
+/// The preset this style is, if it hasn't been tuned away from one.
+pub fn KeyPreset.of(s: KeyStyle) -> Option<KeyPreset> {
+    for p in KEY_PRESET_ALL {
+        if p.style() == s { return .Some(p) }
+    }
+    .None
+}
+
+/// Keystrokes for one project.
+@derive(std.Json, Eq, Show)
+pub struct Keys {
+    /// Drawn on the video.
+    pub visible: bool = false
+    pub capture: KeyCapture = KeyCapture.Off
+    pub presses: Vec<KeyPress> = []
+    pub style: KeyStyle = KeyStyle {}
+}

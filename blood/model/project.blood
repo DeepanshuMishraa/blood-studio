@@ -1,0 +1,562 @@
+/// Edit-time model of a capture: everything the inspector and timeline control.
+/// Pure data, no UI types, so the compositor, exporter and tests share it.
+namespace cue
+
+// ---------------------------------------------------------------- annotations
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ShapeKind { Rect, Ellipse, Line, Arrow }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum TextFace { Simple, Bold, Mono, Rounded }
+
+/// What sits behind a text annotation: a soft shadow, a rounded box, or a capsule.
+@derive(std.Json, Copy, Eq, Show)
+pub enum TextBackdrop { Standard, Box, Pill }
+
+/// Which edge of a text box stays put when its text gets longer or shorter.
+@derive(std.Json, Copy, Eq, Show)
+pub enum TextAlignment { Left, Center, Right }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct NPoint {
+    pub x: f32
+    pub y: f32
+}
+
+/// Rect in canvas-normalised coordinates (0..1).
+@derive(std.Json, Copy, Eq, Show)
+pub struct NRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+@derive(std.Json, Eq, Show)
+pub enum AnnotationKind {
+    Shape { kind: ShapeKind, color: Rgb, filled: bool, width: f32 }
+    Text {
+        text: str
+        size: f32
+        color: Rgb
+        style: TextFace
+        backdrop: TextBackdrop = TextBackdrop.Standard
+        align: TextAlignment = TextAlignment.Left
+    }
+    Pixelate { amount: f32 }
+    Spotlight { dim: f32 }
+    Pen { points: Vec<NPoint>, color: Rgb, width: f32 }
+    Highlighter { points: Vec<NPoint>, color: Rgb, width: f32 }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Annotation {
+    pub id: u64
+    pub rect: NRect
+    pub kind: AnnotationKind
+    /// Some for motion-mode text layers that live on the timeline.
+    pub time: Option<Span>
+}
+
+// ---------------------------------------------------------------- pairing
+
+/// How two captures share the frame: along a row, down a column, one in front of the other,
+/// or overlapping diagonally.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Arrangement { Side, Stack, Front, Cascade }
+
+/// Where the smaller of two side-by-side (or stacked) captures lines up.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Align { Start, Center, End }
+
+/// How much of a paired capture's editor look is drawn: all of it as a card, or its picture
+/// and frame over this capture's background.
+@derive(std.Json, Copy, Eq, Show)
+pub enum PairLook { AsEdited, Shared }
+
+@derive(std.Json, Eq, Show)
+pub struct Pair {
+    /// Folder name of the paired capture inside the library.
+    pub capture: str = ""
+    pub arrangement: Arrangement = Arrangement.Side
+    pub look: PairLook = PairLook.AsEdited
+    /// The paired capture comes first: left, on top, or filling the frame behind.
+    pub swap: bool = false
+    /// Space between the two, as % of the frame's short side. Below zero they overlap.
+    pub gap: f32 = 3.0
+    /// Space around the two, as % of the frame's short side.
+    pub margin: f32 = 4.0
+    /// Which is bigger: below zero the first, above the second.
+    pub balance: f32 = 0.0
+    /// Side and stacked: where the smaller one lines up.
+    pub align: Align = Align.Center
+    /// In front and cascade: height as % of the frame's.
+    pub size: f32 = 62.0
+    /// In front: where the front capture sits, as fractions of the free space across and down.
+    pub place: V2 = V2 { x: 0.95, y: 0.92 }
+    /// Where they overlap, this capture is drawn over the paired one.
+    pub host_on_top: bool = false
+    /// Seconds into this video at which the paired one starts playing. Before it, the paired
+    /// capture holds its first frame; after it ends, its last.
+    pub offset: f64 = 0.0
+}
+
+priv fn unit_or_half(v: f32) -> f32 { if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 } }
+
+pub fn Pair.clamp_in(mut p: Pair) {
+    p.gap = p.gap.clamp(-50.0, 30.0)
+    p.margin = p.margin.clamp(0.0, 20.0)
+    p.balance = p.balance.clamp(-60.0, 60.0)
+    p.size = p.size.clamp(25.0, 95.0)
+    p.place = V2 { x: unit_or_half(p.place.x), y: unit_or_half(p.place.y) }
+    if !p.offset.is_finite() { p.offset = 0.0 }
+}
+
+// ---------------------------------------------------------------- timeline
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Segment {
+    pub start: f64
+    pub end: f64
+    pub speed: f32
+    pub hide_cursor: bool
+}
+
+pub fn Segment.out_len(s: Segment) -> f64 { (s.end - s.start) / s.speed.to_f64() }
+
+/// One instant inside the blend window around a join. The live side plays on; the other side
+/// holds its edge frame, so nothing from the deleted span is shown.
+@derive(Copy, Eq, Show)
+pub struct Join {
+    /// Source time of the outgoing side (live before the cut, then held at its last frame).
+    pub a: f64
+    /// Source time of the incoming side (held at its first frame, then live after the cut).
+    pub b: f64
+    /// Eased 0..1 weight of the incoming side.
+    pub mix: f32
+    /// Past the cut point, so the incoming side is the one playing.
+    pub incoming: bool
+}
+
+/// A held frame's source time and the opacity it is laid over the live frame with.
+@derive(Copy, Eq, Show)
+pub struct Held {
+    pub time: f64
+    pub opacity: f32
+}
+
+pub fn Join.held(j: Join) -> Held {
+    if j.incoming { Held { time: j.a, opacity: 1.0 - j.mix } } else { Held { time: j.b, opacity: j.mix } }
+}
+
+/// Where an output time lands in the source, and in which segment.
+@derive(Copy, Eq, Show)
+pub struct SourceAt {
+    pub time: f64
+    pub segment: u64
+}
+
+// ---------------------------------------------------------------- project
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Mode { Static, Motion }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum SourceKind { Screenshot, Recording }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Source {
+    pub kind: SourceKind
+    pub width: u32
+    pub height: u32
+    pub fps: f32
+    pub duration: f64
+    pub has_camera: bool
+    pub camera_offset: f64
+    pub has_system_audio: bool
+    pub has_mic: bool
+    /// Capture size in points, for cursor coordinate mapping.
+    pub points_w: f32
+    pub points_h: f32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Project {
+    pub name: str
+    pub source: Source
+    pub mode: Mode
+    pub appearance: Appearance
+    pub cursor: Cursor
+    pub camera: Camera
+    pub zoom: Zoom
+    pub audio: Audio = Audio {}
+    pub segments: Vec<Segment>
+    pub annotations: Vec<Annotation>
+    pub captions: Captions = Captions {}
+    pub keys: Keys = Keys {}
+    /// Another capture shown beside this one.
+    pub pair: Option<Pair>
+    pub next_id: u64
+}
+
+/// Length a still image plays for in Motion mode.
+pub const STILL_MOTION_SECS: f64 = 5.0
+/// Half the output-time window over which a join blends its two sides.
+pub const JOIN_HALF: f64 = 0.2
+
+pub fn Project.new(name: str, source: Source) -> Project {
+    let recording = source.kind is .Recording
+    let segments: Vec<Segment> = []
+    if source.duration > 0.0 { segments.push(Segment { start: 0.0, end: source.duration, speed: 1.0, hide_cursor: false }) }
+    Project {
+        name: name.clone(),
+        source,
+        mode: if recording { .Motion } else { .Static },
+        appearance: Appearance.standard(),
+        cursor: Cursor.standard(),
+        camera: Camera.standard(),
+        // Auto zoom follows recorded cursor activity; screenshots have none.
+        zoom: Zoom.standard(if recording { ZoomMode.Auto } else { ZoomMode.Manual }),
+        segments,
+        annotations: [],
+        pair: .None,
+        next_id: 1,
+    }
+}
+
+/// Aspect of the rendered canvas. With zero padding and no browser frame the canvas is the
+/// (cropped) capture itself, so no background shows and nothing is cut off; otherwise it is the
+/// chosen layout aspect. Sized so the short side is 1080, like the presets.
+pub fn Project.canvas_aspect(p: Project) -> AspectRatio {
+    // Two captures share a frame of the chosen shape. Projects paired before frame sizes were
+    // in pixels saved a bare 16×9.
+    if p.pair is .Some(_) { return p.appearance.aspect.at_least(320) }
+    p.solo_canvas_aspect().at_least(320)
+}
+
+/// The canvas as if this capture were shown on its own: what its editor shows.
+pub fn Project.solo_canvas_aspect(p: Project) -> AspectRatio {
+    if p.appearance.background.padding > 0.0 || !(p.appearance.browser.chrome is .None) { return p.appearance.aspect }
+    let w = p.source.width.to_f32()
+    let h = p.source.height.to_f32()
+    if p.appearance.crop is .Some(c) {
+        w = w * c.w
+        h = h * c.h
+    }
+    if w < 1.0 || h < 1.0 { return p.appearance.aspect }
+    let k: f32 = 1080.0 / w.min(h)
+    AspectRatio { w: (w * k).round().to_u32(), h: (h * k).round().to_u32() }
+}
+
+/// Pull timed annotations back inside the output timeline, e.g. after a trim shortened it.
+/// Clips keep their length when they fit and slide back from the end; longer ones shrink.
+pub fn Project.fit_clips_to_duration(mut p: Project) {
+    let total = p.out_duration()
+    if total <= 0.0 { return }
+    p.audio.edit_music { mut m => if m.clips.is_empty() { m.clips.push(MusicClip.whole(total)) } }
+    for a in mut p.annotations {
+        if a.time is .Some(t) {
+            let len = (t.end - t.start).clamp(0.0, total)
+            let start = t.start.min(total - len).max(0.0)
+            a.time = .Some(Span { start, end: start + len })
+        }
+    }
+}
+
+/// Give a screenshot in Motion mode a clip to play; no-op when it already has one.
+/// `source.duration` stays 0 for a still, which made zoom blocks clamp to nothing, so the
+/// clip's end becomes the duration the timeline and the exporter share.
+pub fn Project.ensure_still_timeline(mut p: Project) {
+    if !(p.source.kind is .Screenshot) || !(p.mode is .Motion) { return }
+    if p.segments.is_empty() { p.segments.push(Segment { start: 0.0, end: STILL_MOTION_SECS, speed: 1.0, hide_cursor: false }) }
+    let end: f64 = 0.0
+    for s in p.segments { end = end.max(s.end) }
+    if p.source.duration < end { p.source.duration = end }
+}
+
+/// Change how long a screenshot plays in Motion mode. Zoom blocks are pulled inside it.
+pub fn Project.set_still_length(mut p: Project, wanted: f64) {
+    let secs = wanted.clamp(1.0, 30.0)
+    p.ensure_still_timeline()
+    p.source.duration = secs
+    if !p.segments.is_empty() {
+        p.segments[0].start = 0.0
+        p.segments[0].end = secs
+        p.segments[0].speed = 1.0
+    }
+    for b in mut p.zoom.blocks {
+        b.start = b.start.min(secs - 0.3).max(0.0)
+        b.end = b.end.min(secs).max(b.start + 0.3)
+    }
+    p.zoom.blocks.retain { b => b.end > b.start + 0.05 }
+}
+
+/// Give a still a timeline `wanted` seconds long in Motion mode, e.g. to play beside a paired
+/// recording. Unlike `set_still_length` this follows the recording past the 30 s a still is
+/// usually held for. Does nothing to a recording.
+pub fn Project.play_still_for(mut p: Project, wanted: f64) {
+    if !(p.source.kind is .Screenshot) { return }
+    p.mode = .Motion
+    p.set_still_length(wanted)
+    let secs = wanted.max(1.0)
+    p.source.duration = secs
+    if !p.segments.is_empty() { p.segments[0].end = secs }
+}
+
+pub fn Project.fresh_id(mut p: Project) -> u64 {
+    if p.next_id == std.u64.MAX {
+        let taken: Set<u64> = Set.new()
+        for a in p.annotations { let _ = taken.insert(a.id) }
+        let free: u64 = 1
+        while taken.contains(free) { free += 1 }
+        return free
+    }
+    let id = p.next_id
+    p.next_id += 1
+    id
+}
+
+priv fn clamp_key(k: Keyframe) -> Keyframe {
+    let out = k
+    out.scale = k.scale.clamp(1.0, 4.0)
+    if k.focus is .Some(f) { out.focus = .Some(f.unit()) }
+    out.position = V2 { x: k.position.x.clamp(-1500.0, 1500.0), y: k.position.y.clamp(-1500.0, 1500.0) }
+    out.rotation = k.rotation.clamped()
+    out
+}
+
+priv fn Appearance.sanitize(mut a: Appearance) {
+    a.background.padding = a.background.padding.clamp(0.0, 40.0)
+    a.background.blur = a.background.blur.clamp(0.0, 100.0)
+    a.background.noise = a.background.noise.clamp(0.0, 100.0)
+    a.border.radius = a.border.radius.clamp(0.0, 200.0)
+    a.border.thickness = a.border.thickness.clamp(0.0, 40.0)
+    a.shadow.opacity = a.shadow.opacity.clamp(0.0, 100.0)
+    a.shadow.blur = a.shadow.blur.clamp(0.0, 200.0)
+    a.shadow.offset = V2 { x: a.shadow.offset.x.clamp(-1.0, 1.0), y: a.shadow.offset.y.clamp(-1.0, 1.0) }
+    a.browser.size = a.browser.size.clamp(0.6, 1.8)
+    a.aspect = a.aspect.at_least(320)
+    if a.scene_shadow is .Some(s) { a.scene_shadow = .Some(SceneShadow { opacity: s.opacity.clamp(0.0, 100.0), ..s }) }
+    if a.crop is .Some(c) {
+        let x = c.x.clamp(0.0, 1.0)
+        let y = c.y.clamp(0.0, 1.0)
+        a.crop = .Some(CropRect { x, y, w: c.w.min(1.0 - x).max(0.01), h: c.h.min(1.0 - y).max(0.01) })
+    }
+}
+
+priv fn Zoom.sanitize(mut z: Zoom, duration: f64) {
+    z.scale = z.scale.clamp(1.0, 4.0)
+    z.auto_scale = z.auto_scale.clamp(1.1, 4.0)
+    z.smoothing = z.smoothing.clamp(0.0, 1.0)
+    z.rotation = z.rotation.clamped()
+    for b in mut z.blocks {
+        b.start = b.start.max(0.0)
+        b.end = b.end.max(b.start + 0.1)
+        if duration > 0.0 {
+            b.start = b.start.min((duration - 0.1).max(0.0))
+            b.end = b.end.min(duration).max(b.start + 0.1)
+        }
+        b.set_start_keyframe(clamp_key(b.start_keyframe()))
+        if b.to is .Some(k) { b.to = .Some(clamp_key(k)) }
+    }
+    z.blocks.retain { b => b.end > b.start + 0.05 }
+}
+
+/// Pull values back into the ranges the inspector and compositor assume. Used after a project
+/// is patched from JSON (MCP, hand-edited files) so a bad value cannot reach the renderer.
+/// Media files and the overall shape of the project are left untouched.
+pub fn Project.sanitize(mut p: Project) {
+    p.appearance.sanitize()
+
+    p.cursor.size = p.cursor.size.clamp(0.5, 3.0)
+    p.cursor.rotate = p.cursor.rotate.clamp(-180.0, 180.0)
+    p.cursor.motion_blur_amount = p.cursor.motion_blur_amount.clamp(0.0, 100.0)
+    p.cursor.motion.tilt = p.cursor.motion.tilt.clamp(0.0, 200.0)
+    p.cursor.motion.snappiness = p.cursor.motion.snappiness.clamp(60.0, 800.0)
+    p.cursor.motion.drag = p.cursor.motion.drag.clamp(4.0, 100.0)
+    p.cursor.motion.weight = p.cursor.motion.weight.clamp(0.2, 4.0)
+
+    p.camera.size = p.camera.size.clamp(10.0, 90.0)
+    p.camera.padding = p.camera.padding.clamp(0.0, 100.0)
+    p.camera.roundness = p.camera.roundness.clamp(0.0, 100.0)
+    p.camera.anchor = p.camera.anchor.clamped()
+    for c in mut p.camera.clips {
+        if c.look is .Some(l) { c.look = .Some(l.clamped()) }
+    }
+    p.camera.removal.edge_softness = p.camera.removal.edge_softness.clamp(0.0, 100.0)
+    p.camera.removal.edge_inset = p.camera.removal.edge_inset.clamp(0.0, 100.0)
+    p.camera.removal.pop_out = p.camera.removal.pop_out.clamp(0.0, 100.0)
+    p.camera.removal.replacement_blur = p.camera.removal.replacement_blur.clamp(0.0, 100.0)
+
+    p.captions.style = p.captions.style.clamped()
+    p.keys.style = p.keys.style.clamped()
+    match std.mem.replace(mut p.pair, .None) {
+        .Some(pair) => {
+            pair.clamp_in()
+            p.pair = .Some(move pair)
+        }
+        .None => {}
+    }
+
+    p.audio.master.volume = p.audio.master.volume.clamp(0.0, MAX_BOOST)
+    p.audio.mic.volume = p.audio.mic.volume.clamp(0.0, MAX_BOOST)
+    p.audio.system.volume = p.audio.system.volume.clamp(0.0, MAX_BOOST)
+    p.audio.edit_music { mut m =>
+        m.level.volume = m.level.volume.clamp(0.0, 100.0)
+        // The file's length isn't known here; keep the range ordered and wide enough.
+        if m.range is .Some(r) {
+            let start = r.start.min(r.end).max(0.0)
+            let end = r.start.max(r.end)
+            m.range = if start.is_finite() && end.is_finite() { .Some(SongRange { start, end: end.max(start + SONG_MIN_LEN) }) } else { .None }
+        }
+    }
+
+    let duration = p.source.duration.max(0.0)
+    p.zoom.sanitize(duration)
+    if duration > 0.0 {
+        for s in mut p.segments {
+            s.start = s.start.clamp(0.0, duration)
+            s.end = s.end.clamp(0.0, duration)
+            if s.end <= s.start { s.end = (s.start + 0.1).min(duration) }
+            s.speed = s.speed.clamp(SPEED_MIN, SPEED_MAX)
+        }
+    }
+    p.ensure_still_timeline()
+    p.fit_clips_to_duration()
+    let total = p.out_duration()
+    p.audio.edit_music { mut m => m.sanitize(total) }
+    p.next_id = std.num.max(p.next_id, 1)
+    for a in p.annotations {
+        if a.id < std.u64.MAX { p.next_id = std.num.max(p.next_id, a.id + 1) }
+    }
+}
+
+/// Output duration after trims and speed changes.
+pub fn Project.out_duration(p: Project) -> f64 {
+    let total: f64 = 0.0
+    for s in p.segments { total += s.out_len() }
+    total
+}
+
+/// Map output time to a source time and segment.
+pub fn Project.source_time(p: Project, out_t: f64) -> Option<SourceAt> {
+    let acc: f64 = 0.0
+    for i in 0..p.segments.len() {
+        let s = p.segments[i]
+        let len = s.out_len()
+        if out_t < acc + len || i + 1 == p.segments.len() {
+            return .Some(SourceAt { time: s.start + (out_t - acc).clamp(0.0, len) * s.speed.to_f64(), segment: i })
+        }
+        acc += len
+    }
+    .None
+}
+
+/// Whether the cut between segment `i` and the next skips source (something was deleted between
+/// them), as opposed to a plain split that plays straight through.
+pub fn Project.is_join(p: Project, i: u64) -> bool {
+    i + 1 < p.segments.len() && (p.segments[i].end - p.segments[i + 1].start).abs() > 0.001
+}
+
+/// The join being blended at output time `out_t`, if any. Each side's window shrinks so it
+/// never covers more than half of either neighbouring segment.
+pub fn Project.join_at(p: Project, out_t: f64) -> Option<Join> {
+    let acc: f64 = 0.0
+    for i in 0..p.segments.len() {
+        let a = p.segments[i]
+        acc += a.out_len()
+        if out_t < acc - JOIN_HALF { return .None }
+        if !p.is_join(i) { continue }
+        let b = p.segments[i + 1]
+        let half = JOIN_HALF.min(a.out_len() / 2.0).min(b.out_len() / 2.0)
+        let d = out_t - acc
+        if half <= 0.000001 || d.abs() >= half { continue }
+        let x = ((d + half) / (2.0 * half)).to_f32()
+        let incoming = d >= 0.0
+        return .Some(Join {
+            a: if incoming { a.end } else { a.end + d * a.speed.to_f64() },
+            b: if incoming { b.start + d * b.speed.to_f64() } else { b.start },
+            mix: x * x * (3.0 - 2.0 * x),
+            incoming,
+        })
+    }
+    .None
+}
+
+/// Map source time to output time (first segment containing it).
+pub fn Project.out_time(p: Project, src_t: f64) -> Option<f64> {
+    let acc: f64 = 0.0
+    for s in p.segments {
+        if src_t >= s.start && src_t <= s.end { return .Some(acc + (src_t - s.start) / s.speed.to_f64()) }
+        acc += s.out_len()
+    }
+    .None
+}
+
+/// Batch version of `out_time` for a track with many words, keys or clicks. Ordered cuts can
+/// use a binary search. A repeated or reordered passage must still map to the first segment in
+/// playback order, so `starts` stays empty for those.
+pub struct OutTimes {
+    priv starts: Vec<f64>
+}
+
+pub fn Project.out_times(p: Project) -> OutTimes {
+    let starts: Vec<f64> = []
+    if p.segments.len() < 2 { return OutTimes { starts } }
+    for i in 1..p.segments.len() {
+        if p.segments[i - 1].end > p.segments[i].start { return OutTimes { starts } }
+    }
+    let elapsed: f64 = 0.0
+    for s in p.segments {
+        starts.push(elapsed)
+        elapsed += s.out_len()
+    }
+    OutTimes { starts }
+}
+
+pub fn OutTimes.at(o: OutTimes, p: Project, t: f64) -> Option<f64> {
+    if o.starts.is_empty() { return p.out_time(t) }
+    let lo: u64 = 0
+    let hi = p.segments.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if p.segments[mid].end < t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= p.segments.len() { return .None }
+    let s = p.segments[lo]
+    if t < s.start { return .None }
+    .Some(o.starts[lo] + (t - s.start) / s.speed.to_f64())
+}
+
+/// Split the segment containing `src_t` in two. No-op near edges.
+pub fn Project.split_at(mut p: Project, src_t: f64) -> bool {
+    for i in 0..p.segments.len() {
+        let s = p.segments[i]
+        if src_t > s.start + 0.05 && src_t < s.end - 0.05 {
+            p.segments[i].end = src_t
+            return (try p.segments.insert(i + 1, Segment { start: src_t, ..s })).is_ok()
+        }
+    }
+    false
+}
+
+/// Merge segment `i` with the following one.
+pub fn Project.merge_with_next(mut p: Project, i: u64) -> bool {
+    if i + 1 >= p.segments.len() { return false }
+    let b = p.segments[i + 1]
+    p.segments[i].start = p.segments[i].start.min(b.start)
+    p.segments[i].end = p.segments[i].end.max(b.end)
+    (try p.segments.remove(i + 1)).is_ok()
+}
+
+pub fn Project.remove_segment(mut p: Project, i: u64) -> bool {
+    if p.segments.len() <= 1 || i >= p.segments.len() { return false }
+    (try p.segments.remove(i)).is_ok()
+}
+
+pub fn Project.clear_trims(mut p: Project, i: u64) {
+    if i >= p.segments.len() { return }
+    p.segments[i].start = 0.0
+    p.segments[i].end = p.source.duration
+}
