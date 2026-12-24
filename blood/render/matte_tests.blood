@@ -1,0 +1,11 @@
+namespace render
+
+test "camera matte clamps edge taps, interpolates and keeps premultiplication" {
+    let rgba: [u8; 12] = [50, 100, 150, 200, 50, 100, 150, 200, 50, 100, 150, 200]
+    let mask: [u8; 2] = [0, 255]
+    assert apply_matte(mut rgba, (3, 1), mask, (2, 1), 60.0, 37.5)
+    assert rgba[0] == 0 && rgba[3] == 0
+    assert rgba[4] == 25 && rgba[5] == 50 && rgba[6] == 75 && rgba[7] == 100
+    assert rgba[8] == 50 && rgba[11] == 200
+    assert !apply_matte(mut rgba, (3, 1), mask, (2, 2), 0.0, 0.0)
+}
