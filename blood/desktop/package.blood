@@ -1,0 +1,23 @@
+Package {
+    name: "desktop"
+    deps: [Dep { name: "core" }, Dep { name: "gfx" }]
+    ffi: Ffi {
+        symbols: [
+            "NSScreen", "NSEvent", "NSRunningApplication", "NSBitmapImageRep",
+            "NSString", "NSArray", "NSDictionary", "NSData", "NSPasteboard", "NSURL", "NSSound",
+            "CGWindowListCopyWindowInfo", "objc_release", "pthread_main_np",
+            "stringWithUTF8String:", "UTF8String", "count", "objectAtIndex:", "objectForKey:",
+            "unsignedIntValue", "doubleValue", "alloc", "screens", "deviceDescription", "localizedName",
+            "frame", "visibleFrame", "backingScaleFactor", "mouseLocation", "runningApplicationWithProcessIdentifier:",
+            "activateWithOptions:", "icon", "CGImageForProposedRect:context:hints:", "initWithCGImage:",
+            "representationUsingType:properties:", "dictionary", "length", "getBytes:length:", "generalPasteboard",
+            "clearContents", "setString:forType:", "setData:forType:", "writeObjects:", "arrayWithObject:",
+            "dataWithBytes:length:", "fileURLWithPath:", "initWithContentsOfFile:byReference:", "setVolume:",
+            "play", "isPlaying",
+            "GetTopWindow", "GetWindow", "GetWindowThreadProcessId", "GetWindowRect", "GetWindowTextW",
+            "IsWindowVisible", "IsIconic", "SetForegroundWindow", "GetCursorPos"
+        ]
+        macos: Link { frameworks: ["Foundation", "AppKit", "CoreGraphics"] }
+        windows: Link { libs: ["user32"] }
+    }
+}
