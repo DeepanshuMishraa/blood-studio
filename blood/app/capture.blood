@@ -15,9 +15,11 @@ priv struct CaptureBar {
     camera: Option<str> = .None
     mic: Option<str> = .None
     phones: Vec<media.DeviceInfo> = []
+    ocr: bool = false
     video: bool = false
     countdown: u32 = 0
     serial: u64 = 0
+    due: Option<u64> = .None
     hidden: bool = false
     notice: str = ""
     url: str = ""
@@ -32,6 +34,8 @@ priv fn open_bar(mut b: CaptureBar) needs { std.sys.Env, std.sys.Process } {
     b.hidden = false
     b.notice = ""
     b.countdown = 0
+    b.due = .None
+    b.ocr = false
     b.devices = media.list_devices() catch { e => { b.notice = e.message(); return } }
     b.target = media.Target.primary(b.devices)
 }
@@ -99,6 +103,9 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
                     if b.target is .Display(id) && id == d.id { label = "Display ${i+1}  ·  ${d.width.to_u64()} × ${d.height.to_u64()}" }
                 }
                 button(mut v, p, "display", label, .Bar(.NextDisplay), b.target is .Display(_))
+                button(mut v, p, "area", "Area", .Pick(.Begin(.Area)), b.target is .Area { .. })
+                button(mut v, p, "window", "Window", .Pick(.Begin(.Window)), b.target is .Window(_))
+                if b.mode == 0 { button(mut v, p, "text", "Capture text", .Pick(.Begin(.Text))) }
             }
             if b.mode == 1 { recording_inputs(s, mut v) }
         }
@@ -106,26 +113,40 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
-    let dir = core.new_capture_dir(.Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
+priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, core.Desktop } {
+    if s.bar.ocr {
+        s.bar.ocr = false
+        let text = media.recognize_text(s.bar.target) catch { e => { s.bar.notice = e.message(); return } }
+        if text.trim().is_empty() { s.bar.notice = "No text found in that area."; return }
+        if (try core.copy_string(text)) is .Err(e) { s.bar.notice = e.message(); return }
+        core.play(.Copied, s.settings)
+        s.bar.notice = "Text copied to clipboard."
+        return
+    }
+    let dir = core.new_capture_dir_at(s.lib.root, .Screenshot) catch { e => { s.bar.notice = "Cannot create a capture folder: $e"; return } }
     let file = core.screenshot_file(dir)
     let page = s.bar.mode == 2
     let result = if page { try media.webshot(s.bar.url.trim(), file, s.bar.web) } else { try media.screenshot(s.bar.target, file) }
     let (w, h) = match result {
         .Ok(size) => size
-        .Err(e) => { s.bar.notice = e.message(); return }
+        .Err(e) => {
+            s.bar.notice = e.message()
+            if (try core.delete(dir)).is_err() { s.bar.notice = "${s.bar.notice} Check $dir for partial files." }
+            return
+        }
     }
     let framing = if page { cue.Framing.Framed } else { s.bar.target.framing() }
     if (try core.import_screenshot(dir, w, h, framing)) is .Err(e) { s.bar.notice = "Image saved to $file. Project write failed: $e"; return }
-    if s.settings.auto_copy_screenshot && (try std.sys.Fs.read(file)) is .Ok(bytes) {
-        if (try ui.desktop.clipboard_write_png(bytes)).is_err() { s.error = "Screenshot saved. Couldn’t copy the image to the clipboard." }
+    core.play(.Screenshot, s.settings)
+    if s.settings.auto_copy_screenshot && (try core.copy_png(file)) is .Err(e) {
+        s.error = e.message()
     }
     s.bar.open = false
     refresh(mut s)
     open_project(mut s, dir)
 }
 
-priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.desktop.Host } {
+priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, core.Desktop } {
     if !s.bar.open { return }
     s.bar.notice = ""
     match move action {
@@ -163,16 +184,18 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
             if s.bar.mode == 3 && s.bar.phones.is_empty() { s.bar.notice = "No iPhone connected."; return }
             if s.bar.mode != 3 { s.bar.video = s.bar.mode == 1 }
             s.bar.serial += 1
-            s.bar.countdown = if s.bar.mode == 2 { 0 } else { s.settings.countdown }
+            s.bar.countdown = if s.bar.mode == 2 || s.bar.ocr { 0 } else { s.settings.countdown }
+            if s.bar.countdown > 0 { core.play(.CountdownTick, s.settings) }
             s.bar.hidden = s.bar.countdown == 0
-            cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(s.bar.serial)))
+            s.bar.due = .Some(std.sys.Clock.now() + if s.bar.hidden { 180000000 } else { 1000000000 })
         }
         .Tick(serial) => {
             if serial != s.bar.serial { return }
             if s.bar.countdown > 0 {
                 s.bar.countdown -= 1
+                if s.bar.countdown > 0 { core.play(.CountdownTick, s.settings) }
                 s.bar.hidden = s.bar.countdown == 0
-                cmds.after(std.time.millis(if s.bar.hidden { 180 } else { 1000 }), .Bar(.Tick(serial)))
+                s.bar.due = .Some(std.sys.Clock.now() + if s.bar.hidden { 180000000 } else { 1000000000 })
             } else {
                 s.bar.hidden = false
                 if s.bar.video { s.hud.action = .Some(.Start); s.bar.open = false }

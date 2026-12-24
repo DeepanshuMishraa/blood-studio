@@ -143,13 +143,5 @@ priv fn install_frame(mut r: ui.app.Runner<Window, Msg>, mut d: Document, move f
 priv fn render_worker(worker: preview.Previewer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } {
     let renderer = render.Renderer.new(gfx.Resources.new())
     defer render.Renderer.release(move renderer)
-    worker.worker(renderer) { p, size, host, pair, side =>
-        host.with_inputs { inp =>
-            if pair is .Some(other) && side is .Some(second) {
-                second.with_inputs { inputs =>
-                    renderer.compose_paired(p, size, inp, host.scene, .Some(render.PairSide { project: other.snapshot.project, inputs, scene: second.scene }))
-                }
-            } else { renderer.compose(p, size, inp, host.scene) }
-        }
-    }
+    worker.worker(renderer)
 }
