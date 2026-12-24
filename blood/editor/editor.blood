@@ -26,6 +26,7 @@ pub enum Msg {
     Song(ui.DragEvent), ShowTracks, Cut, NewZoom(f64), CutAt(f64), Length(f64)
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
+    Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit)
 }
 
 pub struct Model {
@@ -69,6 +70,7 @@ pub struct Model {
     pub shadows: Vec<ui.ImageId> = []
     pub movement: cue.MovementPreview = cue.MovementPreview.new()
     pub elapsed: f64 = 0.0
+    pub captions: CaptionPanel = CaptionPanel {}
     ticking: bool = false
 }
 
@@ -248,8 +250,15 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
         .Aspect(aspect) => s.project.appearance.aspect = aspect
         .Chrome(chrome) => s.project.appearance.browser.chrome = chrome
         .Voice(voice) => s.project.audio.voice = voice
-        .Template(t) => s.project.captions.style = t.style()
-        .Preset(p) => s.project.keys.style = p.style()
+        .Template(t) => { s.project.captions.style = t.style(); s.project.captions.visible = true }
+        .Preset(p) => {
+            let keep = s.project.keys.style
+            s.project.keys.style = cue.KeyStyle { position: keep.position, filter: keep.filter, ..p.style() }
+            s.project.keys.visible = true
+        }
+        .Pair(edit) => edit.apply(mut s)
+        .KeyLook(edit) => edit.apply(mut s.project.keys.style)
+        .CaptionLook(edit) => edit.apply(mut s)
         .Layout(l) => {
             if s.layer() is .Some(i) {
                 s.project.camera.clips[i].layout = l
@@ -291,6 +300,7 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy => s.request = .Some(.Copy)
         .Escape => { s.finish_text(); s.tool = .Select; s.sel = .None; s.stroke = .None; s.menu = false; s.cutting = false }
         .Host(r) => s.request = .Some(r)
+        .Caption(action) => s.caption_action(move action)
         .PickColor(target) => { s.picker = .Some(target); s.hex = target.read(s.project).hex() }
         .Hex(value) => {
             s.hex = move value

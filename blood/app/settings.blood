@@ -94,6 +94,10 @@ priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env
         .Reset => { s.settings.reset_shortcuts(); s.prefs.recording = .None }
     }
     apply_theme(mut s)
+    save_prefs(mut s)
+}
+
+priv fn save_prefs(mut s: App) needs { std.sys.Env, std.sys.Fs } {
     s.prefs.dirty = true
     if (try s.settings.save()) is .Err(e) { s.prefs.notice = e.message }
 }

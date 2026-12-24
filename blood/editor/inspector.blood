@@ -198,7 +198,16 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     }
                     flip(mut v, "Show camera", look.visible, .Toggle(.Camera))
                     flip(mut v, "Mirror", look.mirror, .Toggle(.Mirror))
-                    for l in cue.CAMERA_LAYOUT_ALL { pill(mut v, "${l}", "${l}", layout == l, .Layout(l)) }
+                    for l in cue.CAMERA_LAYOUT_ALL {
+                        let name = match l {
+                            .Default => "Default"
+                            .Fullscreen => "Fullscreen"
+                            .Presenter => "Presenter"
+                            .ShortForm => "Short-form"
+                            .SplitScreen => "Split Screen"
+                        }
+                        pill(mut v, name, name, layout == l, .Layout(l))
+                    }
                     let variants = layout.variants()
                     for i in 0..variants.len() {
                         pill(mut v, variants[i], variants[i], i == variant.to_u64(), .Look(.Variant(i.to_u8())))
@@ -251,28 +260,9 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     }
                     pill(mut v, "choose", "Choose music…", false, .Host(.PickMusic))
                 }
-                .Captions => {
-                    flip(mut v, "Show captions", s.project.captions.visible, .Toggle(.Captions))
-                    for t in cue.TEMPLATE_ALL { pill(mut v, t.name(), t.name(), s.project.captions.style == t.style(), .Template(t)) }
-                    sliders(s, mut v, [Param.CaptionSize, Param.CaptionRest, Param.CaptionShadow], w)
-                    flip(mut v, "Stroke", s.project.captions.style.stroke is .Some(_), .Toggle(.Stroke))
-                    if s.project.captions.style.stroke is .Some(_) { sliders(s, mut v, [Param.CaptionStroke], w) }
-                    flip(mut v, "Backdrop", s.project.captions.style.backdrop is .Some(_), .Toggle(.Backdrop))
-                    if s.project.captions.style.backdrop is .Some(_) { sliders(s, mut v, [Param.CaptionBg], w) }
-                }
-                .Keys => {
-                    flip(mut v, "Show keystrokes", s.project.keys.visible, .Toggle(.Keys))
-                    for p in cue.KEY_PRESET_ALL { pill(mut v, p.name(), p.name(), cue.KeyPreset.of(s.project.keys.style) == .Some(p), .Preset(p)) }
-                    flip(mut v, "Shortcuts only", s.project.keys.style.filter is .Shortcuts, .Toggle(.Shortcuts))
-                    flip(mut v, "Joined", s.project.keys.style.layout is .Joined, .Toggle(.Joined))
-                    sliders(s, mut v, [Param.KeySize, Param.KeyLinger], w)
-                }
-                .Pair => {
-                    if s.project.pair is .Some(p) {
-                        note(mut v, p.capture)
-                        sliders(s, mut v, [Param.PairGap, Param.PairMargin, Param.PairBalance, Param.PairSize, Param.PairX, Param.PairY], w)
-                    } else { note(mut v, "No paired capture") }
-                }
+                .Captions => captions_panel(s, mut v, w)
+                .Keys => keys_panel(s, mut v, w)
+                .Pair => pair_panel(s, mut v, w)
                 .Layout => {
                     for preset in cue.ASPECT_PRESETS {
                         let a = cue.AspectRatio { w: preset.w, h: preset.h }
