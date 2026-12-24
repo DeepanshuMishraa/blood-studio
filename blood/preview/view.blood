@@ -1,0 +1,550 @@
+/// Cue's new interface on sample captures: the library, the editor, recording and export.
+/// Every moving part is a spring, so any of it can be interrupted midway.
+namespace preview
+
+@derive(Copy, Eq)
+pub enum Screen { Library, Editor }
+
+@derive(Copy, Eq)
+pub enum Job { Idle, Running, Done }
+
+@derive(Copy)
+pub enum Msg {
+    Open(u64), Back, Play, Tick, Seek(f32), Panel(u64), Record, Export, Reset
+    Select(u64), Grab { ix: u64, start: f32 }, Drag { ix: u64, start: f32 }, Drop
+    Set { ix: u64, value: f32 }, Flip(u64)
+}
+
+@derive(Copy)
+pub struct Block { start: f32, len: f32, zoom: f32, fx: f32, fy: f32 }
+
+pub struct Model {
+    screen: Screen = .Library
+    open: u64 = 0
+    panel: u64 = 0
+    playing: bool = false
+    ticking: bool = false
+    t: f32 = 3.1
+    blocks: Vec<Block> = [
+        Block { start: 2.2, len: 4.4, zoom: 1.75, fx: 0.72, fy: 0.34 },
+        Block { start: 9.6, len: 3.8, zoom: 2.1, fx: 0.24, fy: 0.62 },
+        Block { start: 16.4, len: 4.6, zoom: 1.55, fx: 0.55, fy: 0.8 },
+    ]
+    picked: Option<u64> = .Some(0)
+    held: Option<u64> = .None
+    knobs: Vec<f32> = [0.62, 0.38, 0.30, 0.24, 0.52, 0.45, 0.70, 0.40, 0.55, 0.36, 0.80, 0.50, 0.64, 0.42, 0.58]
+    flips: Vec<bool> = [true, false, true, true, false]
+    recording: bool = false
+    rec_t: f32 = 0.0
+    job: Job = .Idle
+    done: f32 = 0.0
+}
+
+priv const LEN: f32 = 24.0
+/// Below this the open capture is back in its card.
+priv const SHUT: f32 = 0.004
+priv const BAR: f32 = 64.0
+priv const SIDE: f32 = 288.0
+priv const TRACK: f32 = 176.0
+/// Space between the window's edge and the editor's sheets.
+priv const MARGIN: f32 = 16.0
+priv const PANELS: [str; 5] = ["Zoom", "Scene", "Cursor", "Camera", "Sound"]
+priv const KNOBS: [str; 15] = [
+    "Depth", "Tilt", "Smoothing", "Padding", "Radius", "Shadow", "Size", "Trail", "Weight", "Size", "Roundness", "Edge", "Voice", "System", "Music",
+]
+priv const FLIPS: [str; 5] = ["Follow the cursor", "Grain", "Hide when idle", "Mirror", "Duck under voice"]
+priv const NAMES: [str; 6] = ["Checkout walkthrough", "Phone onboarding", "Bug: stuck modal", "Release notes", "Design review", "Pricing page"]
+priv const LENGTHS: [str; 6] = ["0:24", "0:41", "0:09", "1:12", "3:05", "Still"]
+priv const HUES: [(u32, u32); 6] = [
+    (0xF24B3A, 0x5A0618), (0xF7B08A, 0x8E2B3C), (0x3B4A8C, 0x140F2E), (0xE9DCCB, 0xA5786A), (0x2F7F79, 0x0A2226), (0xB2325E, 0x2A0A2B),
+]
+
+/// The strand of motion each thing moves on.
+priv const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.34, bounce: 0.28 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.34 } }
+priv const LENS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.75, bounce: 0.12 }, exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 } }
+/// A capture growing out of its card into the editor, and back.
+priv const GROW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.52, bounce: 0.16 }, exit: ui.motion.Spring { duration: 0.46, bounce: 0.12 } }
+priv const TAIL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.2 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.2 } }
+/// A moving selection's edges: whichever leads runs ahead of the one that follows.
+priv const LEFT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.36, bounce: 0.1 }, exit: ui.motion.Spring { duration: 0.17, bounce: 0.0 } }
+priv const RIGHT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.17, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.1 } }
+
+priv fn hue(n: u32, a: f32) -> ui.Color { ui.Color.from_rgb(n, a) }
+priv fn ink() -> ui.Color { hue(0x0C0809, 1.0) }
+priv fn stage() -> ui.Color { hue(0x080506, 1.0) }
+priv fn plate() -> ui.Color { hue(0x1A1214, 1.0) }
+priv fn well() -> ui.Color { hue(0x120C0E, 1.0) }
+priv fn bone() -> ui.Color { hue(0xF6EEE8, 1.0) }
+priv fn dust() -> ui.Color { hue(0xA8968F, 1.0) }
+priv fn blood() -> ui.Color { hue(0xE3152F, 1.0) }
+priv fn hot() -> ui.Color { hue(0xFF5A4D, 1.0) }
+priv fn line() -> ui.Color { hue(0xFFE9E0, 0.09) }
+
+priv fn type_of(mut v: ui.View<Msg>, c: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(size, face) })
+}
+
+@inline
+priv fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, st: ui.StyleId, body: (mut ui.View<Msg>) -> ()) {
+    v.col("${key}-at", ui.Box { pad: ui.Insets { left: x.max(0.0), top: y.max(0.0) }, w: .Hug, h: .Hug }) { v =>
+        v.stack(key, ui.Box { w: .Fixed(w.max(0.0)), h: .Fixed(h.max(0.0)), style: st }) { v => body(mut v) }
+    }
+}
+
+priv fn hit(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), hover_bg: .Some(hue(0xFFE9E0, 0.07)), pressed_bg: .Some(hue(0xFFE9E0, 0.13)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    v.button_box(key, label, .Fill, .Fill, st, move msg)
+}
+
+/// A target over a picture or a track, which a hover tint would wash out.
+priv fn bare(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    v.button_box(key, label, .Fill, .Fill, st, move msg)
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+priv fn thread(w: f32, c: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: w, ink: c, caps: ui.CAP_ROUND } }
+
+priv fn mix(a: f32, b: f32, q: f32) -> f32 { a + (b - a) * q }
+
+priv fn clock(secs: f32) -> str {
+    let s = secs.max(0.0).to_u64()
+    let r = s % 60
+    if r < 10 { "${s / 60}:0${r}" } else { "${s / 60}:${r}" }
+}
+
+// ---------------------------------------------------------------- a capture's picture
+
+/// A sample recording: an app window over a lit backdrop, seen through a moving lens.
+priv fn picture(mut v: ui.View<Msg>, ix: u64, w: f32, h: f32, zoom: f32, fx: f32, fy: f32, radius: f32, tilt: f32) {
+    let c = HUES[ix]
+    v.stack("pic", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius, clip_children: true, gradient: .Some(ui.Gradient { from: hue(c.0, 1.0), to: hue(c.1, 1.0), vertical: true }) }) }) { v =>
+        let ww = w * 0.74 * zoom
+        let wh = h * 0.72 * zoom
+        // The lens looks at (fx, fy) of the window, and keeps to the window once it fills the frame.
+        let k = ((zoom - 1.0) * 1.6).clamp(0.0, 1.0)
+        let x = within((w - ww) / 2.0 + (0.5 - fx) * ww * k, w - ww)
+        let y = within((h - wh) / 2.0 + (0.5 - fy) * wh * k, h - wh)
+        v.canvas("win", ui.Size { w, h }) { mut g, _ =>
+            let bar = wh * 0.085
+            slab(mut g, x, y + 10.0 * zoom, ww, wh, hue(0x000000, 0.28))
+            slab(mut g, x, y, ww, wh, hue(0xFBF6F2, 1.0))
+            slab(mut g, x, y, ww, bar, hue(0xEDE4DE, 1.0))
+            for i in 0..3 {
+                let dot = pt(x + bar * (0.6 + i.to_f32() * 0.55), y + bar * 0.5)
+                g.line(dot, dot.translate(0.01, 0.0), thread(bar * 0.3, hue(if i == 0 { 0xE3152F } else { 0xC9BBB3 }, 1.0)))
+            }
+            slab(mut g, x, y + bar, ww * 0.2, wh - bar, hue(0xF3EAE4, 1.0))
+            for i in 0..6 {
+                let ly = y + bar + wh * (0.09 + i.to_f32() * 0.085)
+                g.line(pt(x + ww * 0.03, ly), pt(x + ww * (0.11 + (i % 3).to_f32() * 0.02), ly), thread(wh * 0.017, hue(if i == ix % 6 { c.0 } else { 0xCDBFB7 }, 1.0)))
+            }
+            g.line(pt(x + ww * 0.25, y + wh * 0.2), pt(x + ww * 0.55, y + wh * 0.2), thread(wh * 0.034, hue(0x2A1C1F, 1.0)))
+            for i in 0..3 {
+                let cx = x + ww * (0.24 + i.to_f32() * 0.245)
+                slab(mut g, cx, y + wh * 0.29, ww * 0.215, wh * 0.26, hue(if i == 2 { c.0 } else { 0xF0E5DE }, 1.0))
+                g.line(pt(cx + ww * 0.025, y + wh * 0.35), pt(cx + ww * 0.1, y + wh * 0.35), thread(wh * 0.018, hue(if i == 2 { 0xFFFFFF } else { 0xB9A9A0 }, 0.9)))
+            }
+            // A chart that breathes with the tilt.
+            let last = pt(x + ww * 0.26, y + wh * 0.86)
+            for i in 1..13 {
+                let q = i.to_f32() / 12.0
+                let next = pt(x + ww * (0.26 + q * 0.66), y + wh * (0.86 - q * 0.17 - (q * 9.0 + tilt).sin() * 0.05))
+                g.line(last, next, thread(wh * 0.012, hue(c.0, 1.0)))
+                last = next
+            }
+        }
+    }
+}
+
+/// Holds an edge between none and all of the room left over, whichever sign that has.
+priv fn within(x: f32, room: f32) -> f32 { x.clamp(room.min(0.0), room.max(0.0)) }
+
+priv fn slab(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    g.line(pt(x, y + h / 2.0), pt(x + w, y + h / 2.0), ui.canvas.StrokeStyle { width: h, ink: c })
+}
+
+// ---------------------------------------------------------------- record capsule
+
+/// One control from idle to recording: a droplet that opens into a timer and a live level.
+priv fn capsule(s: Model, mut v: ui.View<Msg>) {
+    let open = v.spring("cap", if s.recording { 1.0 } else { 0.0 }, LIFT)
+    let w: f32 = 108.0 + 132.0 * open
+    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(plate(), hue(0x5A0614, 1.0), ui.clamp01(open))), radius: 18.0, border: .Some(line()), border_w: 1.0, clip_children: true, shadow_blur: 18.0 + 14.0 * open.max(0.0), shadow_dy: 5.0, shadow_alpha: 0.4 })
+    v.stack("capsule", ui.Box { w: .Fixed(w), h: .Fixed(36.0), style: st }) { v =>
+        v.canvas("beat", ui.Size { w, h: 36.0 }) { mut g, _ =>
+            let c = pt(19.0, 18.0)
+            let pulse = if s.recording { 1.0 + 0.18 * (s.rec_t * 7.0).sin() } else { 1.0 }
+            g.line(c, c.translate(0.01, 0.0), thread(11.0 * pulse, if s.recording { hot() } else { blood() }))
+            if open > 0.05 {
+                for i in 0..22 {
+                    let q = i.to_f32()
+                    let a = ((s.rec_t * 9.0 + q * 0.9).sin() * (s.rec_t * 3.1 + q * 0.37).cos()).abs()
+                    let hgt = 2.0 + 9.0 * a * ui.clamp01(open)
+                    let x = 104.0 + q * 5.2
+                    g.line(pt(x, 18.0 - hgt), pt(x, 18.0 + hgt), thread(2.4, bone().with_alpha(0.85 * ui.clamp01(open))))
+                }
+            }
+        }
+        v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 34.0 } }) { v =>
+            v.text("w", if s.recording { clock(s.rec_t) } else { "Record" }, type_of(mut v, bone(), 13.0, if s.recording { ui.FACE_TABULAR_MONO } else { ui.FACE_SEMIBOLD }))
+        }
+        hit(mut v, "go", if s.recording { "Stop recording" } else { "Record" }, 18.0, .Record)
+    }
+}
+
+// ---------------------------------------------------------------- library
+
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+priv const EDGE: f32 = 44.0
+priv const GAP: f32 = 22.0
+priv const HEAD: f32 = 46.0
+priv const HOVER_ZOOM: f32 = 0.14
+
+/// Where a capture's card sits in a window `w` wide.
+priv fn card(ix: u64, w: f32) -> Spot {
+    let cw = (w - EDGE * 2.0 - GAP * 2.0) / 3.0
+    let ch = cw * 0.62
+    Spot { x: EDGE + (ix % 3).to_f32() * (cw + GAP), y: 30.0 + HEAD + 26.0 + (ix / 3).to_f32() * (ch + 56.0), w: cw, h: ch }
+}
+
+/// `away` is the capture now out of its card, whose place stays empty.
+priv fn library(s: Model, mut v: ui.View<Msg>, w: f32, away: Option<u64>) {
+    v.col("lib", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: EDGE, right: EDGE, top: 30.0 }, gap: 26.0 }) { v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("h", "Captures", type_of(mut v, bone(), 38.0, ui.FACE_BOLD))
+            capsule(s, mut v)
+        }
+        for r in 0..2 {
+            v.row_ix(r, ui.Box { gap: GAP }) { v =>
+                for c in 0..3 {
+                    let i = r * 3 + c
+                    let spot = card(i, w)
+                    v.col_ix(i, ui.Box { w: .Fixed(spot.w), gap: 10.0 }) { v =>
+                        let over = v.hover_within(v.scope_id())
+                        let up = v.spring("up", if over { 1.0 } else { 0.0 }, LIFT)
+                        let lift = v.style(ui.Style { radius: 16.0, shadow_blur: 12.0 + 26.0 * up.max(0.0), shadow_dy: 4.0 + 14.0 * up.max(0.0), shadow_alpha: if away == .Some(i) { 0.0 } else { 0.35 + 0.2 * ui.clamp01(up) } })
+                        v.stack("card", ui.Box { w: .Fixed(spot.w), h: .Fixed(spot.h), style: lift }) { v =>
+                            if away != .Some(i) { picture(mut v, i, spot.w, spot.h, 1.0 + HOVER_ZOOM * up, 0.5, 0.45, 16.0, up * 5.0) }
+                            bare(mut v, "open", NAMES[i], 16.0, .Open(i))
+                        }
+                        v.row("meta", ui.Box { h: .Fixed(20.0), justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 0.0) }) { v =>
+                            v.text("n", NAMES[i], type_of(mut v, bone(), 14.0, ui.FACE_MEDIUM))
+                            v.text("l", LENGTHS[i], type_of(mut v, dust(), 13.0, ui.FACE_TABULAR_MONO))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- editor
+
+priv fn lens(s: Model) -> Option<u64> {
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        if s.t >= b.start && s.t < b.start + b.len { return .Some(i) }
+    }
+    .None
+}
+
+/// The open capture: one picture that grows from its card into the editor as `open` runs from 0 to 1.
+priv fn hero(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32, open: f32) {
+    let going = s.screen is .Editor
+    let on: Option<u64> = if going { lens(s) } else { .None }
+    let b = s.blocks[on ?? 0]
+    let depth = 0.75 + s.knobs[0] * 0.5
+    // At rest in the library it waits at the zoom of a hovered card, which is where it starts from.
+    let rest = if going || open > SHUT { 1.0 } else { 1.0 + HOVER_ZOOM }
+    let zoom = v.spring("zoom", if on is .Some(_) { 1.0 + (b.zoom - 1.0) * depth } else { rest }, LENS)
+    let fx = v.spring("fx", if on is .Some(_) { b.fx } else { 0.5 }, LENS)
+    let fy = v.spring("fy", if on is .Some(_) { b.fy } else { 0.45 }, LENS)
+    let inset = v.spring("inset", s.knobs[3] * 60.0, ui.motion.SETTLE)
+    let round = v.spring("round", s.knobs[4] * 44.0, ui.motion.SETTLE)
+    if !going && open <= SHUT { return }
+
+    let w = vw - MARGIN * 3.0 - SIDE
+    let h = middle(vh)
+    let ph = ((w - inset * 2.0) * 0.6).min(h - inset * 1.2)
+    let to = Spot { x: MARGIN + (w - ph / 0.6) / 2.0, y: BAR + MARGIN + (h - ph) / 2.0, w: ph / 0.6, h: ph }
+    let from = card(s.open, vw)
+    let r = mix(16.0, round, open).max(0.0)
+    let deep = ui.clamp01(open)
+    let st = v.style(ui.Style { radius: r, shadow_blur: mix(38.0, 10.0 + s.knobs[5] * 70.0, deep), shadow_dy: mix(18.0, 8.0 + s.knobs[5] * 20.0, deep), shadow_alpha: 0.55 })
+    let pw = mix(from.w, to.w, open)
+    let tall = mix(from.h, to.h, open)
+    at(mut v, "hero", mix(from.x, to.x, open), mix(from.y, to.y, open), pw, tall, st) { v =>
+        picture(mut v, s.open, pw, tall, zoom, fx, fy, r, s.t)
+        if going { bare(mut v, "tap", "Play or pause", r, .Play) } else { bare(mut v, "tap", NAMES[s.open], r, .Open(s.open)) }
+    }
+}
+
+priv fn dock(s: Model, mut v: ui.View<Msg>) {
+    let cell: f32 = 78.0
+    let x = s.panel.to_f32() * cell
+    let l = v.spring("l", x, LEFT_EDGE)
+    let r = v.spring("r", x + cell, RIGHT_EDGE)
+    let st = v.style(ui.Style { bg: .Some(plate()), radius: 20.0, border: .Some(line()), border_w: 1.0, pad: ui.Insets.all(4.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.45 })
+    v.stack("dock", ui.Box { w: .Fixed(cell * 5.0 + 8.0), h: .Fixed(40.0), style: st }) { v =>
+        // Stretched thin while it travels, like a drop being pulled.
+        let pull = ((r - l - cell).abs() / cell).min(1.0)
+        at(mut v, "pill", l, pull * 5.0, r - l, 32.0 - pull * 10.0, v.style(ui.Style { radius: 16.0, gradient: .Some(ui.Gradient { from: hue(0xF0283C, 1.0), to: hue(0xB80E26, 1.0), vertical: true }) })) { _ => {} }
+        v.row("cells", ui.Box { w: .Fill, h: .Fill }) { v =>
+            for i in 0..5 {
+                v.stack_ix(i, ui.Box { w: .Fixed(cell), h: .Fill }) { v =>
+                    v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+                        let near = v.spring("near", if s.panel == i { 1.0 } else { 0.0 }, ui.motion.SNAP)
+                        v.text("t", PANELS[i], type_of(mut v, ui.Color.mix_srgb(dust(), hue(0xFFFFFF, 1.0), ui.clamp01(near)), 13.0, ui.FACE_SEMIBOLD))
+                    }
+                    hit(mut v, "b", PANELS[i], 16.0, .Panel(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn slider(s: Model, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    let x = v.spring("x", s.knobs[ix], ui.motion.POP).clamp(0.0, 1.05)
+    let lag = v.spring("lag", s.knobs[ix], TAIL)
+    v.col("sl", ui.Box { w: .Fixed(w), gap: 8.0 }) { v =>
+        v.row("cap", ui.Box { justify: .SpaceBetween }) { v =>
+            v.text("n", KNOBS[ix], type_of(mut v, dust(), 13.0, ui.FACE_MEDIUM))
+            v.text("v", "${(s.knobs[ix] * 100.0).round().to_u64()}", type_of(mut v, bone(), 13.0, ui.FACE_TABULAR_MONO))
+        }
+        v.stack("tr", ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { v =>
+            v.canvas("c", ui.Size { w, h: 26.0 }) { mut g, _ =>
+                let head = 9.0 + x * (w - 18.0)
+                // The cord sags away from a knob that moves faster than it can follow.
+                let sag = ((x - lag) * 90.0).clamp(-9.0, 9.0)
+                g.line(pt(9.0, 13.0), pt(w - 9.0, 13.0), thread(4.0, hue(0xFFE9E0, 0.10)))
+                g.quad_bezier(pt(9.0, 13.0), pt((9.0 + head) / 2.0, 13.0 + sag * 2.0), pt(head, 13.0), thread(4.0, blood()))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(18.0, bone()))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(6.0, blood()))
+            }
+            hit(mut v, "h", KNOBS[ix], 13.0, .Set { ix, value: s.knobs[ix] })
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { return .None }
+                .Some(.Set { ix, value: ui.clamp01((ev.x - ev.rect.x - 9.0) / (ev.rect.w - 18.0)) })
+            }
+        }
+    }
+}
+
+priv fn flip(s: Model, mut v: ui.View<Msg>, ix: u64) {
+    let on = s.flips[ix]
+    let l = v.spring("l", if on { 17.0 } else { 3.0 }, LEFT_EDGE)
+    let r = v.spring("r", if on { 35.0 } else { 21.0 }, RIGHT_EDGE)
+    let k = v.spring("k", if on { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    v.stack("fl", ui.Box { w: .Fill, h: .Fixed(38.0) }) { v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("n", FLIPS[ix], type_of(mut v, bone(), 13.0, ui.FACE_MEDIUM))
+            v.stack("sw", ui.Box { w: .Fixed(38.0), h: .Fixed(24.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.mix_srgb(hue(0x3A2C2F, 1.0), blood(), ui.clamp01(k))) }) }) { v =>
+                at(mut v, "th", l, 3.0, r - l, 18.0, v.style(ui.Style { radius: 9.0, bg: .Some(bone()) })) { _ => {} }
+            }
+        }
+        hit(mut v, "h", FLIPS[ix], 10.0, .Flip(ix))
+        v.describe_switch(on)
+    }
+}
+
+priv fn inspector(s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.col("insp", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(20.0), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
+        v.col_at("panel", s.panel, ui.Box { gap: 20.0 }) { v =>
+            // Rows arrive from further down the later they come, so the panel pours in.
+            v.text("t", PANELS[s.panel], v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(24.0, ui.FACE_BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
+            for i in 0..3 {
+                v.col_ix(i, ui.Box { style: v.style(ui.Style { animate: true, fade_enter: true, enter_dy: 24.0 + i.to_f32() * 18.0, transition: .Curve(LIFT.enter) }) }) { v => slider(s, mut v, s.panel * 3 + i, w - 40.0) }
+            }
+            v.col("f", ui.Box { style: v.style(ui.Style { animate: true, fade_enter: true, enter_dy: 80.0, transition: .Curve(LIFT.enter) }) }) { v => flip(s, mut v, s.panel) }
+        }
+    }
+}
+
+priv fn loudness(i: u64, seed: f32) -> f32 {
+    let q = i.to_f32()
+    0.16 + 0.84 * ((q * 0.31 + seed).sin() * (q * 0.083 + seed).cos() * (q * 0.71).sin()).abs()
+}
+
+priv fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let h = TRACK
+    let pps = w / LEN
+    let head = v.spring("head", s.t * pps, ui.motion.INSTANT)
+    let tail = v.spring("tail", s.t * pps, TAIL)
+    v.stack("tl", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
+        // The recording and its voice. Bars swell as the playhead passes through them.
+        v.canvas("wave", ui.Size { w, h }) { mut g, _ =>
+            for i in 0..25 {
+                let x = i.to_f32() * pps
+                g.line(pt(x, 14.0), pt(x, if i % 4 == 0 { 24.0 } else { 18.0 }), thread(1.0, hue(0xFFE9E0, 0.22)))
+            }
+            let n: u64 = 200
+            for i in 0..n {
+                let x = (i.to_f32() + 0.5) * w / n.to_f32()
+                let d = (x - head) / 34.0
+                let swell = (0.0 - d * d).exp()
+                let a = loudness(i, 1.7) * (15.0 + 14.0 * swell)
+                let c = ui.Color.mix_srgb(if x <= head { blood() } else { hue(0x5B4246, 1.0) }, hot(), swell)
+                g.line(pt(x, 136.0 - a), pt(x, 136.0 + a), thread((w / n.to_f32() * 0.52).max(1.5), c))
+            }
+        }
+        bare(mut v, "scrub", "Timeline", 22.0, .Seek(s.t))
+        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Seek(ev.ratio_x() * LEN)) } }
+        for i in 0..s.blocks.len() {
+            let b = s.blocks[i]
+            let held = s.held == .Some(i)
+            let live = lens(s) == .Some(i)
+            v.stack_at("zoom", i, ui.Box { w: .Fill, h: .Fill }) { v =>
+                let x = v.spring("x", b.start * pps, if held { ui.motion.INSTANT } else { LIFT })
+                let chase = v.spring("chase", b.start * pps, TAIL)
+                let up = v.spring("up", if held { 1.0 } else { 0.0 }, LIFT)
+                let glow = ui.clamp01(v.spring("glow", if live { 1.0 } else { 0.0 }, ui.motion.SETTLE))
+                // Dragged blocks stretch along their travel and thin out to match.
+                let pull = (x - chase).clamp(-26.0, 26.0)
+                let wide = b.len * pps + pull.abs()
+                let thin = pull.abs() * 0.22
+                let left = if pull > 0.0 { x - pull } else { x }
+                let face = ui.Style { radius: 13.0, border_w: if s.picked == .Some(i) { 1.5 } else { 0.0 }, border: .Some(bone()), shadow_blur: 26.0 * up.max(0.0), shadow_dy: 12.0 * up.max(0.0), shadow_alpha: 0.5, gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(hue(0x6A1424, 1.0), hue(0xFF4A44, 1.0), glow), to: ui.Color.mix_srgb(hue(0x46101B, 1.0), hue(0xC4102A, 1.0), glow), vertical: true }) }
+                at(mut v, "b", left, 38.0 + thin / 2.0 - 5.0 * up, wide, 48.0 - thin, v.style(face)) { v =>
+                    v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(13.0, 0.0) }) { v =>
+                        v.text("z", "Zoom", type_of(mut v, bone(), 13.0, ui.FACE_SEMIBOLD))
+                        v.text("k", "${(b.zoom * 100.0).round().to_u64()}%", type_of(mut v, bone().with_alpha(0.75), 12.0, ui.FACE_TABULAR_MONO))
+                    }
+                    hit(mut v, "h", "Zoom block ${i + 1}", 13.0, .Select(i))
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            .Start => .Some(.Grab { ix: i, start: b.start }),
+                            .Move => .Some(.Drag { ix: i, start: (ev.rect.x + ev.x - ev.start_x - MARGIN) / pps }),
+                            .End | .Cancel => .Some(.Drop),
+                        }
+                    }
+                }
+            }
+        }
+        // The playhead is a thread: its bead leads and the rest catches up.
+        v.stack("over", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
+            v.canvas("thread", ui.Size { w, h }) { mut g, _ =>
+                let bow = (head - tail).clamp(-70.0, 70.0)
+                g.quad_bezier(pt(head, 14.0), pt(head - bow * 0.35, h * 0.5), pt(head - bow, h), thread(2.5, bone()))
+                g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(13.0, bone()))
+                g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(6.0, blood()))
+            }
+        }
+    }
+}
+
+priv fn export_button(s: Model, mut v: ui.View<Msg>) {
+    let busy = v.spring("busy", if s.job is .Running { 1.0 } else { 0.0 }, LIFT)
+    let w: f32 = 104.0 + 60.0 * busy
+    let level = v.spring("level", if s.job is .Idle { 0.0 } else { s.done }, ui.motion.SETTLE)
+    v.stack("exp", ui.Box { w: .Fixed(w), h: .Fixed(36.0), style: v.style(ui.Style { bg: .Some(if s.job is .Idle { bone() } else { hue(0x3A0A14, 1.0) }), radius: 18.0, clip_children: true, animate: true }) }) { v =>
+        if !(s.job is .Idle) {
+            v.canvas("fill", ui.Size { w, h: 36.0 }) { mut g, _ =>
+                // Fills like a vial: the surface rolls while it rises, then goes flat.
+                let n: u64 = 40
+                for i in 0..n {
+                    let q = i.to_f32() / n.to_f32()
+                    let roll = (q * 9.0 + s.done * 60.0).sin() * 3.0 * ui.clamp01(busy)
+                    let top = 36.0 - level * 40.0 + roll
+                    let x = (q + 0.5 / n.to_f32()) * w
+                    if top < 36.0 { g.line(pt(x, top.max(-2.0)), pt(x, 38.0), ui.canvas.StrokeStyle { width: w / n.to_f32() + 0.8, ink: blood() }) }
+                }
+            }
+        }
+        v.col("tx", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            let words = match s.job { .Idle => "Export", .Running => "Exporting ${(s.done * 100.0).to_u64()}%", .Done => "Exported" }
+            v.text("t", words, type_of(mut v, if s.job is .Idle { ink() } else { bone() }, 13.0, ui.FACE_SEMIBOLD))
+        }
+        hit(mut v, "h", "Export", 18.0, .Export)
+    }
+}
+
+/// The height left between the bar and the timeline.
+priv fn middle(h: f32) -> f32 { h - BAR - TRACK - MARGIN * 3.0 }
+
+/// The editor's sheets, which slide in around the capture as `open` runs from 0 to 1.
+priv fn editor(s: Model, mut v: ui.View<Msg>, w: f32, h: f32, open: f32) {
+    let out = 1.0 - ui.clamp01(open)
+    v.col("ed", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: MARGIN, right: MARGIN }, gap: 16.0 }) { v =>
+        v.row("bar", ui.Box { h: .Fixed(BAR), align: .Center, justify: .SpaceBetween }) { v =>
+            v.row("left", ui.Box { w: .Fixed(280.0), align: .Center, gap: 8.0 }) { v =>
+                v.stack("back", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { v =>
+                    v.canvas("ch", ui.Size { w: 36.0, h: 36.0 }) { mut g, _ =>
+                        g.line(pt(20.5, 11.5), pt(14.0, 18.0), thread(2.2, bone()))
+                        g.line(pt(14.0, 18.0), pt(20.5, 24.5), thread(2.2, bone()))
+                    }
+                    hit(mut v, "h", "Back to captures", 18.0, .Back)
+                }
+                v.text("name", NAMES[s.open], type_of(mut v, bone(), 15.0, ui.FACE_SEMIBOLD))
+            }
+            dock(s, mut v)
+            v.row("right", ui.Box { w: .Fixed(280.0), align: .Center, justify: .End }) { v => export_button(s, mut v) }
+        }
+        v.row("mid", ui.Box { h: .Fixed(middle(h)), pad: ui.Insets { left: w - MARGIN * 2.0 - SIDE + out * 150.0 } }) { v => inspector(s, mut v, SIDE, middle(h)) }
+        v.col("low", ui.Box { pad: ui.Insets { top: out * 130.0 } }) { v => timeline(s, mut v, w - MARGIN * 2.0) }
+    }
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let vp = v.vp()
+    v.key(.Space, ui.Mods {}, .Play)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.Char('r'), ui.Mods {}, .Record)
+    for i in 0..5 { v.key(.Char("12345".byte(i).to_u32()), ui.Mods {}, .Panel(i)) }
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink()) }) }) { v =>
+        let going = s.screen is .Editor
+        let open = v.spring("open", if going { 1.0 } else { 0.0 }, GROW)
+        if open < 0.5 {
+            v.stack("under", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: 1.0 - 2.0 * ui.clamp01(open) }) }) { v =>
+                library(s, mut v, vp.w, if going || open > SHUT { .Some(s.open) } else { .None })
+            }
+        }
+        hero(s, mut v, vp.w, vp.h, open)
+        if open > 0.25 {
+            v.stack("sheets", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: ui.clamp01((open - 0.25) / 0.6) }) }) { v => editor(s, mut v, vp.w, vp.h, open) }
+        }
+    }
+}
+
+priv fn tick(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    if s.ticking { return }
+    s.ticking = true
+    cmds.after(std.time.millis(16), .Tick)
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Open(i) => { s.open = i; s.screen = .Editor; s.job = .Idle }
+        .Back => { s.screen = .Library; s.playing = false }
+        .Play => if s.screen is .Editor { s.playing = !s.playing; tick(mut s, mut cmds) }
+        .Seek(t) => { s.t = t.clamp(0.0, LEN); s.playing = false }
+        .Panel(i) => s.panel = i
+        .Record => { s.recording = !s.recording; s.rec_t = 0.0; tick(mut s, mut cmds) }
+        .Export => if s.job is .Idle { s.job = .Running; s.done = 0.0; tick(mut s, mut cmds) }
+        .Reset => s.job = .Idle
+        .Select(i) => { s.picked = .Some(i); s.t = s.blocks[i].start + 0.3; s.panel = 0 }
+        .Grab { ix, start } => { s.held = .Some(ix); s.picked = .Some(ix); s.blocks[ix].start = start }
+        .Drag { ix, start } => {
+            let lo = if ix > 0 { s.blocks[ix - 1].start + s.blocks[ix - 1].len } else { 0.0 }
+            let hi = if ix + 1 < s.blocks.len() { s.blocks[ix + 1].start } else { LEN }
+            s.blocks[ix].start = start.max(lo).min(hi - s.blocks[ix].len)
+        }
+        .Drop => s.held = .None
+        .Set { ix, value } => s.knobs[ix] = value
+        .Flip(i) => s.flips[i] = !s.flips[i]
+        .Tick => {
+            s.ticking = false
+            let dt: f32 = 1.0 / 60.0
+            if s.playing { s.t = if s.t + dt >= LEN { 0.0 } else { s.t + dt } }
+            if s.recording { s.rec_t += dt }
+            if s.job is .Running {
+                s.done = (s.done + dt / 3.4).min(1.0)
+                if s.done >= 1.0 { s.job = .Done; cmds.after(std.time.millis(1600), .Reset) }
+            }
+            if s.playing || s.recording || s.job is .Running { tick(mut s, mut cmds) }
+        }
+    }
+    cmds
+}

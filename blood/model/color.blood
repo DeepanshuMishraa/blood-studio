@@ -1,0 +1,146 @@
+namespace cue
+
+@derive(Copy, Eq, Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub const WHITE: Rgb = Rgb { r: 255, g: 255, b: 255 }
+pub const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
+
+pub fn rgb(n: u32) -> Rgb { Rgb { r: (n >> 16).to_u8(), g: (n >> 8).to_u8(), b: n.to_u8() } }
+
+pub fn Rgb.u32(c: Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+
+priv fn hex_digit(n: u8) -> u8 { if n < 10 { '0' + n } else { 'A' + (n - 10) } }
+
+pub fn Rgb.hex(c: Rgb) -> str {
+    let out = std.bytes.Bytes.with_capacity(7)
+    out.push_byte('#')
+    for v in [c.r, c.g, c.b] {
+        out.push_byte(hex_digit(v >> 4))
+        out.push_byte(hex_digit(v & 15))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hex_value(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+pub fn Rgb.parse(text: str) -> Option<Rgb> {
+    let s = text.trim()
+    let from: u64 = 0
+    while from < s.len() && s.byte(from) == '#' { from += 1 }
+    if s.len() - from != 6 { return .None }
+    let n: u32 = 0
+    for i in from..s.len() {
+        let .Some(d) = hex_value(s.byte(i)) else { return .None }
+        n = (n << 4) | d
+    }
+    .Some(rgb(n))
+}
+
+priv fn mix(a: u8, b: u8, t: f32) -> u8 {
+    let x = a.to_f32()
+    (x + (b.to_f32() - x) * t).round().clamp(0.0, 255.0).to_u8()
+}
+
+pub fn Rgb.lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    Rgb { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t) }
+}
+
+impl std.Json for Rgb {
+    fn to_json(c: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(c.r, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(c.g, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(c.b, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        cue.codec.eat(bytes, mut at, '[', "a colour")?
+        let r = std.Json.from_json_at<u8>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ',', "`,`")?
+        let g = std.Json.from_json_at<u8>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ',', "`,`")?
+        let b = std.Json.from_json_at<u8>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ']', "`]`")?
+        Rgb { r, g, b }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "a colour") }
+}
+
+/// What fills the canvas behind a capture, or replaces a camera's background.
+@derive(Eq, Show)
+pub enum Fill {
+    None
+    Color(Rgb)
+    Gradient { from: Rgb, to: Rgb }
+    Wallpaper(u64)
+    Image(str)
+}
+
+@derive(std.Json, Copy)
+priv struct Ends {
+    from: Rgb
+    to: Rgb
+}
+
+impl std.Json for Fill {
+    fn to_json(f: Self, mut out: [u8], mut at: u64) {
+        match f {
+            .None => { std.json.put_str(mut out, mut at, "None"); return }
+            .Color(c) => {
+                cue.codec.put_tag(mut out, mut at, "Color")
+                std.Json.to_json(c, mut out, mut at)
+            }
+            .Gradient { from, to } => {
+                cue.codec.put_tag(mut out, mut at, "Gradient")
+                std.Json.to_json(Ends { from, to }, mut out, mut at)
+            }
+            .Wallpaper(n) => {
+                cue.codec.put_tag(mut out, mut at, "Wallpaper")
+                std.Json.to_json(n, mut out, mut at)
+            }
+            .Image(path) => {
+                cue.codec.put_tag(mut out, mut at, "Image")
+                std.json.put_str(mut out, mut at, path)
+            }
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let tag = cue.codec.open_tag(bytes, mut at, depth)?
+        if !tag.held {
+            if tag.name == "None" { return Fill.None }
+            fail cue.codec.bad(start, "a fill")
+        }
+        let inner = depth + 1
+        let fill: Fill = if tag.name == "Color" {
+            Fill.Color(std.Json.from_json_at<Rgb>(bytes, mut at, inner)?)
+        } else if tag.name == "Gradient" {
+            let g = std.Json.from_json_at<Ends>(bytes, mut at, inner)?
+            Fill.Gradient { from: g.from, to: g.to }
+        } else if tag.name == "Wallpaper" {
+            Fill.Wallpaper(std.Json.from_json_at<u64>(bytes, mut at, inner)?)
+        } else if tag.name == "Image" {
+            Fill.Image(std.Json.from_json_at<str>(bytes, mut at, inner)?)
+        } else {
+            fail cue.codec.bad(start, "a fill")
+        }
+        cue.codec.close_tag(bytes, mut at)?
+        fill
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "a fill") }
+}

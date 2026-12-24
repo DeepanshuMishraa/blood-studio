@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cue in Blood</title>
+<style>
+  @font-face { font-family:Figtree; font-weight:400; src:url(fonts/Figtree-Regular.ttf) }
+  @font-face { font-family:Figtree; font-weight:500; src:url(fonts/Figtree-Medium.ttf) }
+  @font-face { font-family:Figtree; font-weight:600; src:url(fonts/Figtree-SemiBold.ttf) }
+  @font-face { font-family:Figtree; font-weight:700; src:url(fonts/Figtree-Bold.ttf) }
+  @font-face { font-family:"DM Mono"; font-weight:400; src:url(fonts/DMMono-Regular.ttf) }
+  :root { color-scheme:dark; background:#0c0809; color:#f6eee8; font:14px Figtree,sans-serif }
+  body { margin:0; height:100vh; overflow:hidden }
+  #surface { position:relative; width:100vw; height:100vh; overflow:hidden; user-select:none; touch-action:none }
+  canvas,#access,#access-overlay,:is(#access,#access-overlay) button { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+  :is(#access,#access-overlay) button { background:none; border:0; padding:0; color:transparent; outline:none }
+  #status { position:absolute; left:-9999px }
+  #error { position:fixed; left:16px; bottom:16px; margin:0; color:#ff9c93; z-index:9 }
+</style>
+<div id="surface" role="group" aria-label="Cue">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</div>
+<span id="status" role="status"></span>
+<p id="error" role="alert" hidden></p>
+<script type="module">
+  await Promise.all(['400','500','600','700'].map(w => document.fonts.load(`${w} 14px Figtree`)).concat(document.fonts.load('14px "DM Mono"')))
+  document.getElementById('surface').dataset.height = innerHeight
+  await import('./host.js')
+</script>
+</html>
