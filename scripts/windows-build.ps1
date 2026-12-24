@@ -4,6 +4,10 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../target'),
     [string]$BinaryDir,
     [string]$FFmpegBin,
+    [string]$VoskBin,
+    [string]$VoskModel,
+    [ValidatePattern('^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$')]
+    [string]$VoskLocale,
     [string]$VCRuntimeDir
 )
 
@@ -64,6 +68,14 @@ if ($BinaryDir) {
     throw 'Build in an x64 Windows Developer PowerShell, or supply -BinaryDir with the two Windows executables.'
 }
 if ($FFmpegBin) { $FFmpegBin = Resolve-Directory $FFmpegBin }
+if ($VoskBin) { $VoskBin = Resolve-Directory $VoskBin }
+if ($VoskModel) {
+    $VoskModel = Resolve-Directory $VoskModel
+    if (!(Test-Path -LiteralPath (Join-Path $VoskModel 'am/final.mdl') -PathType Leaf) -and
+        !(Test-Path -LiteralPath (Join-Path $VoskModel 'final.mdl') -PathType Leaf)) {
+        throw 'Point -VoskModel at an extracted Vosk model, not its parent directory.'
+    }
+}
 if ($VCRuntimeDir) {
     $VCRuntimeDir = Resolve-Directory $VCRuntimeDir
 } elseif ($env:VCToolsRedistDir) {
@@ -106,6 +118,16 @@ try {
     } else {
         Write-Warning 'The package requires ffmpeg, ffprobe and ffplay on PATH. Supply -FFmpegBin to bundle them.'
     }
+    if ($VoskBin) {
+        $speech = (New-Item -ItemType Directory -Path (Join-Path $bundle 'speech')).FullName
+        Copy-Image (Join-Path $VoskBin 'libvosk.dll') $speech
+        $launcher += 'set "BLOOD_VOSK_LIBRARY=%~dp0speech\libvosk.dll"'
+    }
+    if ($VoskModel) {
+        Copy-Item -LiteralPath $VoskModel -Destination (Join-Path $bundle 'model') -Recurse -Force
+        $launcher += 'set "BLOOD_VOSK_MODEL=%~dp0model"'
+    }
+    if ($VoskLocale) { $launcher += "set `"BLOOD_VOSK_LOCALE=$VoskLocale`"" }
     $launcher += 'start "" "%~dp0blood-studio.exe" %*'
     [IO.File]::WriteAllText((Join-Path $bundle 'Start Blood Studio.cmd'), ($launcher -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
 
