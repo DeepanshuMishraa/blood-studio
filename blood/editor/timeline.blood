@@ -13,6 +13,7 @@ pub struct TrackEvent {
     end: f64
 }
 
+@derive(Copy)
 pub struct Track {
     pub scroll: f32 = 0.0
     pub pps: f32 = 0.0
@@ -159,6 +160,10 @@ priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f
             }
             bare(mut v, "drag", label, 9.0, .Select(item))
             v.on_drag { ev =>
+                if s.cutting {
+                    if ev.kind is .Start { return .Some(.CutAt(a.time(left + ev.x - ev.rect.x))) }
+                    return .None
+                }
                 let grip = (ev.start_x - ev.rect.x)
                 let edge = (ev.rect.w / 3.0).min(10.0)
                 let grab: Grab = if grip < edge { .Left } else if grip > ev.rect.w - edge { .Right } else { .Move }
@@ -208,6 +213,15 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
         }
         bare(mut v, "scrub", "Timeline", 18.0, .Play)
         v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Seek(a.time(ev.x - ev.rect.x))) } }
+        at(mut v, "effects", 0.0, 26.0, w, 30.0, ui.StyleId.none()) { v =>
+            if s.project.zoom.blocks.is_empty() {
+                v.row("hint", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { v => note(mut v, "Click or drag to add motion effects") }
+            }
+            bare(mut v, "create", "Add motion effect", 9.0, .AddZoom)
+            v.on_drag { ev =>
+                if ev.kind is .Start { .Some(.NewZoom(a.time(ev.x - ev.rect.x).clamp(0.0, s.duration()))) } else { .None }
+            }
+        }
         for i in 0..s.project.zoom.blocks.len() {
             let b = s.project.zoom.blocks[i]
             clip(s, mut v, a, .Zoom(i), "Zoom  ${hundredths(b.scale)}x", 26.0, s.project.out_time(b.start) ?? b.start, s.project.out_time(b.end) ?? b.end)

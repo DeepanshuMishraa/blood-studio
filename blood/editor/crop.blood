@@ -1,0 +1,195 @@
+namespace editorui
+
+@derive(Copy, Eq)
+pub enum CropHandle { Move, N, S, E, W, NE, NW, SE, SW }
+
+@derive(Copy, Eq)
+pub enum CropAspect { Any, Original, Wide, Standard, Square, Portrait }
+
+pub const FULL_CROP: cue.CropRect = cue.CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+
+@derive(Copy)
+pub struct Crop {
+    pub rect: cue.CropRect = FULL_CROP
+    pub aspect: CropAspect = .Any
+    grab: Option<CropHandle> = .None
+    original: cue.CropRect = FULL_CROP
+}
+
+pub fn CropAspect.label(a: CropAspect) -> str {
+    match a {
+        .Any => "Any"
+        .Original => "Original"
+        .Wide => "16:9"
+        .Standard => "4:3"
+        .Square => "1:1"
+        .Portrait => "9:16"
+    }
+}
+
+priv fn CropAspect.k(a: CropAspect, src: cue.Source) -> Option<f32> {
+    let original = src.width.to_f32().max(1.0) / src.height.to_f32().max(1.0)
+    let ratio: f32 = match a {
+        .Any => { return .None }
+        .Original => original
+        .Wide => 16.0 / 9.0
+        .Standard => 4.0 / 3.0
+        .Square => 1.0
+        .Portrait => 9.0 / 16.0
+    }
+    .Some(ratio / original)
+}
+
+pub fn Crop.set_aspect(mut c: Crop, aspect: CropAspect, src: cue.Source) {
+    c.aspect = aspect
+    let .Some(k) = aspect.k(src) else { return }
+    let w = k.min(1.0)
+    let h = (1.0 / k).min(1.0)
+    c.rect = cue.CropRect {
+        x: (c.rect.x + (c.rect.w - w) / 2.0).clamp(0.0, 1.0 - w),
+        y: (c.rect.y + (c.rect.h - h) / 2.0).clamp(0.0, 1.0 - h), w, h,
+    }
+}
+
+pub fn Crop.dimension(mut c: Crop, width: bool, pixels: f32, src: cue.Source) {
+    let r = c.rect
+    if !pixels.is_finite() { return }
+    if width {
+        r.w = (pixels / src.width.to_f32().max(1.0)).clamp(0.04, 1.0)
+        if c.aspect.k(src) is .Some(k) { r.h = (r.w / k).min(1.0); r.w = r.h * k }
+    } else {
+        r.h = (pixels / src.height.to_f32().max(1.0)).clamp(0.04, 1.0)
+        if c.aspect.k(src) is .Some(k) { r.w = (r.h * k).min(1.0); r.h = r.w / k }
+    }
+    r.x = r.x.min(1.0 - r.w).max(0.0)
+    r.y = r.y.min(1.0 - r.h).max(0.0)
+    c.rect = r
+}
+
+pub fn lock_aspect(dragged: cue.CropRect, handle: CropHandle, k: f32, old: cue.CropRect) -> cue.CropRect {
+    let r = dragged
+    match handle {
+        .Move => {}
+        .N | .S => {
+            r.w = (r.h.min(1.0 / k) * k).min(1.0)
+            r.h = r.w / k
+            r.x = (old.x + (old.w - r.w) / 2.0).clamp(0.0, 1.0 - r.w)
+            if handle is .N { r.y = (old.y + old.h - r.h).max(0.0) }
+        }
+        .E | .W => {
+            r.h = (r.w.min(k) / k).min(1.0)
+            r.w = r.h * k
+            r.y = (old.y + (old.h - r.h) / 2.0).clamp(0.0, 1.0 - r.h)
+            if handle is .W { r.x = (old.x + old.w - r.w).max(0.0) }
+        }
+        .NW | .NE | .SW | .SE => {
+            let west = handle is .NW || handle is .SW
+            let north = handle is .NW || handle is .NE
+            let ax = if west { old.x + old.w } else { old.x }
+            let ay = if north { old.y + old.h } else { old.y }
+            let max_w = if west { ax } else { 1.0 - ax }
+            let max_h = if north { ay } else { 1.0 - ay }
+            r.w = r.w.min(max_w)
+            r.h = r.w / k
+            if r.h > max_h { r.h = max_h; r.w = r.h * k }
+            r.x = if west { ax - r.w } else { ax }
+            r.y = if north { ay - r.h } else { ay }
+        }
+    }
+    r
+}
+
+priv fn handle_at(r: cue.CropRect, e: ui.DragEvent) -> CropHandle {
+    let x = e.x - e.rect.x
+    let y = e.y - e.rect.y
+    let west = (x - r.x * e.rect.w).abs() < 13.0
+    let east = (x - (r.x + r.w) * e.rect.w).abs() < 13.0
+    let north = (y - r.y * e.rect.h).abs() < 13.0
+    let south = (y - (r.y + r.h) * e.rect.h).abs() < 13.0
+    if west { if north { .NW } else if south { .SW } else { .W } }
+    else if east { if north { .NE } else if south { .SE } else { .E } }
+    else if north { .N } else if south { .S } else { .Move }
+}
+
+fn Crop.drag(mut c: Crop, e: ui.DragEvent, src: cue.Source) {
+    if e.kind is .Start { c.grab = .Some(handle_at(c.rect, e)); c.original = c.rect; return }
+    if e.kind is .Cancel { c.rect = c.original; c.grab = .None; return }
+    if e.kind is .End { c.grab = .None; return }
+    let .Some(handle) = c.grab else { return }
+    let r = c.original
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    let fx = e.ratio_x()
+    let fy = e.ratio_y()
+    match handle {
+        .Move => {
+            r.x = (r.x + (e.x - e.start_x) / e.rect.w).clamp(0.0, 1.0 - r.w)
+            r.y = (r.y + (e.y - e.start_y) / e.rect.h).clamp(0.0, 1.0 - r.h)
+        }
+        .W | .NW | .SW => { r.x = fx.min(x1 - 0.04).max(0.0); r.w = x1 - r.x }
+        .E | .NE | .SE => r.w = (fx - r.x).max(0.04).min(1.0 - r.x)
+        _ => {}
+    }
+    match handle {
+        .N | .NW | .NE => { r.y = fy.min(y1 - 0.04).max(0.0); r.h = y1 - r.y }
+        .S | .SW | .SE => r.h = (fy - r.y).max(0.04).min(1.0 - r.y)
+        _ => {}
+    }
+    if c.aspect.k(src) is .Some(k) { r = lock_aspect(r, handle, k, c.original) }
+    c.rect = r
+}
+
+fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
+    let src = s.project.source
+    let scale = ((w - 80.0) / src.width.to_f32().max(1.0)).min((h - 132.0) / src.height.to_f32().max(1.0))
+    let pw = src.width.to_f32() * scale
+    let ph = src.height.to_f32() * scale
+    let r = c.rect
+    v.stack("crop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(stage()), radius: 18.0 }) }) { v =>
+        at(mut v, "image", (w - pw) / 2.0, (h - ph) / 2.0, pw, ph, ui.StyleId.none()) { v =>
+            let image = if s.crop_image.is_none() { s.image } else { s.crop_image }
+            if !image.is_none() { v.image("source", ui.Size { w: pw, h: ph }, image) }
+            v.canvas("mask", ui.Size { w: pw, h: ph }) { mut g, _ =>
+                let x = pw * r.x
+                let y = ph * r.y
+                let right = pw * (r.x + r.w)
+                let bottom = ph * (r.y + r.h)
+                let shade = hue(0x060206, 0.68)
+                for band in 0..4 {
+                    let top: f32 = if band == 0 { 0.0 } else if band == 1 { bottom } else { y }
+                    let end = if band == 0 { y } else if band == 1 { ph } else { bottom }
+                    let left: f32 = if band == 3 { right } else { 0.0 }
+                    let edge = if band == 2 { x } else { pw }
+                    let mid = (top + end) / 2.0
+                    if end > top && edge > left { g.line(pt(left, mid), pt(edge, mid), ui.canvas.StrokeStyle { width: end - top, ink: shade }) }
+                }
+                for i in 0..4 {
+                    let line = thread(if i == 0 || i == 3 { 2.0 } else { 0.5 }, bone())
+                    let xx = x + r.w * pw * i.to_f32() / 3.0
+                    let yy = y + r.h * ph * i.to_f32() / 3.0
+                    g.line(pt(xx, y), pt(xx, bottom), line)
+                    g.line(pt(x, yy), pt(right, yy), line)
+                }
+            }
+            bare(mut v, "handles", "Resize or move crop", 0.0, .CropReset)
+            v.on_drag { ev => .Some(.CropDrag(ev)) }
+        }
+        v.col("bars", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), justify: .SpaceBetween }) { v =>
+            v.row("aspects", ui.Box { gap: 6.0, justify: .Center }) { v =>
+                for a in [CropAspect.Any, CropAspect.Original, CropAspect.Wide, CropAspect.Standard, CropAspect.Square, CropAspect.Portrait] {
+                    pill(mut v, a.label(), a.label(), c.aspect == a, .CropAspect(a))
+                }
+            }
+            v.row("save", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
+                let spec = ui.FieldSpec { w: .Fixed(78.0), style: v.style(ui.Style { color: .Some(bone()), bg: .Some(plate()), radius: 8.0 }) }
+                v.field("width", "Width", "${(r.w * src.width.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: true, value: move value } }
+                note(mut v, "×")
+                v.field("height", "Height", "${(r.h * src.height.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: false, value: move value } }
+                note(mut v, "px")
+                pill(mut v, "reset", "Reset", false, .CropReset)
+                pill(mut v, "cancel", "Cancel", false, .Crop)
+                pill(mut v, "apply", "Save crop", true, .CropSave)
+            }
+        }
+    }
+}
