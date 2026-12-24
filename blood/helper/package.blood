@@ -28,7 +28,24 @@ Package {
             "performRequests:error:", "results", "topCandidates:", "string", "boundingBox", "domain",
             "homeDirectoryForCurrentUser", "path", "date", "timeIntervalSince1970", "mainBundle",
             "executableURL", "setExecutableURL:", "setArguments:", "fileHandleWithNullDevice",
-            "setStandardOutput:", "setStandardError:", "launchAndReturnError:", "isRunning"]
+            "setStandardOutput:", "setStandardError:", "launchAndReturnError:", "isRunning",
+            "contextWithOptions:", "imageWithCVPixelBuffer:", "extent", "imageByApplyingTransform:",
+            "imageByCroppingToRect:", "imageByCompositingOverImage:", "blackColor", "imageWithColor:",
+            "render:toBitmap:rowBytes:bounds:format:colorSpace:", "render:toCVPixelBuffer:bounds:colorSpace:",
+            "createCGImage:fromRect:", "null", "kCI*", "socket", "setsockopt", "connect", "shutdown",
+            "write", "close", "deviceWithUniqueID:", "beginConfiguration", "commitConfiguration",
+            "canSetSessionPreset:", "setSessionPreset:", "deviceInputWithDevice:error:", "canAddInput:",
+            "setAlwaysDiscardsLateVideoFrames:", "setVideoSettings:", "setSampleBufferDelegate:queue:",
+            "canAddOutput:", "addOutput:", "activeFormat", "videoSupportedFrameRateRanges", "minFrameRate",
+            "maxFrameRate", "lockForConfiguration:", "setActiveVideoMinFrameDuration:", "setActiveVideoMaxFrameDuration:",
+            "unlockForConfiguration", "startRunning", "stopRunning", "synchronizationClock",
+            "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
+            "pixelBufferPool", "appendPixelBuffer:withPresentationTime:", "setPreviewWhilePaused:", "bytes",
+            "URLAssetWithURL:options:", "tracksWithMediaType:", "assetReaderWithAsset:error:",
+            "assetReaderTrackOutputWithTrack:outputSettings:", "startReading", "copyNextSampleBuffer",
+            "nominalFrameRate", "naturalSize", "setQualityLevel:", "setOutputPixelFormat:",
+            "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString",
+            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]
