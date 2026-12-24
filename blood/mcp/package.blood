@@ -1,0 +1,4 @@
+Package {
+    name: "mcp"
+    deps: [Dep { name: "cue" }, Dep { name: "gfx" }, Dep { name: "render" }, Dep { name: "media" }, Dep { name: "core" }]
+}

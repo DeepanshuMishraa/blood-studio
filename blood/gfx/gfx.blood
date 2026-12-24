@@ -1,0 +1,5 @@
+/// Pixels: the pixmap, vector fill, text raster, blur, warp and image files.
+namespace gfx
+
+/// Premultiplied RGBA8, row-major with no padding.
+pub struct Pixmap { w: u32, h: u32, px: Vec<u8> }

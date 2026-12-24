@@ -1,0 +1,2 @@
+/// Settings, the capture store, pairing, upload, the prompter and sounds.
+namespace core

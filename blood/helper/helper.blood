@@ -1,0 +1,2 @@
+/// The Mac capture helper: ScreenCaptureKit, camera, Vision and Speech.
+namespace helper

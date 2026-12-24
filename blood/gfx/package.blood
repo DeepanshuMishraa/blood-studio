@@ -1,0 +1,4 @@
+Package {
+    name: "gfx"
+    deps: [Dep { name: "cue" }]
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "media"
+    deps: [Dep { name: "cue" }, Dep { name: "gfx" }, Dep { name: "render" }]
+}

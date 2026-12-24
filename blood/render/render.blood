@@ -1,0 +1,2 @@
+/// The CPU compositor shared by the live preview and the exporter.
+namespace render
