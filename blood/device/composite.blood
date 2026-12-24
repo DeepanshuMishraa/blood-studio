@@ -31,6 +31,47 @@ priv fn silhouette_shadow(body: gfx.Pixmap, screen: [Vec<ScreenPx>], s: ShadowSp
     .Some(Shadow { x, y, opacity: s.opacity, pm })
 }
 
+@inline
+priv fn shadow_axis(i: i64, size: u64) -> (u64, u64, f32) {
+    let p = ((i.to_f32() + 0.5) / SHADOW_Q.to_f32() - 0.5).clamp(0.0, (size - 1).to_f32())
+    let a = p.to_u64()
+    (a, std.num.min(a + 1, size - 1), p - a.to_f32())
+}
+
+priv fn draw_shadow(sh: Shadow, mut canvas: gfx.Pixmap) needs { std.tasks.Tasks } {
+    let w = sh.pm.w.to_u64()
+    let h = sh.pm.h.to_u64()
+    let x0 = std.num.max(sh.x.to_i64(), 0)
+    let y0 = std.num.max(sh.y.to_i64(), 0)
+    let x1 = std.num.min(sh.x.to_i64() + (w * SHADOW_Q).to_i64(), canvas.w.to_i64())
+    let y1 = std.num.min(sh.y.to_i64() + (h * SHADOW_Q).to_i64(), canvas.h.to_i64())
+    if x1 <= x0 || y1 <= y0 { return }
+    let stride = canvas.w.to_u64() * 4
+    let rows = canvas.px.slice_mut(y0.to_u64() * stride, y1.to_u64() * stride)
+    let norm: f32 = 1.0 / 255.0
+    let opacity = sh.opacity.clamp(0.0, 1.0)
+    std.tasks.par_for_chunks_mut<u8>(mut rows, stride) { i, mut row =>
+        let (ya, yb, fy) = shadow_axis(y0 + i.to_i64() - sh.y.to_i64(), h)
+        let top = ya * w * 4 + 3
+        let bot = yb * w * 4 + 3
+        for x in x0..x1 {
+            let (xa, xb, fx) = shadow_axis(x - sh.x.to_i64(), w)
+            let a = (1.0 - fx) * (1.0 - fy) * (sh.pm.px[top + xa * 4].to_f32() * norm)
+            a += fx * (1.0 - fy) * (sh.pm.px[top + xb * 4].to_f32() * norm)
+            a += (1.0 - fx) * fy * (sh.pm.px[bot + xa * 4].to_f32() * norm)
+            a += fx * fy * (sh.pm.px[bot + xb * 4].to_f32() * norm)
+            if a == 0.0 { continue }
+            a *= opacity
+            let d = x.to_u64() * 4
+            for c in 0u64..4 {
+                let src: f32 = if c == 3 { a } else { 0.0 }
+                let out = src + row[d + c].to_f32() * norm * (1.0 - a)
+                row[d + c] = (out * 255.0).round_ties_even().to_u8()
+            }
+        }
+    }
+}
+
 priv struct Tap { first: u64, weights: Vec<f32> }
 
 priv fn taps(origin: f32, n: u64, limit: u64, k: f32) -> Vec<Tap> {
@@ -169,11 +210,7 @@ priv fn draw_rows(s: Shot, mut canvas: gfx.Pixmap, video: Option<view gfx.Pixmap
 }
 
 pub fn Shot.composite(s: Shot, mut canvas: gfx.Pixmap, video: Option<view gfx.Pixmap>, crop: Crop) needs { std.tasks.Tasks } {
-    if s.shadow is .Some(sh) {
-        let q = SHADOW_Q.to_f32()
-        let tr = gfx.Transform.from_row(q, 0.0, 0.0, q, sh.x.to_f32(), sh.y.to_f32())
-        canvas.draw_pixmap(0, 0, sh.pm, gfx.PixmapPaint { opacity: sh.opacity, quality: .Bilinear }, tr, .None)
-    }
+    if s.shadow is .Some(sh) { draw_shadow(sh, mut canvas) }
     if video is .Some(pm) {
         let h: f32 = 1.0
         for slot in s.slots { h = h.max(slot.1) }
