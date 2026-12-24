@@ -1,4 +1,4 @@
 Package {
     name: "core"
-    deps: [Dep { name: "cue" }]
+    deps: [Dep { name: "cue" }, Dep { name: "media" }]
 }
