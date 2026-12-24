@@ -105,3 +105,23 @@ test "appearance colors affect the named target without changing the other gradi
     on(mut s, .Undo, mut cmds)
     assert ColorTarget.From(false).read(s.project) == cue.WHITE
 }
+
+test "HSV color drags remember hue through white and commit one undo per gesture" {
+    for value in [0x000000u32, 0xFFFFFF, 0x0000FF, 0x7F7F7F, 0xE3152F, 0x448844, 0xA4DA9F] {
+        assert Hsv.from_rgb(cue.rgb(value)).rgb() == cue.rgb(value)
+    }
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.project.appearance.border.color = cue.WHITE
+    on(mut s, .PickColor(.Border), mut cmds)
+    for k in [ui.DragKind.Start, ui.DragKind.End] {
+        on(mut s, .ColorDrag { hue_bar: true, x: 1.0 / 3.0, y: 0.0, kind: k }, mut cmds)
+    }
+    assert s.hex == "#FFFFFF"
+    on(mut s, .ColorDrag { hue_bar: false, x: 0.3, y: 0.2, kind: .Start }, mut cmds)
+    on(mut s, .ColorDrag { hue_bar: false, x: 0.7, y: 0.1, kind: .Move }, mut cmds)
+    on(mut s, .ColorDrag { hue_bar: false, x: 1.0, y: 0.0, kind: .End }, mut cmds)
+    assert s.hex == "#00FF00" && s.project.appearance.border.color == cue.rgb(0x00FF00)
+    on(mut s, .Undo, mut cmds)
+    assert s.project.appearance.border.color == cue.WHITE
+}

@@ -117,7 +117,9 @@ fn ColorTarget.write(t: ColorTarget, mut p: cue.Project, color: cue.Rgb) {
 fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
     let c = target.read(s.project)
     v.row(label, ui.Box { gap: 8.0, align: .Center }) { v =>
-        v.stack("color", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }) }) { _ => {} }
+        v.stack("color", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }) }) { v =>
+            hit(mut v, "pick", label, 12.0, .PickColor(target))
+        }
         pill(mut v, "pick", "${label}   ${c.hex()}", s.picker == .Some(target), .PickColor(target))
     }
     if s.picker != .Some(target) { return }
@@ -127,6 +129,7 @@ fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
         0x3B82F6, 0x1D4ED8, 0x7C3AED, 0xA855F7, 0xF472B6, 0xFDA4AF,
     ]
     v.col("picker", ui.Box { gap: 6.0 }) { v =>
+        spectrum(mut v, s.hsv)
         for row in 0..3 {
             v.row_ix(row, ui.Box { gap: 7.0 }) { v =>
                 for j in 0..6 {

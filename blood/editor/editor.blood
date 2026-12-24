@@ -26,6 +26,7 @@ pub enum Msg {
     Song(ui.DragEvent), ShowTracks, Cut, NewZoom(ui.DragKind, f64), CutAt(f64), CutMusic(f64), Length(f64), Context(Sel)
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
+    ColorDrag { hue_bar: bool, x: f32, y: f32, kind: ui.DragKind }
     Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit), CanvasPreset(u64), MoreWallpapers(bool)
     Delivery(Delivery)
 }
@@ -67,6 +68,7 @@ pub struct Model {
     pub transcribing: bool = false
     pub picker: Option<ColorTarget> = .None
     pub hex: str = ""
+    hsv: Hsv = Hsv {}
     pub wallpapers: Vec<ui.ImageId> = []
     pub wallpaper_expanded: bool = false
     pub camera_wallpaper_expanded: bool = false
@@ -244,7 +246,13 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
         }
         .ZoomStep(delta) => s.project.zoom.scale = (s.project.zoom.scale + delta).clamp(0.5, 4.0)
         .Look(change) => change.apply(mut s)
-        .Color(color) => { if s.picker is .Some(target) { target.write(mut s.project, color); s.hex = color.hex() } }
+        .Color(color) => {
+            if s.picker is .Some(target) {
+                target.write(mut s.project, color)
+                s.hsv = Hsv.from_rgb(color)
+                s.hex = color.hex()
+            }
+        }
         .BrowserField { tab, value } => {
             if tab { s.project.appearance.browser.tab = value.clone() }
             else { s.project.appearance.browser.url = value.clone() }
@@ -341,7 +349,16 @@ priv fn update(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, dt: f64) {
             else { s.wallpaper_expanded = !s.wallpaper_expanded }
         }
         .Caption(action) => s.caption_action(move action)
-        .PickColor(target) => { s.picker = .Some(target); s.hex = target.read(s.project).hex() }
+        .PickColor(target) => {
+            if s.picker == .Some(target) { s.picker = .None }
+            else {
+                let c = target.read(s.project)
+                s.picker = .Some(target)
+                s.hex = c.hex()
+                s.hsv = Hsv.from_rgb(c)
+            }
+        }
+        .ColorDrag { hue_bar, x, y, kind } => s.color_drag(hue_bar, x, y, kind)
         .Hex(value) => {
             s.hex = move value
             if cue.Rgb.parse(s.hex) is .Some(color) { s.edit(.Color(color)) }
@@ -474,6 +491,7 @@ priv fn update(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, dt: f64) {
 
 priv fn Model.restored(mut s: Model) {
     s.sel = .None
+    s.picker = .None
     s.captions.clear_search()
     s.refresh_captions()
     s.changed()
