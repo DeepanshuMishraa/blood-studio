@@ -1,0 +1,147 @@
+namespace export
+
+priv fn soundtrack(mut args: Vec<str>, dir: str, p: cue.Project, clicks: Option<str>, music: Option<str>, first: u64, from: f64, seek: f64) -> bool {
+    let inputs = audioexport.AudioInputs {}
+    let next = first
+    if !audioexport.recorded_tracks(p).is_empty() {
+        inputs.screen = .Some(next)
+        next += 1
+    }
+    if clicks.is_some() { inputs.clicks = .Some(next); next += 1 }
+    if music.is_some() { inputs.music = .Some(next) }
+    let .Some(graph) = audioexport.audio_graph_from(p, inputs, from, seek) else { return false }
+    if inputs.screen.is_some() {
+        if seek > 0.0 { args.append_cloned(["-ss", std.text.fmt_f64_fixed(seek, 4)]) }
+        args.append_cloned(["-i", core.screen_video(dir)])
+    }
+    if clicks is .Some(path) { args.append_cloned(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", path.clone()]) }
+    if music is .Some(path) { args.append_cloned(["-stream_loop", "-1", "-i", path.clone()]) }
+    args.append_cloned(["-filter_complex", graph])
+    if first != 0 { args.append_cloned(["-map", "0:v"]) }
+    args.append_cloned(["-map", "[aout]"])
+    true
+}
+
+priv fn encoding(dir: str, p: cue.Project, settings: VideoSettings, out: str, clicks: Option<str>) -> std.sys.Command needs { std.sys.Fs } fails { ExportError } {
+    let size = output_size(p, settings.scale)
+    let fps = settings.effective_fps()
+    if fps == 0 { fail ExportError.Encoder("invalid frame rate") }
+    let format = if settings.format is .Mp4 { "yuv420p" } else { "rgba" }
+    let args: Vec<str> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt",
+        format, "-s", "${size.0}x${size.1}", "-r", "$fps", "-i", "-"]
+    if settings.format is .Mp4 {
+        if soundtrack(mut args, dir, p, clicks, music_source(dir, p)?, 1, 0.0, 0.0) {
+            args.append_cloned(["-c:a", "aac", "-b:a", "192k"])
+        }
+        let codec = if std.os.target() is .MacOs { "h264_videotoolbox" } else { "libx264" }
+        args.append_cloned(["-c:v", codec, "-b:v", "${settings.mp4_bitrate(size)}", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-movflags", "+faststart", "-f", "mp4"])
+    } else {
+        args.append_cloned(["-filter_complex", "[0:v]fps=$fps,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4", "-f", "gif"])
+    }
+    args.push(out.clone())
+    media.command("ffmpeg", move args)
+}
+
+pub struct Encoder {
+    priv child: std.sys.IoChild
+    priv diagnostic: std.bytes.Bytes
+    priv expected: u64
+    priv written: u64 = 0
+    priv temp: str
+    priv dest: str
+}
+
+pub fn Encoder.start(dir: str, p: cue.Project, settings: VideoSettings, out: str, clicks: Option<str>) -> Encoder needs { std.sys.Process, std.sys.Fs } fails { ExportError } {
+    let temp = beside(out, "part")
+    let cmd = encoding(dir, p, settings, temp, clicks)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdout = .Null
+    let (w, h) = output_size(p, settings.scale)
+    let pixels = w.to_u64() * h.to_u64()
+    if pixels > 0x3fffffffu64 { fail ExportError.Compose("invalid canvas size") }
+    let expected = if settings.format is .Mp4 { pixels + pixels / 2 } else { pixels * 4 }
+    let child = std.sys.spawn_io(cmd, opts) catch { e => {
+        if e.kind is .NotFound { fail ExportError.Media(.FfmpegMissing) }
+        fail ExportError.Media(.Spawn { tool: "ffmpeg", source: e })
+    } }
+    Encoder { child: move child, expected, diagnostic: std.bytes.Bytes.new(), temp, dest: out.clone() }
+}
+
+pub fn Encoder.bytes(e: Encoder) -> u64 needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(e.temp)) is .Ok(info) { info.len } else { 0 }
+}
+
+priv fn drain(mut e: Encoder) {
+    while (e.child.read_stderr_within(mut e.diagnostic, 0) ?? 0) > 0 {
+        if e.diagnostic.len() > 65536 { e.diagnostic.consume(e.diagnostic.len() - 65536) }
+    }
+}
+
+priv fn last_diagnostic(text: str, fallback: str) -> str {
+    let lines = std.text.lines(text)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let line = lines[i].trim()
+        if line != "" { return line }
+    }
+    fallback.clone()
+}
+
+pub fn Encoder.write(mut e: Encoder, pixels: [u8], cancel: std.sync.Atomic<bool>) fails { ExportError } {
+    if pixels.len() != e.expected { fail ExportError.Compose("pixel buffer size mismatch") }
+    let at = 0u64
+    while at < pixels.len() {
+        if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+        let end = std.num.min(at + 262144, pixels.len())
+        if (try e.child.write_all(pixels[at..end])) is .Err {
+            drain(mut e)
+            fail ExportError.Encoder(last_diagnostic(e.diagnostic.to_str() ?? "", "encoder closed its input early"))
+        }
+        at = end
+    }
+    drain(mut e)
+    e.written += 1
+}
+
+priv fn remove_temp(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+pub fn Encoder.abort(move e: Encoder) needs { std.sys.Process, std.sys.Fs } {
+    std.sys.IoChild.abort(move e.child)
+    remove_temp(e.temp)
+}
+
+priv fn finalize(move e: Encoder, cancel: std.sync.Atomic<bool>) needs { std.sys.Process } fails { ExportError } {
+    e.child.close_stdin()
+    while !cancel.load(.Relaxed) && e.written > 0 {
+        match move (try e.child.wait_within(10000000)) {
+            .Ok(status) => if status.is_some() { break }
+            .Err(error) => { std.sys.IoChild.abort(move e.child); fail ExportError.Io(error) }
+        }
+        drain(mut e)
+    }
+    if cancel.load(.Relaxed) || e.written == 0 {
+        std.sys.IoChild.abort(move e.child)
+        if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+        fail ExportError.Compose("missing initial frame")
+    }
+    let result = std.sys.IoChild.close(move e.child) catch { err => fail ExportError.Io(err) }
+    if result.status != .Code(0) {
+        e.diagnostic.push_str(result.stderr)
+        let log = std.bytes.Bytes.into_str_lossy(move e.diagnostic)
+        fail ExportError.Encoder(last_diagnostic(log, "ffmpeg exited with ${result.status}"))
+    }
+}
+
+pub fn Encoder.finish(move e: Encoder, cancel: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Fs } fails { ExportError } {
+    let temp = e.temp.clone()
+    let dest = e.dest.clone()
+    let result = try finalize(move e, cancel)
+    if cancel.load(.Relaxed) { remove_temp(temp); fail ExportError.Cancelled }
+    if result is .Err(err) { remove_temp(temp); fail err.clone() }
+    std.sys.Fs.rename(temp, dest) catch { err => { remove_temp(temp); fail ExportError.Io(err) } }
+}

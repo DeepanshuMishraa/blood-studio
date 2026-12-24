@@ -1,0 +1,59 @@
+namespace export
+
+priv fn encode_fixture(dir: str, format: VideoFormat, out: str, stop: bool) needs { std.sys.Process, std.sys.Fs } fails { ExportError } {
+    let p = project(.Recording)
+    p.appearance.aspect = cue.AspectRatio { w: 160, h: 90 }
+    let s = VideoSettings { format, fps: 10 }
+    let (w, h) = output_size(p, s.scale)
+    let encoder = Encoder.start(dir, p, s, out, .None)?
+    let cancel = std.sync.Atomic.new(false)
+    for i in 0..10 {
+        let rgba = Vec.filled(w.to_u64() * h.to_u64() * 4, 255u8)
+        for k in 0..(rgba.len() / 4) {
+            rgba[4 * k] = (i * 25).to_u8()
+            rgba[4 * k + 2] = ((9 - i) * 25).to_u8()
+        }
+        let pixels = if format is .Mp4 { media.rgba_to_yuv420(rgba, w, h) } else { move rgba }
+        if (try encoder.write(pixels, cancel)) is .Err(err) {
+            Encoder.abort(move encoder)
+            fail err.clone()
+        }
+    }
+    if stop { cancel.store(true, .Relaxed) }
+    Encoder.finish(move encoder, cancel)?
+}
+
+test "encoder streams ordered frames to MP4 and paletted GIF and protects the destination" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        if (try media.output(std.sys.command("ffmpeg"))) is .Err(.FfmpegMissing) { return }
+        let dir = std.path.join(std.sys.temp_dir(), "studio-encoder-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        for format in [VideoFormat.Mp4, VideoFormat.Gif] {
+            let ext = if format is .Mp4 { "mp4" } else { "gif" }
+            let dest = std.path.join(dir, "test.$ext")
+            std.sys.Fs.write_atomic(dest, "keep")?
+            assert (try encode_fixture(dir, format, dest, true)) is .Err(.Cancelled)
+            assert std.sys.Fs.read_text(dest)? == "keep" && std.sys.Fs.list(dir)?.len() == 1
+            encode_fixture(dir, format, dest, false)?
+            let info = media.probe(dest)?
+            assert info.duration == 1.0 && info.fps == 10.0
+            let first = media.frame_at(dest, 0.0, 160, 90).unwrap_or([])
+            let last = media.frame_at(dest, 0.8, 160, 90).unwrap_or([])
+            assert first.len() == 160 * 90 * 4 && last.len() == first.len()
+            assert first[0] < first[2] && last[0] > last[2]
+            std.sys.Fs.remove(dest)?
+        }
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "missing music file fails the export" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let p = project(.Recording)
+        p.audio.music = .Some(cue.Music.new("unavailable.m4a", cue.FULL_LEVEL, 1.0))
+        let dir = std.sys.temp_dir()
+        assert (try music_source(dir, p)) is .Err(.MusicMissing(name)) && name == "unavailable.m4a"
+        p.audio.master.on = false
+        assert music_source(dir, p)?.is_none()
+    }
+}

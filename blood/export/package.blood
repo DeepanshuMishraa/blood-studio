@@ -7,5 +7,6 @@ Package {
         Dep { name: "render" }
         Dep { name: "media" }
         Dep { name: "preview" }
+        Dep { name: "audioexport" }
     ]
 }
