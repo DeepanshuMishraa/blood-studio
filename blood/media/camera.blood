@@ -1,0 +1,120 @@
+namespace media
+
+pub const FRAME_SIDE: u32 = 320
+
+@derive(Eq)
+pub struct CameraFrame { pub side: u32, pub bgra: Vec<u8> }
+
+@derive(Eq)
+pub enum Poll { Frame(CameraFrame), Waiting, Failed(str) }
+
+priv enum CameraSource {
+    Empty
+    Process(std.sys.IoChild)
+    Listener(std.os.Fd)
+    Socket(std.os.Fd)
+}
+
+pub struct CameraFeed {
+    pub camera: str
+    priv path: str
+    priv source: CameraSource
+    priv buf: std.bytes.Bytes
+    priv failed: Option<str> = .None
+}
+
+pub fn CameraFeed.start(camera: str) -> CameraFeed needs { std.sys.Env, std.sys.Process } fails { MediaError } {
+    let cmd = command(helper_path(), ["camera-stream", "--camera", camera.clone(), "--size", "$FRAME_SIDE"])
+    CameraFeed { camera: camera.clone(), path: "", source: .Process(spawn(cmd, true)?), buf: std.bytes.Bytes.new() }
+}
+
+priv fn camera_listener(camera: str, path: str) -> CameraFeed needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.listen_with_mode(path, 1, 384)?
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        let _ = try std.sys.Fs.remove(path)
+        fail e.clone()
+    }
+    CameraFeed { camera: camera.clone(), path: path.clone(), source: .Listener(move fd), buf: std.bytes.Bytes.new() }
+}
+
+priv fn close_source(move source: CameraSource) needs { std.sys.Process, std.sys.Net } {
+    match move source {
+        .Empty => ()
+        .Process(child) => std.sys.IoChild.abort(move child)
+        .Listener(fd) => std.sys.Net.close_quiet(move fd)
+        .Socket(fd) => std.sys.Net.close_quiet(move fd)
+    }
+}
+
+pub fn CameraFeed.close(move f: CameraFeed) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    if f.source is .Listener { let _ = try std.sys.Fs.remove(f.path) }
+    close_source(move f.source)
+}
+
+priv fn read_camera(mut f: CameraFeed) -> u64 needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    if f.source is .Listener(listener) {
+        let fd = std.sys.Unix.accept(listener)?
+        if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+            std.sys.Net.close_quiet(move fd)
+            fail e.clone()
+        }
+        close_source(std.mem.replace(mut f.source, .Socket(move fd)))
+        let _ = try std.sys.Fs.remove(f.path)
+    }
+    if f.source is .Process {
+        match move std.mem.replace(mut f.source, .Empty) {
+            .Process(child) => {
+                let result = try child.read_stdout_within(mut f.buf, 0)
+                close_source(std.mem.replace(mut f.source, .Process(move child)))
+                return match move result { .Ok(n) => n, .Err(e) => fail e }
+            }
+            other => close_source(move other)
+        }
+    }
+    match f.source {
+        .Socket(fd) => std.sys.Net.recv_upto(fd, mut f.buf, 524288)?
+        _ => 0
+    }
+}
+
+priv fn camera_frame(mut buf: std.bytes.Bytes) -> Poll {
+    if buf.len() < 4 { return .Waiting }
+    if std.bytes.load_u32_le(buf.view_of(), 0) != 0x4d414352 {
+        let end = std.bytes.find_byte(buf.view_of(), 0, buf.len(), '\n')
+        if end == buf.len() && end < 65536 { return .Waiting }
+        let line = buf.to_str_range(0, end) ?? ""
+        if (try std.json.decode<Event>(line)) is .Ok(e) { return .Failed(e.message.clone()) }
+        return .Failed("The camera could not start. Check Camera access in System Settings > Privacy & Security.")
+    }
+    if buf.len() < 8 { return .Waiting }
+    let side = std.bytes.load_u32_le(buf.view_of(), 4)
+    if side == 0 || side > 1024 { return .Failed("The camera stream sent an invalid frame size.") }
+    let end = 8 + side.to_u64() * side.to_u64() * 4
+    if buf.len() < end { return .Waiting }
+    let bgra = std.bytes.Bytes.with_capacity(end - 8)
+    bgra.push_bytes(buf.view_range(8, end))
+    buf.consume(end)
+    .Frame(CameraFrame { side, bgra: std.bytes.Bytes.into_vec(move bgra) })
+}
+
+pub fn CameraFeed.poll(mut f: CameraFeed) -> Poll needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    if f.failed is .Some(m) { return .Failed(m.clone()) }
+    let latest = Poll.Waiting
+    for _ in 0..256 {
+        match move camera_frame(mut f.buf) {
+            .Frame(frame) => { latest = .Frame(move frame); continue }
+            .Failed(m) => { f.failed = .Some(m.clone()); return .Failed(move m) }
+            .Waiting => ()
+        }
+        match try read_camera(mut f) {
+            .Ok(n) => if n != 0 { continue }
+            .Err(e) => if e.kind is .TimedOut || e.kind is .WouldBlock { break }
+        }
+        let m = if f.buf.is_empty() { "The camera stopped sending frames. Pick the camera again to restart it." } else { "The camera stream ended mid-frame." }
+        f.failed = .Some(m.clone())
+        if latest is .Waiting { return .Failed(m) }
+        break
+    }
+    latest
+}

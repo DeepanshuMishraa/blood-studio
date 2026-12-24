@@ -1,0 +1,45 @@
+namespace media
+
+priv fn change(t: f64, a: f32, x: f32, y: f32) -> Activity {
+    Activity { t, a, x, y, w: a.sqrt(), h: a.sqrt() }
+}
+
+test "a local change after stillness is a tap where it began" {
+    let taps = Activity.taps([change(2.0, 0.02, 0.3, 0.8), change(2.016, 0.02, 0.3, 0.8),
+        change(2.2, 0.9, 0.5, 0.5), change(2.25, 0.9, 0.5, 0.5)])
+    assert taps.len() == 1
+    assert (taps[0].x - 0.3).abs() < 0.0001 && (taps[0].y - 0.8).abs() < 0.0001
+    assert taps[0].t < 2.0 && taps[0].t > 1.9
+}
+
+test "whole screen changes and tiny flickers are not taps" {
+    assert Activity.taps([change(1.0, 0.7, 0.5, 0.5), change(1.02, 0.7, 0.5, 0.5)]).is_empty()
+    assert Activity.taps([change(5.0, 0.0005, 0.5, 0.02)]).is_empty()
+}
+
+test "continuous motion yields one tap at most" {
+    let spinner = Vec.from_fn(120) { i => change(1.0 + i.to_f64() / 60.0, 0.01, 0.5, 0.5) }
+    assert Activity.taps(spinner).len() == 1
+}
+
+test "separate touches each count" {
+    let taps = Activity.taps([change(1.0, 0.01, 0.2, 0.2), change(3.0, 0.01, 0.8, 0.9)])
+    assert taps.len() == 2 && taps[1].x > 0.7
+}
+
+test "pointer rests on a tap until just before the next" {
+    let ev = Tap.pointer_events([Tap { t: 1.0, x: 0.25, y: 0.5 }, Tap { t: 4.0, x: 0.75, y: 0.5 }], 400.0, 800.0)
+    let kinds: Vec<cue.EventKind> = [.Move, .Down, .Up, .Move, .Down, .Up]
+    assert ev.len() == kinds.len()
+    for i in 0..ev.len() { assert ev[i].k == kinds[i] && ev[i].b == 0 }
+    assert ev[0].t == 0.0 && ev[0].x == 100.0
+    assert ev[3].x == 100.0 && ev[3].t > 3.5 && ev[3].t < 4.0
+    assert ev[4].x == 300.0
+}
+
+test "phone lists parse and other lines are ignored" {
+    let devices = parse_phones(r#"{"event":"phones","devices":[{"id":"a1","name":"iPhone"}]}"#).unwrap_or([])
+    assert devices.len() == 1 && devices[0].id == "a1" && devices[0].name == "iPhone"
+    assert parse_phones(r#"{"event":"error","message":"x"}"#).is_none()
+    assert parse_phones("not json").is_none()
+}
