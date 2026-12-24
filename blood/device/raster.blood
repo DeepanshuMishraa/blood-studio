@@ -1,0 +1,405 @@
+namespace device
+
+priv const SS: u64 = 3
+priv const BAND: u64 = 48
+priv const NONE: u32 = std.u32.MAX
+priv const SHADOW_Q: u64 = 4
+
+@derive(Copy, Eq)
+pub struct View {
+    pub canvas: (u32, u32)
+    pub frame: (f32, f32, f32, f32)
+    pub bounds: Bounds
+    pub tilt: (f32, f32, f32)
+}
+
+@derive(Copy, Eq)
+pub struct ShadowSpec {
+    pub opacity: f32
+    pub blur: f32
+    pub offset: (f32, f32)
+}
+
+@derive(Copy)
+priv struct ScreenPx { x: u32, cov: f32, slot: u8, st: math.Vec2 }
+
+priv struct Shadow { x: i32, y: i32, opacity: f32, pm: gfx.Pixmap }
+
+pub struct Shot {
+    priv x0: i32
+    priv y0: i32
+    priv body: gfx.Pixmap
+    priv screen: Vec<Vec<ScreenPx>>
+    priv slots: Vec<(f32, f32)>
+    priv shadow: Option<Shadow>
+}
+
+priv struct Projection {
+    p: Vec<math.Vec3>
+    n: Vec<math.Vec3>
+    x0: i32
+    y0: i32
+    w: u64
+    h: u64
+}
+
+priv struct Raster {
+    g: view Posed
+    proj: view Projection
+    mats: [device.glb.Material]
+    texs: [device.glb.Texture]
+    lights: [Light; 4]
+    lut: [f32]
+}
+
+priv fn quat_mul(a: math.Quat, b: math.Quat) -> math.Quat {
+    math.Quat.from_xyzw(
+        (a.w * b.x + a.x * b.w) + (a.y * b.z - a.z * b.y),
+        (a.w * b.y - a.x * b.z) + (a.y * b.w + a.z * b.x),
+        (a.w * b.z + a.x * b.y) + (a.z * b.w - a.y * b.x),
+        (a.w * b.w - a.x * b.x) - (a.y * b.y + a.z * b.z),
+    )
+}
+
+priv fn tilt_quat(t: (f32, f32, f32)) -> math.Quat {
+    let rad: f32 = 0.017453292519943295
+    let z = axis_angle(math.Vec3.Z, -t.2 * rad)
+    let y = axis_angle(math.Vec3.Y, t.1 * rad)
+    let x = axis_angle(math.Vec3.X, -t.0 * rad)
+    quat_mul(quat_mul(z, y), x)
+}
+
+priv fn project(g: Posed, v: View) -> Option<Projection> {
+    let size = v.bounds.hi.sub(v.bounds.lo).max(math.Vec2.splat(1e-6))
+    let centre = v.bounds.lo.add(v.bounds.hi).scale(0.5)
+    let scale = (v.frame.2 / size.x).min(v.frame.3 / size.y)
+    let fcx = v.frame.0 + v.frame.2 / 2.0
+    let fcy = v.frame.1 + v.frame.3 / 2.0
+    let dist = size.x.max(size.y) * 4.5
+    let q = tilt_quat(v.tilt)
+    // Nudge the display in front of the glass it is printed under.
+    let bias = size.x.max(size.y) * 6e-4
+    let display = Vec.filled(g.pos.len(), false)
+    for i in 0..g.tris.len() {
+        if g.tri_surface[i] is .Screen(_) {
+            for index in g.tris[i] { display[index.to_u64()] = true }
+        }
+    }
+    let p = Vec.with_capacity<math.Vec3>(g.pos.len())
+    let n = Vec.with_capacity<math.Vec3>(g.nrm.len())
+    let lo = math.Vec2.splat(std.f32.MAX)
+    let hi = math.Vec2.splat(std.f32.MIN)
+    for i in 0..g.pos.len() {
+        let pt = g.pos[i]
+        let a = rotate(q, math.Vec3.new(pt.x - centre.x, pt.y - centre.y, pt.z))
+        if display[i] { a.z += bias }
+        let w = (dist - a.z).max(dist * 0.05)
+        let f = dist / w
+        let xy = math.Vec2.new(fcx + a.x * scale * f, fcy - a.y * scale * f)
+        lo = lo.min(xy)
+        hi = hi.max(xy)
+        p.push(xy.extend(1.0 / w))
+        n.push(rotate(q, g.nrm[i]))
+    }
+    let x0 = lo.x.floor().max(0.0).to_i32()
+    let y0 = lo.y.floor().max(0.0).to_i32()
+    let x1 = hi.x.ceil().min(v.canvas.0.to_f32()).to_i32()
+    let y1 = hi.y.ceil().min(v.canvas.1.to_f32()).to_i32()
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let w = (x1 - x0).to_u64()
+    let h = (y1 - y0).to_u64()
+    if w * h > image.MAX_RASTER_PIXELS { return .None }
+    for pt in mut p {
+        pt.x = (pt.x - x0.to_f32()) * SS.to_f32()
+        pt.y = (pt.y - y0.to_f32()) * SS.to_f32()
+    }
+    .Some(Projection { p, n, x0, y0, w, h })
+}
+
+@derive(Copy)
+priv struct Triangle { a: math.Vec3, b: math.Vec3, c: math.Vec3 }
+
+@inline
+priv fn triangle(ctx: Raster, i: u64) -> Triangle {
+    let t = ctx.g.tris[i]
+    Triangle { a: ctx.proj.p[t[0].to_u64()], b: ctx.proj.p[t[1].to_u64()], c: ctx.proj.p[t[2].to_u64()] }
+}
+
+@inline
+priv fn area(t: Triangle) -> f32 {
+    (t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.b.y - t.a.y) * (t.c.x - t.a.x)
+}
+
+priv struct Bin { y: u64, rows: u64, triangles: Vec<u32> }
+
+priv fn bin_triangles(ctx: Raster) -> Vec<Bin> {
+    let sw = ctx.proj.w * SS
+    let sh = ctx.proj.h * SS
+    let bins: Vec<Bin> = []
+    for i in 0..((sh + BAND - 1) / BAND) {
+        bins.push(Bin { y: i * BAND, rows: std.num.min(BAND, sh - i * BAND), triangles: [] })
+    }
+    for i in 0..ctx.g.tris.len() {
+        let t = triangle(ctx, i)
+        if area(t) > -1e-6 { continue }
+        let lo = t.a.min(t.b).min(t.c)
+        let hi = t.a.max(t.b).max(t.c)
+        let ylo = lo.y.max(0.0)
+        let yhi = hi.y.min(sh.to_f32() - 1.0)
+        if yhi < ylo || hi.x < 0.0 || lo.x > sw.to_f32() { continue }
+        let last = std.num.min(yhi.to_u64() / BAND, bins.len() - 1)
+        for band in (ylo.to_u64() / BAND)..=last { bins[band].triangles.push(i.to_u32()) }
+    }
+    bins
+}
+
+@inline
+priv fn persp(t: Triangle, l: math.Vec3) -> math.Vec3 {
+    let a = l.x * t.a.z
+    let b = l.y * t.b.z
+    let c = l.z * t.c.z
+    let s = (a + b + c).max(1e-12)
+    math.Vec3.new(a / s, b / s, c / s)
+}
+
+@inline
+priv fn weights(t: Triangle, x: f32, y: f32) -> math.Vec3 {
+    let d = area(t)
+    if d.abs() < 1e-12 { return persp(t, math.Vec3.X) }
+    let a = ((t.b.x - x) * (t.c.y - y) - (t.b.y - y) * (t.c.x - x)) / d
+    let b = ((t.c.x - x) * (t.a.y - y) - (t.c.y - y) * (t.a.x - x)) / d
+    persp(t, math.Vec3.new(a, b, 1.0 - a - b))
+}
+
+@inline
+priv fn interpolate(v: [math.Vec2], t: [u32; 3], w: math.Vec3) -> math.Vec2 {
+    v[t[0].to_u64()].scale(w.x).add(v[t[1].to_u64()].scale(w.y)).add(v[t[2].to_u64()].scale(w.z))
+}
+
+// Snap to 1/256 sample so both sides of a shared edge agree on coverage.
+priv fn snap(v: math.Vec3) -> (i64, i64) {
+    ((v.x * 256.0).round().clamp(-1e9, 1e9).to_i64(), (v.y * 256.0).round().clamp(-1e9, 1e9).to_i64())
+}
+
+priv fn edge(p: (i64, i64), q: (i64, i64), x: i64, y: i64) -> i64 {
+    (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
+}
+
+@inline
+priv fn clip_edge(mut lo: i64, mut hi: i64, e: i64, d: i64) {
+    if d > 0 { lo = std.num.max(lo, -e / d - 1) }
+    else if d < 0 { hi = std.num.min(hi, e / -d + 2) }
+    else if e < 0 { hi = -1 }
+}
+
+priv fn cutout(ctx: Raster, i: u64) -> Option<(u64, f32)> {
+    if ctx.g.tri_surface[i] is .Body(m) && m < ctx.mats.len() {
+        let mat = ctx.mats[m.to_u64()]
+        if mat.alpha is .Cutout && mat.texture is .Some(tex) && tex < ctx.texs.len() {
+            return .Some((tex, mat.base.w))
+        }
+    }
+    .None
+}
+
+priv fn raster_tri(ctx: Raster, bin: Bin, ti: u32, mut dep: [f32], mut ids: [u32]) {
+    let i = ti.to_u64()
+    let t = triangle(ctx, i)
+    let sw = ctx.proj.w * SS
+    let alpha = cutout(ctx, i)
+    let low = t.a.min(t.b).min(t.c)
+    let high = t.a.max(t.b).max(t.c)
+    let xs = std.num.min(low.x.floor().to_u64(), sw)
+    let xe = std.num.min(high.x.ceil().to_u64(), sw)
+    let ys = std.num.max(low.y.floor().to_u64(), bin.y)
+    let ye = std.num.min(high.y.ceil().to_u64(), bin.y + bin.rows)
+    if xe <= xs || ye <= ys { return }
+    let a = snap(t.a)
+    let b = snap(t.b)
+    let c = snap(t.c)
+    let signed = edge(a, b, c.0, c.1)
+    if signed >= 0 { return }
+    let inv = 1.0 / -signed.to_f32()
+    let d0 = (c.1 - b.1) * 256
+    let d1 = (a.1 - c.1) * 256
+    let d2 = (b.1 - a.1) * 256
+    let px = xs.to_i64() * 256 + 128
+    for y in ys..ye {
+        let py = y.to_i64() * 256 + 128
+        let e0 = -edge(b, c, px, py)
+        let e1 = -edge(c, a, px, py)
+        let e2 = -edge(a, b, px, py)
+        // Restrict long, thin triangles to their covered span, not their bounding box.
+        let lo: i64 = 0
+        let hi = (xe - xs).to_i64()
+        clip_edge(mut lo, mut hi, e0, d0)
+        clip_edge(mut lo, mut hi, e1, d1)
+        clip_edge(mut lo, mut hi, e2, d2)
+        if hi <= lo { continue }
+        e0 += d0 * lo
+        e1 += d1 * lo
+        e2 += d2 * lo
+        let row = (y - bin.y) * sw + xs
+        for x in lo.to_u64()..hi.to_u64() {
+            let c0 = e0
+            let c1 = e1
+            let c2 = e2
+            e0 += d0
+            e1 += d1
+            e2 += d2
+            if (c0 | c1 | c2) < 0 { continue }
+            let l = math.Vec3.new(c0.to_f32() * inv, c1.to_f32() * inv, c2.to_f32() * inv)
+            let iw = l.x * t.a.z + l.y * t.b.z + l.z * t.c.z
+            let k = row + x
+            if iw <= dep[k] { continue }
+            if alpha is .Some(mask) {
+                let uv = interpolate(ctx.g.uv, ctx.g.tris[i], persp(t, l))
+                if mask.1 * tex_sample(ctx.texs[mask.0], uv, ctx.lut)[3] < 0.5 { continue }
+            }
+            dep[k] = iw
+            ids[k] = ti
+        }
+    }
+}
+
+priv fn body_color(ctx: Raster, i: u64, m: u16, x: f32, y: f32) -> math.Vec3 {
+    let w = weights(triangle(ctx, i), x, y)
+    let t = ctx.g.tris[i]
+    let n = ctx.proj.n[t[0].to_u64()].scale(w.x)
+        .add(ctx.proj.n[t[1].to_u64()].scale(w.y))
+        .add(ctx.proj.n[t[2].to_u64()].scale(w.z))
+    shade(ctx, m, n, interpolate(ctx.g.uv, t, w))
+}
+
+priv fn screen_coords(ctx: Raster, i: u64, x: f32, y: f32) -> math.Vec2 {
+    interpolate(ctx.g.st, ctx.g.tris[i], weights(triangle(ctx, i), x, y))
+}
+
+priv fn store_color(mut row: [u8], x: u64, color: math.Vec3, alpha: f32) {
+    let o = x * 4
+    row[o] = (color.x * 255.0).round().to_u8()
+    row[o + 1] = (color.y * 255.0).round().to_u8()
+    row[o + 2] = (color.z * 255.0).round().to_u8()
+    row[o + 3] = (alpha * 255.0).round().to_u8()
+}
+
+priv fn resolve_row(ctx: Raster, ids: [u32], y: u64, mut row: [u8]) -> Vec<ScreenPx> {
+    let scr: Vec<ScreenPx> = []
+    let sw = ctx.proj.w * SS
+    let n = (SS * SS).to_f32()
+    let cy = (y * SS).to_f32() + SS.to_f32() / 2.0
+    for x in 0..ctx.proj.w {
+        let cx = (x * SS).to_f32() + SS.to_f32() / 2.0
+        let first = ids[x * SS]
+        let same = true
+        for sy in 0..SS {
+            for sx in 0..SS {
+                if ids[sy * sw + x * SS + sx] != first { same = false; break }
+            }
+            if !same { break }
+        }
+        if same {
+            if first == NONE { continue }
+            let i = first.to_u64()
+            match ctx.g.tri_surface[i] {
+                .Screen(slot) => scr.push(ScreenPx { x: x.to_u32(), cov: 1.0, slot, st: screen_coords(ctx, i, cx, cy) }),
+                .Body(m) => store_color(mut row, x, body_color(ctx, i, m, cx, cy), 1.0),
+            }
+            continue
+        }
+        let acc = math.Vec3.ZERO
+        let alpha: f32 = 0.0
+        let sc: f32 = 0.0
+        let st = math.Vec2.ZERO
+        let slot: u8 = 0
+        let memo: [(u32, math.Vec3); 9] = [(NONE, math.Vec3.ZERO); 9]
+        let count: u64 = 0
+        for sy in 0..SS {
+            for sx in 0..SS {
+                let ti = ids[sy * sw + x * SS + sx]
+                if ti == NONE { continue }
+                let i = ti.to_u64()
+                match ctx.g.tri_surface[i] {
+                    .Screen(s) => {
+                        let xs = (x * SS + sx).to_f32() + 0.5
+                        let ys = (y * SS + sy).to_f32() + 0.5
+                        st = st.add(screen_coords(ctx, i, xs, ys))
+                        sc += 1.0
+                        slot = s
+                    },
+                    .Body(m) => {
+                        let j: u64 = 0
+                        while j < count && memo[j].0 != ti { j += 1 }
+                        if j == count {
+                            memo[j] = (ti, body_color(ctx, i, m, cx, cy))
+                            count += 1
+                        }
+                        acc = acc.add(memo[j].1)
+                        alpha += 1.0
+                    },
+                }
+            }
+        }
+        if alpha > 0.0 { store_color(mut row, x, acc.div(math.Vec3.splat(n)), alpha / n) }
+        if sc > 0.0 { scr.push(ScreenPx { x: x.to_u32(), cov: sc / n, slot, st: st.div(math.Vec2.splat(sc)) }) }
+    }
+    scr
+}
+
+priv struct Strip { body: Vec<u8>, screen: Vec<Vec<ScreenPx>> }
+
+priv fn raster_band(ctx: Raster, bin: Bin) -> Strip {
+    let w = ctx.proj.w
+    let samples = w * SS * bin.rows
+    let depth = Vec.filled<f32>(samples, 0.0)
+    let ids = Vec.filled(samples, NONE)
+    let d = depth.view_of_mut()
+    let id = ids.view_of_mut()
+    for ti in bin.triangles { raster_tri(ctx, bin, ti, mut d, mut id) }
+    let body = Vec.filled<u8>(w * 4 * (bin.rows / SS), 0)
+    let screen: Vec<Vec<ScreenPx>> = []
+    for r in 0..(bin.rows / SS) {
+        let row = body.slice_mut(r * w * 4, (r + 1) * w * 4)
+        screen.push(resolve_row(ctx, ids[r * SS * SS * w..], bin.y / SS + r, mut row))
+    }
+    Strip { body, screen }
+}
+
+priv fn slot_sizes(aspects: [f32], screen: [Vec<ScreenPx>]) -> Vec<(f32, f32)> {
+    let result: Vec<(f32, f32)> = []
+    for slot in 0..aspects.len() {
+        let first = screen.len()
+        let last: u64 = 0
+        for y in 0..screen.len() {
+            let row = screen[y]
+            if row.is_empty() { continue }
+            if row[0].slot == slot || row[row.len() - 1].slot == slot {
+                first = std.num.min(first, y)
+                last = y + 1
+            }
+        }
+        result.push((aspects[slot], if last > first { (last - first).to_f32() } else { 0.0 }))
+    }
+    result
+}
+
+pub fn Shot.render(rig: Rig, fold: f32, v: View, shadow: Option<ShadowSpec>) -> Option<Shot> needs { std.tasks.Tasks } {
+    let g = rig.pose(fold)
+    let proj = project(g, v)?
+    let table = srgb_table()
+    let ctx = Raster { g, proj, mats: rig.materials(), texs: rig.textures(), lights: studio(), lut: table }
+    let bins = bin_triangles(ctx)
+    // Each worker has a small visibility buffer, never a supersampled full frame.
+    let strips = std.tasks.par_map_dynamic<Bin, Strip>(bins, 1) { bin => raster_band(ctx, bin) }
+    let body = gfx.Pixmap { w: proj.w.to_u32(), h: proj.h.to_u32(), px: Vec.with_capacity(proj.w * proj.h * 4) }
+    let screen = Vec.with_capacity<Vec<ScreenPx>>(proj.h)
+    for strip in move strips {
+        body.px.append_move(strip.body)
+        screen.append_move(strip.screen)
+    }
+    let slots = slot_sizes(rig.screen_aspect, screen)
+    let drop: Option<Shadow> = if shadow is .Some(s) && s.opacity > 0.0 {
+        silhouette_shadow(body, screen, s, proj.x0, proj.y0)
+    } else { .None }
+    .Some(Shot { x0: proj.x0, y0: proj.y0, body, screen, slots, shadow: drop })
+}
