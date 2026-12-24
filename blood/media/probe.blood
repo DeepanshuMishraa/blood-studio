@@ -14,7 +14,9 @@ pub enum MediaError {
 pub fn MediaError.message(e: MediaError) -> str {
     match e {
         .HelperMissing(p) => "The capture helper was not found at $p. Rebuild the app. Existing captures are untouched."
-        .FfmpegMissing => "ffmpeg was not found. Install ffmpeg and ffprobe; recording still works, but preview and export need them."
+        .FfmpegMissing => if std.os.target() is .MacOs {
+            "ffmpeg was not found. Install it with `brew install ffmpeg`; recording still works, but preview and export need it."
+        } else { "ffmpeg was not found. Install ffmpeg and ffprobe; recording still works, but preview and export need them." }
         .Spawn { tool, source } => "Could not start $tool: $source."
         .Helper(m) => m.clone()
         .Probe(m) => "Could not read the video file: $m"
@@ -31,21 +33,47 @@ pub fn command(program: str, move args: Vec<str>) -> std.sys.Command {
 
 priv fn spawn_error(tool: str, e: std.sys.IoError) -> MediaError {
     if e.kind is .NotFound {
-        if tool == "ffmpeg" || tool == "ffprobe" { return .FfmpegMissing }
+        if tool == "ffmpeg" || tool == "ffprobe" || tool == "ffplay" { return .FfmpegMissing }
         return .HelperMissing(tool.clone())
     }
     .Spawn { tool: tool.clone(), source: e.clone() }
 }
 
+priv fn launch<T: ?Discard>(cmd: std.sys.Command, mac: bool, start: std.sys.Command -> Result<T, std.sys.IoError>) -> T fails { MediaError } {
+    let tool = cmd.program
+    if mac && (tool == "ffmpeg" || tool == "ffprobe" || tool == "ffplay") {
+        let candidate = cmd.clone()
+        for bin in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            candidate.program = "$bin/$tool"
+            match move start(candidate) {
+                .Ok(value) => return move value
+                .Err(e) => if !(e.kind is .NotFound) { fail spawn_error(tool, e) }
+            }
+        }
+    }
+    match move start(cmd) {
+        .Ok(value) => move value
+        .Err(e) => fail spawn_error(tool, e)
+    }
+}
+
 pub fn output(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { MediaError } {
-    try { std.sys.Process.run_status(cmd)? } catch { e => fail spawn_error(cmd.program, e) }
+    launch(cmd, std.os.target() is .MacOs, { c => try std.sys.Process.run_status(c) })?
+}
+
+pub fn output_bytes(cmd: std.sys.Command, limit: u64) -> std.sys.BytesOutput needs { std.sys.Process } fails { MediaError } {
+    launch(cmd, std.os.target() is .MacOs, { c => try std.sys.run_bytes(c, limit) })?
+}
+
+pub fn spawn_with(cmd: std.sys.Command, opts: std.sys.SpawnOptions) -> std.sys.IoChild needs { std.sys.Process } fails { MediaError } {
+    launch(cmd, std.os.target() is .MacOs, { c => try std.sys.spawn_io(c, opts) })?
 }
 
 pub fn spawn(cmd: std.sys.Command, stdin: bool) -> std.sys.IoChild needs { std.sys.Process } fails { MediaError } {
     let opts = std.sys.SpawnOptions.piped()
     opts.stderr = .Null
     if !stdin { opts.stdin = .Null }
-    try { std.sys.spawn_io(cmd, opts)? } catch { e => fail spawn_error(cmd.program, e) }
+    spawn_with(cmd, opts)?
 }
 
 @derive(Copy, Eq, Show)
