@@ -1,0 +1,98 @@
+namespace media
+
+@derive(Eq, Show)
+pub struct AudioPeaks { pub levels: Vec<f32> }
+
+pub const AudioPeaks.PER_SEC: f64 = 100.0
+
+priv struct Envelope {
+    data: std.bytes.Bytes
+    levels: Vec<f32> = []
+    loudest: f32 = 0.05
+}
+
+priv fn Envelope.buckets(mut e: Envelope, last: bool) {
+    let n = e.data.len()
+    let i = 0u64
+    while n - i >= 80 || (last && i + 1 < n) {
+        let end = if i + 80 < n { i + 80 } else { n }
+        let peak = 0.0f32
+        while i + 1 < end {
+            let value = std.bytes.load_u16_le(e.data.view_of(), i).to_i16().to_f32().abs()
+            peak = peak.max(value)
+            i += 2
+        }
+        peak /= 32768.0
+        e.levels.push(peak)
+        e.loudest = e.loudest.max(peak)
+    }
+    e.data.consume(i)
+}
+
+priv fn finish_peaks(move e: Envelope) -> Option<AudioPeaks> {
+    if e.data.len() % 2 != 0 { return .None }
+    e.buckets(true)
+    for level in mut e.levels { level = (level / e.loudest).sqrt() }
+    .Some(AudioPeaks { levels: move e.levels })
+}
+
+pub fn AudioPeaks.read(path: str, streams: u64) -> Option<AudioPeaks> needs { std.sys.Process } {
+    if streams == 0 { return .None }
+    let args: Vec<str> = ["-v", "error", "-nostdin", "-i", path.clone()]
+    if streams == 1 {
+        args.append_cloned(["-map", "0:a:0"])
+    } else {
+        let inputs = ""
+        for i in 0..streams { inputs.push("[0:a:$i]") }
+        args.append_cloned(["-filter_complex", "${inputs}amix=inputs=$streams:normalize=0[a]", "-map", "[a]"])
+    }
+    args.append_cloned(["-ac", "1", "-ar", "4000", "-f", "s16le", "-"])
+    let child = match move (try spawn(command("ffmpeg", move args), false)) { .Ok(c) => move c, .Err(_) => return .None }
+    let e = Envelope { data: std.bytes.Bytes.with_capacity(32768) }
+    while true {
+        match try child.read_stdout_some(mut e.data) {
+            .Ok(n) => if n == 0 { break }
+            .Err(_) => { std.sys.IoChild.abort(move child); return .None }
+        }
+        e.buckets(false)
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+    if status != .Code(0) { return .None }
+    finish_peaks(move e)
+}
+
+pub fn AudioPeaks.level(p: AudioPeaks, a: f64, b: f64) -> f32 {
+    let n = p.levels.len()
+    let i = (a * AudioPeaks.PER_SEC).floor().clamp(0.0, n.to_f64()).to_u64()
+    if i == n { return 0.0 }
+    let j = (b * AudioPeaks.PER_SEC).ceil().clamp((i + 1).to_f64(), n.to_f64()).to_u64()
+    let peak = 0.0f32
+    for k in i..j { peak = peak.max(p.levels[k]) }
+    peak
+}
+
+test "audio peaks keep split samples and partial final bucket" {
+    let data = std.bytes.Bytes.zeroed(162)
+    data.put_u16_le(78, 32768)
+    data.put_u16_le(80, 57344)
+    data.put_u16_le(160, 2048)
+    let e = Envelope { data: std.bytes.Bytes.new() }
+    e.data.push_bytes(data.view_range(0, 79))
+    e.buckets(false)
+    e.data.push_bytes(data.view_range(79, 162))
+    e.buckets(false)
+    let peaks = finish_peaks(move e)
+    let expected: Vec<f32> = [1.0, 0.5, 0.25]
+    assert peaks is .Some(p) && p.levels == expected
+    data.truncate(81)
+    assert finish_peaks(Envelope { data }).is_none()
+}
+
+test "audio level takes the loudest bucket in range" {
+    let p = AudioPeaks { levels: [0.1, 0.9, 0.2, 0.4] }
+    assert p.level(0.0, 0.01) == 0.1
+    assert p.level(0.0, 0.03) == 0.9
+    assert p.level(0.02, 0.04) == 0.4
+    assert p.level(0.04, 0.05) == 0.0
+    assert p.level(5.0, 6.0) == 0.0
+}
