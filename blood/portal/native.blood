@@ -1,0 +1,62 @@
+namespace portal
+
+@target(os: "linux")
+pub extern service Native {
+    fn open(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn unload(handle: u64) -> i32 = "dlclose"
+    fn close(fd: i32) -> i32 = "close"
+    @c_symbol("cue_portal_ready")
+    fn ready() -> std.ffi.CFn<fn(u64, u64, u64)>
+    @indirect fn create(fp: u64) -> u64
+    @indirect fn release(fp: u64, object: u64)
+    @indirect fn get(fp: u64, object: u64) -> u64
+    @indirect fn status(fp: u64, object: u64) -> i32
+    @indirect fn iterate(fp: u64, context: u64, block: i32) -> i32
+    @indirect fn now(fp: u64) -> i64
+    @indirect fn sleep(fp: u64, micros: u64)
+    @indirect fn begin(fp: u64, portal: u64, kind: u32, flags: u32, cursor: u32, persist: u32, token: u64, cancel: u64, callback: u64, data: u64)
+    @indirect fn select_source(fp: u64, session: u64, parent: u64, cancel: u64, callback: u64, data: u64)
+    @indirect fn finish(fp: u64, object: u64, result: u64, error: u64) -> u64
+    @indirect fn started(fp: u64, session: u64, result: u64, error: u64) -> i32
+    @indirect fn child(fp: u64, variant: u64, index: u64) -> u64
+    @indirect fn node(fp: u64, variant: u64) -> u32
+    @indirect fn init(fp: u64, argc: u64, argv: u64, error: u64) -> i32
+    @indirect fn parse(fp: u64, pipeline: std.ffi.CStr, context: u64, flags: u32, error: u64) -> u64
+    @indirect fn named(fp: u64, object: u64, name: std.ffi.CStr) -> u64
+    @indirect fn property(fp: u64, object: u64, key: std.ffi.CStr, value: std.ffi.CStr)
+    @indirect fn set_state(fp: u64, element: u64, state: u32) -> i32
+    @indirect fn get_state(fp: u64, element: u64, mut state: u32, pending: u64, timeout: u64) -> i32
+    @indirect fn structure(fp: u64, caps: u64, index: u32) -> u64
+    @indirect fn field(fp: u64, structure: u64, name: std.ffi.CStr, mut value: i32) -> i32
+    @indirect fn send(fp: u64, pipeline: u64, event: u64) -> i32
+    @indirect fn pop(fp: u64, bus: u64, timeout: u64, mask: u32) -> u64
+    @indirect fn has_name(fp: u64, message: u64, name: std.ffi.CStr) -> i32
+}
+
+priv fn library(name: std.ffi.CStr) -> u64 needs { Native } fails { Error } {
+    let handle = Native.open(name, 4098)
+    if handle == 0 { fail Error { message: "Wayland capture requires ${name.to_str() ?? "a desktop library"}. Install libportal and GStreamer." } }
+    handle
+}
+
+priv fn symbol(handle: u64, name: std.ffi.CStr) -> u64 needs { Native } fails { Error } {
+    let fp = Native.symbol(handle, name)
+    if fp == 0 { fail Error { message: "Missing ${name.to_str() ?? "function"} in the installed Wayland capture libraries." } }
+    fp
+}
+
+priv struct Pending {
+    priv retain: u64
+    priv result: u64 = 0
+}
+
+@target(os: "linux")
+@c_fn("cue_portal_ready")
+priv fn ready(_source: u64, result: u64, data: u64) {
+    provide { std.Unsafe } { provide { Native } {
+        let slot = std.hot.box_take<Pending>(data)
+        slot.result = Native.get(slot.retain, result)
+        std.hot.box_put(data, move slot)
+    } }
+}
