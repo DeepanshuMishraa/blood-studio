@@ -1,0 +1,215 @@
+namespace gfx
+
+pub struct Mask { pub w: u32, pub h: u32, pub px: Vec<u8> }
+
+pub fn Mask.new(w: u32, h: u32) -> Option<Mask> {
+    let n = pixel_count(w, h)?
+    .Some(Mask { w, h, px: Vec.filled(n, 0) })
+}
+
+pub fn Mask.invert(mut m: Mask) { for a in mut m.px { a = 255 - a } }
+
+@derive(Copy, Eq)
+pub enum FilterQuality { Nearest, Bilinear }
+
+@derive(Copy)
+pub struct PixmapPaint { pub opacity: f32 = 1.0, pub quality: FilterQuality = FilterQuality.Nearest }
+pub fn PixmapPaint.default() -> PixmapPaint { PixmapPaint {} }
+
+@inline
+priv fn put_pixel(mut d: [u8], at: u64, v: simd<i32, 4>) {
+    let a = v.to_array()
+    let word = a[0].to_u32() | (a[1].to_u32() << 8) | (a[2].to_u32() << 16) | (a[3].to_u32() << 24)
+    std.bytes.store_u32_le_slice(mut d, at, word)
+}
+
+@inline
+priv fn read_or_clear(pm: Pixmap, x: i64, y: i64) -> simd<f32, 4> {
+    if x < 0 || y < 0 || x >= pm.w.to_i64() || y >= pm.h.to_i64() { return std.simd.f32x4.splat(0.0) }
+    image.expand4(pm.px, (y.to_u64() * pm.w.to_u64() + x.to_u64()) * 4).to_f32()
+}
+
+@inline
+priv fn lerp4(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> {
+    a + (b - a) * std.simd.f32x4.splat(t)
+}
+
+pub fn sample(pm: Pixmap, x: f32, y: f32) -> [f32; 4] {
+    let fx = x - 0.5
+    let fy = y - 0.5
+    let ix = fx.floor().to_i32().to_i64()
+    let iy = fy.floor().to_i32().to_i64()
+    let tx = fx - ix.to_f32()
+    let ty = fy - iy.to_f32()
+    let a = lerp4(read_or_clear(pm, ix, iy), read_or_clear(pm, ix + 1, iy), tx)
+    let b = lerp4(read_or_clear(pm, ix, iy + 1), read_or_clear(pm, ix + 1, iy + 1), tx)
+    lerp4(a, b, ty).to_array()
+}
+
+pub fn warp_to_quad(layer: Pixmap, quad: [(f64, f64); 4]) -> Option<Pixmap> {
+    let w = layer.w.to_f64()
+    let h = layer.h.to_f64()
+    let inv = homography(quad, [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])?
+    let out = Pixmap.new(layer.w, layer.h)?
+    let dst = out.px.view_of_mut()
+    for y in 0..layer.h.to_u64() {
+        for x in 0..layer.w.to_u64() {
+            let (sx, sy) = apply(inv, x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if sx < 0.0 || sy < 0.0 || sx >= w || sy >= h { continue }
+            let p = std.simd.f32x4.from_array(sample(layer, sx.to_f32(), sy.to_f32()))
+            put_pixel(mut dst, (y * layer.w.to_u64() + x) * 4, (p + std.simd.f32x4.splat(0.5)).to_i32())
+        }
+    }
+    .Some(out)
+}
+
+priv fn span(lo: f32, len: f32, n: u32) -> (u64, u64) {
+    (std.num.min(lo.floor().to_u64(), n.to_u64()), std.num.min((lo + len).ceil().to_u64(), n.to_u64()))
+}
+
+priv fn coverage(i: u64, lo: f32, hi: f32) -> f32 {
+    ((i.to_f32() + 1.0).min(hi) - i.to_f32().max(lo)).clamp(0.0, 1.0)
+}
+
+@derive(Copy)
+priv struct Tap { a: u64, b: u64, f: i32, cover: i32 }
+
+priv fn tap(i: u64, scale: f32, offset: f32, n: u32, lo: f32, len: f32) -> Tap {
+    let u = ((i.to_f32() + 0.5 - offset) / scale - 0.5).clamp(0.0, (n - 1).to_f32())
+    let a = u.to_u64()
+    Tap { a, b: std.num.min(a + 1, n.to_u64() - 1), f: ((u - a.to_f32()) * 256.0).round().to_i32(),
+        cover: (coverage(i, lo, lo + len) * 256.0).round().to_i32() }
+}
+
+@inline @overflow(wrap)
+priv fn weighted(a: simd<i32, 4>, b: simd<i32, 4>, f: i32) -> simd<i32, 4> {
+    a * std.simd.i32x4.splat(256 - f) + b * std.simd.i32x4.splat(f)
+}
+
+@inline @overflow(wrap)
+priv fn over_fixed(mut d: [u8], at: u64, src: simd<i32, 4>, alpha: i32) {
+    if alpha == 0 || src.lane(3) == 0 { return }
+    if alpha >= 256 && src.lane(3) == 255 { put_pixel(mut d, at, src); return }
+    let s = (src * std.simd.i32x4.splat(alpha)) >> std.simd.i32x4.splat(8)
+    let inv = std.simd.i32x4.splat(255 - s.lane(3))
+    let dst = (image.expand4(d, at) * inv + std.simd.i32x4.splat(127)) / std.simd.i32x4.splat(255)
+    put_pixel(mut d, at, (s + dst).min(std.simd.i32x4.splat(255)))
+}
+
+/// The optional integral interior is known opaque at both the source and clip.
+@overflow(wrap)
+pub fn blit_scaled(mut dst: Pixmap, src: Pixmap, rect: R, scale: (f32, f32), offset: (f32, f32),
+    mask: Option<view Mask>, opaque: Option<R>) {
+    if mask is .Some(m) && (m.w != dst.w || m.h != dst.h) { return }
+    if !(scale.0 > 0.0 && scale.1 > 0.0) { return }
+    let (x0, x1) = span(rect.x, rect.w, dst.w)
+    let (y0, y1) = span(rect.y, rect.h, dst.h)
+    if x0 >= x1 || y0 >= y1 { return }
+    let cols = Vec.with_capacity<Tap>(x1 - x0)
+    for x in x0..x1 { cols.push(tap(x, scale.0, offset.0, src.w, rect.x, rect.w)) }
+    let first = cols[0].a
+    let last = cols[cols.len() - 1].b
+    let row = Vec.filled(last - first + 1, std.simd.i32x4.splat(0))
+    let width = dst.w.to_u64()
+    let d = dst.px.view_of_mut()
+    for y in y0..y1 {
+        let t = tap(y, scale.1, offset.1, src.h, rect.y, rect.h)
+        if t.cover == 0 { continue }
+        let r0 = t.a * src.w.to_u64()
+        let r1 = t.b * src.w.to_u64()
+        for i in first..=last {
+            row[i - first] = weighted(image.expand4(src.px, (r0 + i) * 4), image.expand4(src.px, (r1 + i) * 4), t.f)
+        }
+        let (lo, hi) = if opaque is .Some(r) && y >= r.y.to_u64() && y < (r.y + r.h).to_u64() {
+            (r.x.to_u64(), (r.x + r.w).to_u64())
+        } else { (0u64, 0u64) }
+        for x in x0..x1 {
+            let col = cols[x - x0]
+            let at = y * width + x
+            let v = weighted(row[col.a - first], row[col.b - first], col.f)
+            let px = (v + std.simd.i32x4.splat(32768)) >> std.simd.i32x4.splat(16)
+            if x >= lo && x < hi {
+                put_pixel(mut d, at * 4, px)
+            } else {
+                let m = if mask is .Some(clip) { clip.px[at].to_i32() } else { 255 }
+                let a = (((m * col.cover) >> 8) * t.cover) >> 8
+                over_fixed(mut d, at * 4, px, a + (a >> 7))
+            }
+        }
+    }
+}
+
+@inline
+priv fn pad_sample(src: Pixmap, x: f32, y: f32, quality: FilterQuality) -> simd<f32, 4> {
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    if quality is .Nearest {
+        let at = std.num.min(y.to_u64(), h - 1) * w + std.num.min(x.to_u64(), w - 1)
+        return image.expand4(src.px, at * 4).to_f32()
+    }
+    let u = (x - 0.5).clamp(0.0, (w - 1).to_f32())
+    let v = (y - 0.5).clamp(0.0, (h - 1).to_f32())
+    let left = u.to_u64()
+    let right = std.num.min(left + 1, w - 1)
+    let top = v.to_u64() * w
+    let bottom = std.num.min(v.to_u64() + 1, h - 1) * w
+    let a = lerp4(image.expand4(src.px, (top + left) * 4).to_f32(), image.expand4(src.px, (top + right) * 4).to_f32(), u.fract())
+    let b = lerp4(image.expand4(src.px, (bottom + left) * 4).to_f32(), image.expand4(src.px, (bottom + right) * 4).to_f32(), u.fract())
+    lerp4(a, b, v.fract())
+}
+
+@inline
+priv fn over_float(mut d: [u8], i: u64, src: simd<f32, 4>, opacity: f32) {
+    if opacity <= 0.0 || src.lane(3) <= 0.0 { return }
+    let s = src * std.simd.f32x4.splat(opacity)
+    let inv = std.simd.f32x4.splat(1.0 - s.lane(3) / 255.0)
+    let out = s + image.expand4(d, i).to_f32() * inv
+    put_pixel(mut d, i, (out + std.simd.f32x4.splat(0.5)).to_i32())
+}
+
+/// Pad-sampled pattern for the frame around a cropped screen. Unlike draw_pixmap,
+/// the rectangle is already in device coordinates and can have fractional edges.
+pub fn Pixmap.fill_pattern(mut dst: Pixmap, rect: R, src: Pixmap, paint: PixmapPaint,
+    transform: Transform, mask: Option<view Mask>, anti_alias: bool) {
+    let .Some(inv) = transform.invert() else { return }
+    if mask is .Some(clip) && (clip.w != dst.w || clip.h != dst.h) { return }
+    let (x0, x1) = span(rect.x, rect.w, dst.w)
+    let (y0, y1) = span(rect.y, rect.h, dst.h)
+    let w = dst.w.to_u64()
+    let d = dst.px.view_of_mut()
+    let opacity = paint.opacity.clamp(0.0, 1.0)
+    for y in y0..y1 {
+        let cy = if anti_alias { coverage(y, rect.y, rect.y + rect.h) } else { 1.0 }
+        for x in x0..x1 {
+            let p = inv.map(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            if !anti_alias && (p.x < 0.0 || p.y < 0.0 || p.x >= src.w.to_f32() || p.y >= src.h.to_f32()) { continue }
+            let at = y * w + x
+            let m = if mask is .Some(clip) { clip.px[at].to_f32() / 255.0 } else { 1.0 }
+            if m == 0.0 { continue }
+            let cx = if anti_alias { coverage(x, rect.x, rect.x + rect.w) } else { 1.0 }
+            let v = pad_sample(src, p.x, p.y, paint.quality)
+            over_float(mut d, at * 4, v, opacity * m * cx * cy)
+        }
+    }
+}
+
+pub fn Pixmap.draw_pixmap(mut dst: Pixmap, x: i32, y: i32, src: Pixmap, paint: PixmapPaint,
+    transform: Transform, mask: Option<view Mask>) {
+    let t = transform.pre_translate(x.to_f32(), y.to_f32())
+    let a = t.map(0.0, 0.0)
+    let b = t.map(src.w.to_f32(), 0.0)
+    let c = t.map(src.w.to_f32(), src.h.to_f32())
+    let d = t.map(0.0, src.h.to_f32())
+    let left = a.x.min(b.x).min(c.x).min(d.x)
+    let top = a.y.min(b.y).min(c.y).min(d.y)
+    let right = a.x.max(b.x).max(c.x).max(d.x)
+    let bottom = a.y.max(b.y).max(c.y).max(d.y)
+    dst.fill_pattern(R.new(left, top, right - left, bottom - top), src, paint, t, mask, false)
+}
+
+pub fn scaled(pm: Pixmap, w: u32, h: u32) -> Option<Pixmap> {
+    let out = Pixmap.new(std.num.max(w, 1), std.num.max(h, 1))?
+    let xf = Transform.from_scale(out.w.to_f32() / pm.w.to_f32(), out.h.to_f32() / pm.h.to_f32())
+    out.draw_pixmap(0, 0, pm, PixmapPaint { quality: .Bilinear }, xf, .None)
+    .Some(out)
+}
