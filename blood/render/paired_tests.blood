@@ -1,0 +1,68 @@
+namespace render
+
+test "a_pair_draws_each_capture_in_its_pane_over_the_host_background" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let host = edge_project()
+        host.appearance.background.fill = .Color(cue.rgb(0x0a141e))
+        let pair = cue.Pair { capture: "other", gap: 5.0, margin: 5.0, look: .Shared }
+        host.pair = .Some(pair.clone())
+        let other = edge_project()
+        other.appearance.background.fill = .Color(cue.rgb(0xc8c800))
+        let red = solid(400, 250, 0xfa0000)?
+        let green = solid(400, 250, 0x00fa00)?
+        let inp = Inputs { screen: .Some(red) }
+        let scene = cue.Scene.still()
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let out = r.compose_paired(host, (960, 300), inp, scene, .Some(PairSide {
+            project: other, inputs: Inputs { screen: .Some(green) }, scene,
+        })).get()?
+        assert sample(out, 240, 150)? == cue.rgb(0xfa0000)
+        assert sample(out, 720, 150)? == cue.rgb(0x00fa00)
+        assert sample(out, 2, 2)? == cue.rgb(0x0a141e)
+        assert sample(out, 480, 150)? == cue.rgb(0x0a141e)
+
+        pair.look = .AsEdited
+        host.pair = .Some(pair)
+        other.appearance.background.padding = 10.0
+        let side = PairSide { project: other, inputs: Inputs { screen: .Some(green) }, scene }
+        let card = r.compose_paired(host, (960, 300), inp, scene, .Some(side)).get()?
+        let own_bg = false
+        for x in 480..960 {
+            for y in 0..300 {
+                if sample(card, x.to_u32(), y.to_u32())? == cue.rgb(0xc8c800) { own_bg = true; break }
+            }
+            if own_bg { break }
+        }
+        assert own_bg
+        let solo = r.compose_paired(host, (960, 300), inp, scene, .None).get()?
+        let mid = sample(solo, 480, 150)?
+        assert mid.r == 250 && mid.g == 0
+    }
+}
+
+test "a_front_capture_with_padding_reaches_the_canvas_edges_at_the_slider_ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let host = demo_project()
+        host.appearance.background.fill = .Color(cue.rgb(0x0a141e))
+        host.appearance.shadow.opacity = 0.0
+        let other = edge_project()
+        other.appearance.background.padding = 20.0
+        let red = solid(400, 250, 0xfa0000)?
+        let green = solid(200, 400, 0x00fa00)?
+        let scene = cue.Scene.still()
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let side = PairSide { project: other, inputs: Inputs { screen: .Some(green) }, scene }
+        let cases: [(f32, u32, u32); 2] = [(1.0, 957, 537), (0.0, 2, 2)]
+        for corner in cases {
+            host.pair = .Some(cue.Pair {
+                capture: "other", arrangement: .Front, look: .Shared, margin: 0.0,
+                size: 50.0, place: cue.V2 { x: corner.0, y: corner.0 },
+            })
+            let out = r.compose_paired(host, (960, 540), Inputs { screen: .Some(red) }, scene, .Some(side)).get()?
+            let pixel = sample(out, corner.1, corner.2)?
+            assert pixel.g > 200 && pixel.r < 40
+        }
+    }
+}

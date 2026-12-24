@@ -32,6 +32,7 @@ pub struct Request {
     pub t: f64
     pub size: (u32, u32)
     pub mask_rev: u64 = 0
+    pub force_draw: bool = false
     pub decode_max_w: u32 = PREVIEW_DECODE_MAX_W
 }
 

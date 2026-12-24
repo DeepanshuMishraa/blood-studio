@@ -72,3 +72,34 @@ test "record import preview and export round trip MP4 GIF PNG JPEG" {
         std.sys.Fs.remove_tree(dir)?
     }
 }
+
+test "paired preview tolerates a missing capture but export waits for both sources" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = beside(std.path.join(std.sys.temp_dir(), "pair"), "test")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let pm = gfx.Pixmap.new(16, 9).get()?
+        pm.fill(gfx.Color.from_rgba8(240, 0, 0, 255))
+        assert pm.save_png(core.screenshot_file(dir))
+        let p = core.import_screenshot(dir, 16, 9, .Bare)?
+        p.pair = .Some(cue.Pair { capture: "other" })
+        let r = render.Renderer.new(gfx.Resources.at(""))
+        defer render.Renderer.release(move r)
+        let state = preview.State.at(dir)
+        defer preview.State.close(move state)
+        let req = preview.Request { id: 0, dir: dir.clone(), snapshot: preview.Snapshot.new(p), t: 0.0, size: (320, 180) }
+        let first = state.draw(r, req)?
+        let center = (90u64 * 320 + 160) * 4
+        assert first is .Draw(frame) && frame.bgra[center + 2] == 240
+        assert (try render_still_in(dir, r, dir, p, req.size)) is .Err(.Pair(.Missing("other")))
+        let other = std.path.join(dir, "other")
+        std.sys.Fs.create_dir_mode(other, 448)?
+        pm.fill(gfx.Color.from_rgba8(0, 0, 220, 255))
+        assert pm.save_png(core.screenshot_file(other))
+        let _ = core.import_screenshot(other, 16, 9, .Bare)?
+        let second = state.draw(r, req)?
+        assert second is .Draw(updated) && updated.bgra[center + 80 * 4] == 220
+        let paired = render_still_in(dir, r, dir, p, req.size)?
+        assert paired.pixel(80, 90).get()?.r == 240 && paired.pixel(240, 90).get()?.b == 220
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
