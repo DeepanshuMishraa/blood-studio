@@ -22,7 +22,13 @@ Package {
             "setCapturesAudio:", "setSampleRate:", "setChannelCount:", "setCaptureMicrophone:",
             "setMicrophoneCaptureDeviceID:", "TIS*", "LMGetKbdType", "UCKeyTranslate",
             "IsSecureEventInputEnabled", "kTIS*", "kCF*", "dataWithLength:", "mutableBytes",
-            "data", "appendBytes:length:", "length", "offset", "paused", "done"]
+            "data", "appendBytes:length:", "length", "offset", "paused", "done",
+            "supportedRecognitionLanguagesAndReturnError:", "preferredLanguages", "setRecognitionLevel:",
+            "setRecognitionLanguages:", "setUsesLanguageCorrection:", "initWithCGImage:options:",
+            "performRequests:error:", "results", "topCandidates:", "string", "boundingBox", "domain",
+            "homeDirectoryForCurrentUser", "path", "date", "timeIntervalSince1970", "mainBundle",
+            "executableURL", "setExecutableURL:", "setArguments:", "fileHandleWithNullDevice",
+            "setStandardOutput:", "setStandardError:", "launchAndReturnError:", "isRunning"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]

@@ -1,0 +1,204 @@
+namespace helper
+
+priv extern service Vision {
+    @objc_class("VNRecognizeTextRequest") fn ocr() -> Obj
+    @objc("supportedRecognitionLanguagesAndReturnError:") fn languages(request: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc_class("NSLocale") fn locale() -> Obj
+    @objc("preferredLanguages") fn preferred(locale: Obj) -> Obj
+    @objc("setRecognitionLevel:") fn level(request: Obj, value: i64)
+    @objc("setRecognitionLanguages:") fn set_languages(request: Obj, languages: Obj)
+    @objc("setUsesLanguageCorrection:") fn correct(request: Obj, value: u8)
+    @objc_class("VNImageRequestHandler") fn cls() -> Obj
+    @objc("initWithCGImage:options:") fn image(handler: Obj, image: Obj, options: Obj) -> Obj
+    @objc("performRequests:error:") fn perform(handler: Obj, requests: Obj, mut err: Option<Obj>) -> u8
+    @objc("results") fn results(request: Obj) -> Option<Obj>
+    @objc("topCandidates:") fn candidates(observation: Obj, count: u64) -> Obj
+    @objc("string") fn string(candidate: Obj) -> Obj
+    @objc("boundingBox") fn bounds(observation: Obj) -> Rect
+    @objc("domain") fn domain(error: Obj) -> Obj
+    fn color(image: Obj) -> Option<Obj> = "CGImageGetColorSpace"
+    fn named(name: Obj) -> Option<Obj> = "CGColorSpaceCreateWithName"
+    fn rgb() -> Obj = "CGColorSpaceCreateDeviceRGB"
+    fn context(data: Option<Obj>, w: u64, h: u64, bits: u64, row: u64, color: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn quality(ctx: Obj, quality: i32) = "CGContextSetInterpolationQuality"
+    fn draw(ctx: Obj, move rect: Rect, image: Obj) = "CGContextDrawImage"
+    fn snapshot(ctx: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
+    @objc("homeDirectoryForCurrentUser") fn home(manager: Obj) -> Obj
+    @objc("path") fn path(url: Obj) -> Obj
+    @objc_class("NSDate") fn date_cls() -> Obj
+    @objc("date") fn date(cls: Obj) -> Obj
+    @objc("timeIntervalSince1970") fn unix(date: Obj) -> f64
+    @objc_class("NSBundle") fn bundle_cls() -> Obj
+    @objc("mainBundle") fn main_bundle(cls: Obj) -> Obj
+    @objc("executableURL") fn exe(bundle_obj: Obj) -> Option<Obj>
+    @objc_class("NSTask") fn task() -> Obj
+    @objc("setExecutableURL:") fn program(task: Obj, url: Obj)
+    @objc("setArguments:") fn args(task: Obj, args: Obj)
+    @objc_class("NSFileHandle") fn handle() -> Obj
+    @objc("fileHandleWithNullDevice") fn null_device(cls: Obj) -> Obj
+    @objc("setStandardOutput:") fn stdout(task: Obj, handle: Obj)
+    @objc("setStandardError:") fn stderr(task: Obj, handle: Obj)
+    @objc("launchAndReturnError:") fn launch(task: Obj, mut err: Option<Obj>) -> u8
+    @objc("isRunning") fn running(task: Obj) -> u8
+}
+
+priv fn log_ocr(msg: str) needs { Mac, Vision, std.sys.Fs } {
+    let home = Vision.home(Mac.manager(Mac.file_manager()))
+    let dir = std.path.join(text(Vision.path(home)), "Library/Logs/Blood Studio")
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return }
+    let .Ok(fd) = try std.sys.Fs.open(std.path.join(dir, "ocr-debug.log"), .Append) else { return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let ms = (Vision.unix(Vision.date(Vision.date_cls())) * 1000.0).to_i64()
+    if (try std.sys.Fs.write_all(fd, "$ms helper: $msg\n")) is .Err(_) { return }
+}
+
+priv fn bitmap(w: u64, h: u64, source: Option<Obj>) -> Option<Obj> needs { Vision, Screen, std.Unsafe } {
+    if source is .Some(image) && Vision.color(image) is .Some(cs) {
+        return Vision.context(.None, w, h, 8, 0, cs, 1)
+    }
+    let cs = Vision.named(Screen.srgb().read()) ?? Vision.rgb()
+    defer Screen.cf_release(cs)
+    Vision.context(.None, w, h, 8, 0, cs, 1)
+}
+
+priv fn crop_scale(width: u64, height: u64) -> u64 {
+    let side = std.num.min(width, height)
+    if side > 0 && side < 96 { std.num.min(3, (96.0 / side.to_f64()).ceil().to_u64()) } else { 1 }
+}
+
+priv fn upscale(img: Obj) -> Option<Obj> needs { Vision, Screen, std.Unsafe } {
+    let w = Screen.image_width(img)
+    let h = Screen.image_height(img)
+    let scale = crop_scale(w, h)
+    if scale <= 1 { return .None }
+    let ctx = bitmap(w * scale, h * scale, .Some(img))?
+    defer Screen.cf_release(ctx)
+    Vision.quality(ctx, 3)
+    Vision.draw(ctx, Rect { w: (w * scale).to_f64(), h: (h * scale).to_f64() }, img)
+    Vision.snapshot(ctx)
+}
+
+priv fn languages(preferred: Vec<str>, supported: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for language in preferred {
+        if supported.contains(language) {
+            result.push(language.clone())
+        } else {
+            let prefix = language.split("-")[0].clone()
+            for other in supported {
+                if other.starts_with("$prefix-") { result.push(other.clone()); break }
+            }
+        }
+        if result.len() == 3 { break }
+    }
+    if result.is_empty() { result.push("en-US") }
+    result
+}
+
+priv fn strings(array: Obj) -> Vec<str> needs { Mac } {
+    let result: Vec<str> = []
+    for i in 0..Mac.count(array) { result.push(text(Mac.at(array, i))) }
+    result
+}
+
+priv fn ocr_languages() -> Obj needs { Mac, Vision } {
+    let probe = Mac.auto(Mac.new(Vision.ocr()))
+    let err: Option<Obj> = .None
+    let supported: Vec<str> = if Vision.languages(probe, mut err) is .Some(ls) { strings(ls) } else { [] }
+    let picked = languages(strings(Vision.preferred(Vision.locale())), supported)
+    let array = Mac.array(Mac.list())
+    for s in picked { Mac.add(array, ns(s)) }
+    array
+}
+
+priv struct Piece { text: str, x: f64, mid_y: f64, height: f64 }
+
+priv fn compare(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn ordered_text(mut pieces: Vec<Piece>) -> str {
+    if pieces.is_empty() { return "" }
+    let heights: Vec<f64> = []
+    for p in pieces { heights.push(p.height) }
+    heights.sort_by { a, b => compare(a, b) }
+    let tolerance = (heights[heights.len() / 2] * 0.6).max(0.004)
+    pieces.sort_by { a, b =>
+        if (a.mid_y - b.mid_y).abs() > tolerance { compare(b.mid_y, a.mid_y) } else { compare(a.x, b.x) }
+    }
+    let result = ""
+    let start: u64 = 0
+    while start < pieces.len() {
+        let end = start + 1
+        while end < pieces.len() && (pieces[start].mid_y - pieces[end].mid_y).abs() <= tolerance { end += 1 }
+        let row = pieces.slice_mut(start, end)
+        row.sort_by { a, b => compare(a.x, b.x) }
+        if start > 0 { result.push("\n") }
+        for i in start..end {
+            if i != start { result.push(" ") }
+            result.push(pieces[i].text)
+        }
+        start = end
+    }
+    result
+}
+
+priv fn text_failure(err: Option<Obj>) -> Error needs { Mac, Vision } {
+    if err is .Some(e) && text(Vision.domain(e)).contains("CRImageReaderError") {
+        return error("Text recognition failed. macOS's text engine stopped responding; try the capture again.")
+    }
+    error("Text recognition failed: ${message(err)}")
+}
+
+priv fn perform(handler: Obj, request: Obj, mut err: Option<Obj>) -> Option<Obj> needs { Mac, Vision } {
+    let array = Mac.array(Mac.list())
+    Mac.add(array, request)
+    if Vision.perform(handler, array, mut err) == 0 { return .None }
+    Vision.results(request)
+}
+
+priv fn recognize(img: Obj, accurate: bool) -> str needs { Native } fails { Error } {
+    let level = if accurate { "accurate" } else { "fast" }
+    log_ocr("Vision $level request configured for image ${Screen.image_width(img)}x${Screen.image_height(img)}")
+    let request = Mac.auto(Mac.new(Vision.ocr()))
+    Vision.level(request, if accurate { 0 } else { 1 })
+    Vision.correct(request, 0)
+    Vision.set_languages(request, ocr_languages())
+    let larger = upscale(img)
+    defer { if larger is .Some(cg) { Screen.release(cg) } }
+    let handler = Mac.auto(Vision.image(Mac.alloc(Vision.cls()), larger ?? img, dict()))
+    let err: Option<Obj> = .None
+    let .Some(items) = perform(handler, request, mut err) else {
+        if err.is_some() { fail text_failure(err) }
+        return ""
+    }
+    let pieces: Vec<Piece> = []
+    for i in 0..Mac.count(items) {
+        let observation = Mac.at(items, i)
+        let candidates = Vision.candidates(observation, 1)
+        if Mac.count(candidates) == 0 { continue }
+        let s = text(Vision.string(Mac.at(candidates, 0))).trim()
+        if s.is_empty() { continue }
+        let bounds = Vision.bounds(observation)
+        pieces.push(Piece { text: s, x: bounds.x, mid_y: bounds.y + bounds.h / 2.0, height: bounds.h })
+    }
+    let out = ordered_text(mut pieces)
+    log_ocr("Vision text ordering completed with ${out.len()} bytes")
+    out
+}
+
+priv fn ocr(target: Target, id: str, accurate: bool) needs { Native } fails { Error } {
+    let err: Option<Obj> = .None
+    let .Some(img) = Screen.shot(target.filter, config(target, 1, false), mut err) else { fail text_failure(err) }
+    defer Screen.release(img)
+    let result = recognize(img, accurate)?
+    emit("{$id\"event\":\"ocr\",\"text\":${std.json.encode(result)}}")
+}
+
+priv fn warm_vision() needs { Native } {
+    let .Some(ctx) = bitmap(16, 16, .None) else { return }
+    defer Screen.cf_release(ctx)
+    let .Some(image) = Vision.snapshot(ctx) else { return }
+    defer Screen.release(image)
+    if (try recognize(image, true)) is .Err(e) { log_ocr(e.message) }
+}
