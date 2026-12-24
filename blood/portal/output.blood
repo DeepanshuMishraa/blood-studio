@@ -1,5 +1,7 @@
 namespace portal
 
+priv const O_CLOEXEC: i32 = 524288
+
 priv linear struct Output {
     priv fd: i32
     priv temporary: str
@@ -40,7 +42,7 @@ priv fn publish_files(move files: Files) needs { Native } fails { Error } {
 priv fn stage(path: str) -> Output needs { Native } fails { Error } {
     if path.is_empty() || path.contains("\0") { fail Error { message: "Invalid output filename." } }
     let name = std.bytes.of_str("$path.XXXXXX\0")
-    let fd = Native.temporary(mut name, 524288)
+    let fd = Native.temporary(mut name, O_CLOEXEC)
     if fd < 0 { fail Error { message: "Could not create a capture file. Check the destination folder and permissions." } }
     let temporary = std.text.from_utf8_slice(name.view_of()[0..name.len() - 1]) catch {
         _ => {

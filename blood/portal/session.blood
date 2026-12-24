@@ -1,5 +1,12 @@
 namespace portal
 
+priv const CHOOSER_TIMEOUT_US: i64 = 120000000
+priv const CANCEL_GRACE_US: i64 = 250000
+priv const MONITOR: u32 = 1
+priv const WINDOW: u32 = 2
+priv const CURSOR_HIDDEN: u32 = 1
+priv const CURSOR_EMBEDDED: u32 = 2
+
 priv linear struct Session {
     priv lib: u64
     priv context: u64
@@ -40,12 +47,16 @@ priv fn request(lib: u64, context: u64, object: u64, kind: u32, cursor: u32) -> 
     } else {
         Native.begin(begin, object, kind, 0, cursor, 0, 0, token, Native.ready().raw(), slot)
     }
-    let deadline = Native.now(now) + 120000000
+    let deadline = Native.now(now) + CHOOSER_TIMEOUT_US
     let expired = false
     while std.hot.with_box<Pending, bool>(slot, { p => p.result == 0 }) {
-        if !expired && Native.now(now) >= deadline {
-            expired = true
-            Native.release(cancel, token)
+        if Native.now(now) >= deadline {
+            if !expired {
+                expired = true
+                Native.release(cancel, token)
+            } else if Native.now(now) >= deadline + CANCEL_GRACE_US {
+                fail Error { message: "The desktop sharing request timed out." }
+            }
         }
         if Native.iterate(iterate, context, 0) == 0 { Native.sleep(sleep, 10000) }
     }
@@ -89,8 +100,8 @@ priv fn authorize(target: Target, video: bool) -> Session needs { Native } fails
     let portal = Native.get(symbol(lib, c"xdp_portal_initable_new")?, 0)
     if portal == 0 { fail Error { message: "No desktop session bus. Start Cue in a Wayland desktop session." } }
     defer Native.release(release, portal)
-    let kind: u32 = if target is .Window { 2 } else { 1 }
-    let cursor: u32 = if video { 2 } else { 1 }
+    let kind = if target is .Window { WINDOW } else { MONITOR }
+    let cursor = if video { CURSOR_EMBEDDED } else { CURSOR_HIDDEN }
     let selection = request(lib, context, portal, kind, cursor)?
     defer Native.release(release, selection)
     let session = Native.finish(symbol(lib, c"xdp_portal_create_screencast_session_finish")?, portal, selection, 0)
