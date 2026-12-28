@@ -1,0 +1,264 @@
+{
+  "global": {
+    "ShowBar": null,
+    "ScreenshotArea": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "A"
+    },
+    "CaptureText": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": true,
+        "cmd": true
+      },
+      "key": "T"
+    },
+    "ScreenshotDisplay": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "F"
+    },
+    "ScreenshotWindow": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "W"
+    },
+    "RecordDisplay": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "D"
+    },
+    "RecordArea": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "R"
+    },
+    "StopRecording": {
+      "mods": {
+        "ctrl": true,
+        "alt": false,
+        "shift": true,
+        "cmd": false
+      },
+      "key": "S"
+    }
+  },
+  "editor": {
+    "Undo": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": true
+      },
+      "key": "Z"
+    },
+    "Redo": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": true,
+        "cmd": true
+      },
+      "key": "Z"
+    },
+    "PlayPause": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "Space"
+    },
+    "SplitAtPlayhead": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "C"
+    },
+    "DeleteSelection": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "Backspace"
+    },
+    "StepBack": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "Left"
+    },
+    "StepForward": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "Right"
+    },
+    "ToolSelect": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "V"
+    },
+    "ToolShapes": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "S"
+    },
+    "ToolText": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "T"
+    },
+    "ToolPixelate": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "B"
+    },
+    "ToolSpotlight": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "F"
+    },
+    "ToolPen": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "P"
+    },
+    "ToolHighlighter": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "H"
+    },
+    "Crop": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": false
+      },
+      "key": "R"
+    },
+    "Export": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": true
+      },
+      "key": "E"
+    },
+    "CopyToClipboard": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": true,
+        "cmd": true
+      },
+      "key": "C"
+    },
+    "ZoomIn": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": true
+      },
+      "key": "="
+    },
+    "ZoomOut": {
+      "mods": {
+        "ctrl": false,
+        "alt": false,
+        "shift": false,
+        "cmd": true
+      },
+      "key": "-"
+    }
+  },
+  "sounds": {
+    "enabled": true,
+    "volume": 0.25,
+    "events": {
+      "Screenshot": "Screenshot Sound 01.mp3",
+      "CountdownTick": "timer-tick.mp3",
+      "RecordingStarted": "Item Collide Hit 01.wav",
+      "RecordingStopped": "Item Collide Hit 02.wav",
+      "ExportFinished": "Lego build 1.wav",
+      "Copied": "Lego build 2.wav"
+    }
+  },
+  "countdown": 0,
+  "system_audio": false,
+  "record_keys": true,
+  "auto_copy_screenshot": true,
+  "camera_preview": true,
+  "show_dock_icon": true,
+  "hud_edge": "Right",
+  "theme": "System",
+  "caption_styles": [],
+  "prompter_on": false,
+  "prompter_script": "Hello, it's me.\nGoodbye — 世界!"
+}

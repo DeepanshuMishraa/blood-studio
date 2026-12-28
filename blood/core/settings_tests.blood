@@ -1,0 +1,94 @@
+namespace core
+
+test "every default global shortcut parses" {
+    let s = Settings {}
+    for a in GLOBAL_ACTION_ALL {
+        let .Some(k) = s.global.get(a) else { assert false; continue }
+        assert Shortcut.parse_hotkey(k.hotkey_string()) == .Some(k.clone())
+    }
+}
+
+test "punctuation keys parse" {
+    for k in ["=", "-", "/", "F5", "Left", "Space", "7"] {
+        let s = Shortcut.new(CMD, k)
+        assert Shortcut.parse_hotkey(s.hotkey_string()) == .Some(s.clone())
+    }
+}
+
+test "settings round trip" {
+    let s = Settings {}
+    s.global.insert(.ShowBar, .None)
+    s.sounds.volume = 0.25
+    let json = std.json.encode(s)
+    assert std.json.decode<Settings>(json)? == s
+}
+
+test "keystroke mapping" {
+    let .Some(s) = Shortcut.from_keystroke(CMD_SHIFT, "z") else { assert false; return }
+    assert s == Shortcut.new(CMD_SHIFT, "Z")
+    assert s.display() == "⇧⌘Z"
+    assert Settings {}.editor_command_for(cue.Mods {}, "space") is .Some(.PlayPause)
+}
+
+test "shifted symbols map back to their key" {
+    assert Shortcut.from_keystroke(CMD, "@") == .Some(Shortcut.new(CMD_SHIFT, "2"))
+    assert Shortcut.from_keystroke(cue.Mods { ctrl: true }, "!") == .Some(Shortcut.new(CTRL_SHIFT, "1"))
+    assert Shortcut.from_keystroke(CMD, "$$") == .Some(Shortcut.new(CMD_SHIFT, "4"))
+}
+
+test "conflicts are found" {
+    let s = Settings {}
+    let taken = Shortcut.new(CTRL_SHIFT, "A")
+    assert s.global_conflict(taken, .ShowBar) is .Some(.ScreenshotArea)
+    assert s.global_conflict(taken, .ScreenshotArea).is_none()
+}
+
+test "moves the old folder only when the new one is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("legacy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let old = tmp.join("Rec")?
+        let new = tmp.join("Cue")?
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text(std.path.join(old, "a"), "1")?
+        move_once(old, new)
+        assert !std.sys.Fs.exists(old)?
+        assert std.sys.Fs.read_text(std.path.join(new, "a"))? == "1"
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text(std.path.join(old, "a"), "2")?
+        move_once(old, new)
+        assert std.sys.Fs.read_text(std.path.join(new, "a"))? == "1"
+        assert std.sys.Fs.exists(old)?
+    }
+}
+
+test "settings distinguish absent actions, explicit silence and damaged files" {
+    provide { std.sys.MemFs } {
+        let path = "settings.json"
+        let (missing, first) = load_settings(path)
+        assert missing == Settings {} && first.is_none()
+        std.sys.write_text(path, r#"{"global":{"ShowBar":null},"sounds":{"events":{"Copied":null}}}"#)?
+        let (loaded, problem) = load_settings(path)
+        assert problem.is_none()
+        assert loaded.global.get(.ShowBar).is_none()
+        assert loaded.global.get(.RecordArea) == .Some(Shortcut.new(CTRL_SHIFT, "R"))
+        assert loaded.sounds.file_for(.Copied).is_none()
+        assert loaded.sounds.file_for(.Screenshot) == .Some("Screenshot Sound 01.mp3")
+        std.sys.write_text(path, "{bad")?
+        let (fallback, bad) = load_settings(path)
+        assert fallback == Settings {} && bad.is_some()
+        assert std.sys.Fs.read_text(path)? == "{bad"
+    }
+}
+
+test "settings match the legacy serde file byte for byte" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read_text("blood/core/fixtures/settings.json")?
+        let s = Settings {}
+        s.global.insert(.ShowBar, .None)
+        s.sounds.volume = 0.25
+        s.prompter_script = "Hello, it's me.\nGoodbye — 世界!"
+        assert std.json.decode<Settings>(data)? == s
+        assert std.json.encode_pretty(s) == data
+    }
+}

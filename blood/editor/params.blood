@@ -1,0 +1,330 @@
+namespace editorui
+
+@derive(Copy, Eq, Show)
+pub enum Param {
+    Padding, BgBlur, BgNoise, Radius, BorderThickness, ShadowOpacity
+    ShadowBlur, ZoomScale, PosX, PosY, RotX, RotY
+    RotZ, AutoZoomScale, BrowserSize, SceneShadowOpacity, CursorSize, CursorRotate
+    MotionBlur, ClickVolume, Tilt, Snappiness, Drag, Weight
+    ShrinkSize, Roundness, CamSize, CamPadding, PopOut, CamBgBlur
+    EdgeSoftness, EdgeInset, CamBorderThickness, MasterVolume, MicVolume, SystemVolume
+    MusicVolume, CaptionSize, CaptionRest, CaptionStroke, CaptionBg, CaptionShadow
+    KeySize, KeyLinger, PairGap, PairMargin, PairBalance, PairSize
+    PairX, PairY
+}
+
+pub fn Param.label(param: Param) -> str {
+    match param {
+        .Padding => "Padding"
+        .BgBlur | .CamBgBlur => "Background blur"
+        .BgNoise => "Noise"
+        .Radius => "Radius"
+        .BorderThickness | .CamBorderThickness => "Thickness"
+        .ShadowOpacity | .SceneShadowOpacity => "Opacity"
+        .ShadowBlur => "Blur"
+        .ZoomScale | .AutoZoomScale => "Scale"
+        .PosX | .RotX => "X"
+        .PosY | .RotY => "Y"
+        .RotZ => "Z"
+        .BrowserSize | .CursorSize | .CamSize => "Size"
+        .CursorRotate => "Rotate"
+        .MotionBlur => "Amount"
+        .ClickVolume => "Volume"
+        .Tilt => "Tilt"
+        .Snappiness => "Snappiness"
+        .Drag => "Drag"
+        .Weight => "Weight"
+        .ShrinkSize => "Shrink size"
+        .Roundness => "Roundness"
+        .CamPadding => "Padding"
+        .PopOut => "Pop-out amount"
+        .EdgeSoftness => "Edge softness"
+        .EdgeInset => "Edge inset"
+        .MasterVolume => "Master volume"
+        .MicVolume => "Mic volume"
+        .SystemVolume => "System volume"
+        .MusicVolume => "Background volume"
+        .CaptionSize => "Size"
+        .CaptionRest => "Other words"
+        .CaptionStroke => "Width"
+        .CaptionBg => "Opacity"
+        .CaptionShadow => "Shadow"
+        .KeySize => "Size"
+        .KeyLinger => "Stay on screen"
+        .PairGap => "Gap"
+        .PairMargin => "Margin"
+        .PairBalance => "Balance"
+        .PairSize => "Size"
+        .PairX => "Across"
+        .PairY => "Up and down"
+    }
+}
+
+pub fn Param.range(param: Param) -> (f32, f32) {
+    match param {
+        .Padding => (0.0, 40.0)
+        .BgBlur | .BgNoise | .ShadowOpacity | .ShadowBlur | .SceneShadowOpacity | .ClickVolume
+        | .PopOut | .CamBgBlur | .EdgeSoftness | .EdgeInset | .MotionBlur => (0.0, 100.0)
+        .Radius => (0.0, 80.0)
+        .BorderThickness | .CamBorderThickness => (0.0, 40.0)
+        .ZoomScale => (1.0, 4.0)
+        .AutoZoomScale => (1.1, 4.0)
+        .PosX | .PosY => (-1500.0, 1500.0)
+        .RotX | .RotZ => (-180.0, 180.0)
+        .RotY => (-360.0, 360.0)
+        .BrowserSize => (0.6, 1.8)
+        .CursorSize => (0.5, 3.0)
+        .CursorRotate => (-180.0, 180.0)
+        .Tilt => (0.0, 200.0)
+        .Snappiness => (60.0, 800.0)
+        .Drag => (4.0, 100.0)
+        .Weight => (0.2, 4.0)
+        .ShrinkSize => (30.0, 100.0)
+        .Roundness => (0.0, 100.0)
+        .CamSize => (10.0, 90.0)
+        .CamPadding => (0.0, 100.0)
+        .MasterVolume | .MicVolume | .SystemVolume => (0.0, cue.MAX_BOOST)
+        .MusicVolume | .CaptionRest | .CaptionBg | .CaptionShadow => (0.0, 100.0)
+        .CaptionSize => (16.0, 120.0)
+        .CaptionStroke => (0.0, 12.0)
+        .KeySize => (18.0, 80.0)
+        .KeyLinger => (0.2, 3.0)
+        .PairGap => (-50.0, 30.0)
+        .PairMargin => (0.0, 20.0)
+        .PairBalance => (-60.0, 60.0)
+        .PairSize => (25.0, 95.0)
+        .PairX | .PairY => (0.0, 100.0)
+    }
+}
+
+pub fn Param.step(param: Param) -> f32 {
+    match param {
+        .ZoomScale | .AutoZoomScale | .CursorSize | .BrowserSize | .Weight => 0.01
+        .KeyLinger => 0.1
+        _ => 1.0
+    }
+}
+
+pub fn hundredths(v: f32) -> str {
+    let n = (v * 100.0).round().to_u64()
+    let tail = n % 100
+    if tail < 10 { "${n / 100}.0${tail}" } else { "${n / 100}.${tail}" }
+}
+
+priv fn spot(v: f32, horizontal: bool) -> str {
+    let lean = (v - 50.0).round().to_i32()
+    match v.round().to_i32() {
+        0 => if horizontal { "Left" } else { "Top" }
+        100 => if horizontal { "Right" } else { "Bottom" }
+        50 => if horizontal { "Center" } else { "Middle" }
+        _ => {
+            let edge = if lean < 0 {
+                if horizontal { "left" } else { "top" }
+            } else if horizontal { "right" } else { "bottom" }
+            let distance = if lean < 0 { -lean * 2 } else { lean * 2 }
+            "${distance} toward ${edge}"
+        }
+    }
+}
+
+pub fn Param.fmt(param: Param, v: f32) -> str {
+    let n = v.round().to_i32()
+    match param {
+        .ZoomScale | .AutoZoomScale | .CursorSize | .BrowserSize | .Weight => "${hundredths(v)}x"
+        .Padding | .BgBlur | .BgNoise | .ShadowOpacity | .ShadowBlur | .SceneShadowOpacity
+        | .ClickVolume | .ShrinkSize | .Roundness | .CamSize | .PopOut | .CamBgBlur
+        | .EdgeSoftness | .EdgeInset | .MotionBlur | .MasterVolume | .MicVolume | .SystemVolume
+        | .MusicVolume | .CaptionRest | .CaptionBg | .CaptionShadow | .Tilt | .PairSize | .PairMargin => "${n}%"
+        .CaptionSize | .KeySize => "${n}px"
+        .KeyLinger => {
+            let ticks = (v * 10.0).round().to_u64()
+            "${ticks / 10}.${ticks % 10}s"
+        }
+        .PairGap => if v < 0.0 { "${-n}% overlap" } else { "${n}%" }
+        .PairBalance => if n >= 0 { "+${n}" } else { "${n}" }
+        .PairX => spot(v, true)
+        .PairY => spot(v, false)
+        _ => "${n}"
+    }
+}
+
+pub fn Param.affects_cursor_track(p: Param) -> bool { p is .Snappiness || p is .Drag || p is .Weight }
+pub fn Param.affects_masks(p: Param) -> bool { p is .PopOut || p is .CamBgBlur }
+pub fn Param.is_keyframe(p: Param) -> bool {
+    match p { .ZoomScale | .PosX | .PosY | .RotX | .RotY | .RotZ => true, _ => false }
+}
+
+pub fn Param.get(param: Param, p: cue.Project) -> f32 {
+    match param {
+        .Padding => p.appearance.background.padding
+        .BgBlur => p.appearance.background.blur
+        .BgNoise => p.appearance.background.noise
+        .Radius => p.appearance.border.radius
+        .BorderThickness => p.appearance.border.thickness
+        .ShadowOpacity => p.appearance.shadow.opacity
+        .ShadowBlur => p.appearance.shadow.blur
+        .ZoomScale => p.zoom.scale
+        .PosX => p.zoom.position.x
+        .PosY => p.zoom.position.y
+        .RotX => p.zoom.rotation.x
+        .RotY => p.zoom.rotation.y
+        .RotZ => p.zoom.rotation.z
+        .AutoZoomScale => p.zoom.auto_scale
+        .BrowserSize => p.appearance.browser.size
+        .SceneShadowOpacity => if p.appearance.scene_shadow is .Some(x) { x.opacity } else { 20.0 }
+        .CursorSize => p.cursor.size
+        .CursorRotate => p.cursor.rotate
+        .MotionBlur => p.cursor.motion_blur_amount
+        .ClickVolume => if p.cursor.click_sound is .Some(x) { x.volume } else { 25.0 }
+        .Tilt => p.cursor.motion.tilt
+        .Snappiness => p.cursor.motion.snappiness
+        .Drag => p.cursor.motion.drag
+        .Weight => p.cursor.motion.weight
+        .ShrinkSize => p.camera.shrink_during_zoom.unwrap_or(70.0)
+        .Roundness => p.camera.roundness
+        .CamSize => p.camera.size
+        .CamPadding => p.camera.padding
+        .PopOut => p.camera.removal.pop_out
+        .CamBgBlur => p.camera.removal.replacement_blur
+        .EdgeSoftness => p.camera.removal.edge_softness
+        .EdgeInset => p.camera.removal.edge_inset
+        .CamBorderThickness => if p.camera.border is .Some(x) { x.thickness } else { 6.0 }
+        .MasterVolume => p.audio.master.volume
+        .MicVolume => p.audio.mic.volume
+        .SystemVolume => p.audio.system.volume
+        .MusicVolume => if p.audio.music is .Some(x) { x.level.volume } else { cue.MUSIC_VOLUME }
+        .CaptionSize => p.captions.style.size
+        .CaptionRest => p.captions.style.rest_opacity
+        .CaptionStroke => if p.captions.style.stroke is .Some(x) { x.width } else { 2.0 }
+        .CaptionBg => if p.captions.style.backdrop is .Some(x) { x.opacity } else { 80.0 }
+        .CaptionShadow => p.captions.style.shadow
+        .KeySize => p.keys.style.size
+        .KeyLinger => p.keys.style.linger
+        .PairGap => if p.pair is .Some(x) { x.gap } else { 3.0 }
+        .PairMargin => if p.pair is .Some(x) { x.margin } else { 4.0 }
+        .PairBalance => if p.pair is .Some(x) { x.balance } else { 0.0 }
+        .PairSize => if p.pair is .Some(x) { x.size } else { 62.0 }
+        .PairX => if p.pair is .Some(x) { x.place.x * 100.0 } else { 95.0 }
+        .PairY => if p.pair is .Some(x) { x.place.y * 100.0 } else { 92.0 }
+    }
+}
+
+pub fn Param.set(param: Param, mut p: cue.Project, value: f32) {
+    let (lo, hi) = param.range()
+    let v = value.clamp(lo, hi)
+    match param {
+        .Padding => p.appearance.background.padding = v
+        .BgBlur => p.appearance.background.blur = v
+        .BgNoise => p.appearance.background.noise = v
+        .Radius => p.appearance.border.radius = v
+        .BorderThickness => p.appearance.border.thickness = v
+        .ShadowOpacity => p.appearance.shadow.opacity = v
+        .ShadowBlur => p.appearance.shadow.blur = v
+        .ZoomScale => p.zoom.scale = v
+        .PosX => p.zoom.position.x = v
+        .PosY => p.zoom.position.y = v
+        .RotX => p.zoom.rotation.x = v
+        .RotY => p.zoom.rotation.y = v
+        .RotZ => p.zoom.rotation.z = v
+        .AutoZoomScale => p.zoom.auto_scale = v
+        .BrowserSize => p.appearance.browser.size = v
+        .SceneShadowOpacity => { if p.appearance.scene_shadow is .Some(before) { let x = before; x.opacity = v; p.appearance.scene_shadow = .Some(x) } }
+        .CursorSize => p.cursor.size = v
+        .CursorRotate => p.cursor.rotate = v
+        .MotionBlur => p.cursor.motion_blur_amount = v
+        .ClickVolume => { if p.cursor.click_sound is .Some(before) { let x = before; x.volume = v; p.cursor.click_sound = .Some(x) } }
+        .Tilt => p.cursor.motion.tilt = v
+        .Snappiness => p.cursor.motion.snappiness = v
+        .Drag => p.cursor.motion.drag = v
+        .Weight => p.cursor.motion.weight = v
+        .ShrinkSize => p.camera.shrink_during_zoom = .Some(v)
+        .Roundness => p.camera.roundness = v
+        .CamSize => p.camera.size = v
+        .CamPadding => p.camera.padding = v
+        .PopOut => p.camera.removal.pop_out = v
+        .CamBgBlur => p.camera.removal.replacement_blur = v
+        .EdgeSoftness => p.camera.removal.edge_softness = v
+        .EdgeInset => p.camera.removal.edge_inset = v
+        .CamBorderThickness => { if p.camera.border is .Some(before) { let x = before; x.thickness = v; p.camera.border = .Some(x) } }
+        .MasterVolume => p.audio.master.volume = v
+        .MicVolume => p.audio.mic.volume = v
+        .SystemVolume => p.audio.system.volume = v
+        .MusicVolume => {
+            match std.mem.replace(mut p.audio.music, .None) {
+                .Some(x) => { x.level.volume = v; p.audio.music = .Some(move x) }
+                .None => {}
+            }
+        }
+        .CaptionSize => p.captions.style.size = v
+        .CaptionRest => p.captions.style.rest_opacity = v
+        .CaptionStroke => { if p.captions.style.stroke is .Some(before) { let x = before; x.width = v; p.captions.style.stroke = .Some(x) } }
+        .CaptionBg => { if p.captions.style.backdrop is .Some(before) { let x = before; x.opacity = v; p.captions.style.backdrop = .Some(x) } }
+        .CaptionShadow => p.captions.style.shadow = v
+        .KeySize => p.keys.style.size = v
+        .KeyLinger => p.keys.style.linger = v
+        .PairGap | .PairMargin | .PairBalance | .PairSize | .PairX | .PairY => {
+            match std.mem.replace(mut p.pair, .None) {
+                .Some(x) => {
+                    match param {
+                        .PairGap => x.gap = v
+                        .PairMargin => x.margin = v
+                        .PairBalance => x.balance = v
+                        .PairSize => x.size = v
+                        .PairX => x.place.x = v / 100.0
+                        _ => x.place.y = v / 100.0
+                    }
+                    p.pair = .Some(move x)
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+pub fn Param.get_keyframe(param: Param, b: cue.Keyframe) -> Option<f32> {
+    match param {
+        .ZoomScale => .Some(b.scale)
+        .PosX => .Some(b.position.x)
+        .PosY => .Some(b.position.y)
+        .RotX => .Some(b.rotation.x)
+        .RotY => .Some(b.rotation.y)
+        .RotZ => .Some(b.rotation.z)
+        _ => .None
+    }
+}
+
+pub fn Param.set_keyframe(param: Param, mut b: cue.Keyframe, value: f32) -> bool {
+    let (lo, hi) = param.range()
+    let v = value.clamp(lo, hi)
+    match param {
+        .ZoomScale => b.scale = v
+        .PosX => b.position.x = v
+        .PosY => b.position.y = v
+        .RotX => b.rotation.x = v
+        .RotY => b.rotation.y = v
+        .RotZ => b.rotation.z = v
+        _ => { return false }
+    }
+    true
+}
+
+pub fn Param.get_look(param: Param, l: cue.CameraLook) -> Option<f32> {
+    match param {
+        .Roundness => .Some(l.roundness)
+        .CamSize => .Some(l.size)
+        .CamPadding => .Some(l.padding)
+        _ => .None
+    }
+}
+
+pub fn Param.set_look(param: Param, mut l: cue.CameraLook, value: f32) -> bool {
+    let (lo, hi) = param.range()
+    let v = value.clamp(lo, hi)
+    match param {
+        .Roundness => l.roundness = v
+        .CamSize => l.size = v
+        .CamPadding => l.padding = v
+        _ => { return false }
+    }
+    true
+}
