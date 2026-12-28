@@ -43,6 +43,7 @@ pub fn Model.set_transcript(mut s: Model, move transcript: cue.Transcript) {
     s.captions.clear_search()
     s.history.snapshot(s.project)
     s.project.captions.transcript = .Some(move transcript)
+    s.refresh_captions()
     s.changed()
 }
 

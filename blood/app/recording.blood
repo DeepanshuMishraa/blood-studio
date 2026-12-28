@@ -94,7 +94,7 @@ priv fn close_recording(move recording: Option<media.Recording>) needs { std.sys
 }
 
 priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.Host } {
-    let dir = core.new_capture_dir(.Recording) catch { e => { s.bar.open = true; s.bar.notice = "Cannot create recording folder: $e"; return .None } }
+    let dir = core.new_capture_dir_at(s.lib.root, .Recording) catch { e => { s.bar.open = true; s.bar.notice = "Cannot create recording folder: $e"; return .None } }
     let phone = s.bar.target is .Phone(_)
     let opts = media.RecordOptions {
         camera: if phone { .None } else { s.bar.camera.clone() }, camera_preview: s.settings.camera_preview,

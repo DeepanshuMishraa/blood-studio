@@ -146,7 +146,7 @@ pub fn State.draw(mut state: State, renderer: render.Renderer, req: Request) -> 
     let host = gather_host(mut state, renderer, req)?
     defer Gathered.release(move host)
     let p: view cue.Project = req.snapshot.project
-    if state.reuse.repeated(p, host.screen_id, host.scene) { return .Unchanged }
+    if state.reuse.repeated(p, host.screen_id, host.scene) && !req.force_draw { return .Unchanged }
     let other = gather_other(mut state, renderer, req)
     defer release_gathered(move other)
     let .Some(pm) = compose(renderer, p, req.size, host, state.pair, other) else {

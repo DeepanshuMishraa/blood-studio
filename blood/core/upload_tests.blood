@@ -68,6 +68,28 @@ test "uploads become projects" {
     }
 }
 
+test "selected library takes precedence over the environment for captures and uploads" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("selection")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.join("chosen library")?
+        let other = tmp.join("default")?
+        let patch = std.sys.EnvPatch.new().set("BLOOD_STUDIO_LIBRARY", other)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let capture = new_capture_dir_at(base, .Recording)?
+            assert capture.starts_with(child(base, "rec-"))
+            let shot = tmp.join("upload.png")?
+            std.sys.Fs.write(shot, image.png_encode(solid(64, 48, 200, 40))?)?
+            let dir = Upload.import_at(base, shot)?
+            assert dir.starts_with(child(base, "shot-"))
+            assert load(dir)?.name == "upload"
+            assert std.sys.Fs.list(base)?.len() == 2
+            assert (try Upload.import_at(shot, shot)) is .Err(.Folder(_))
+            assert !std.sys.Fs.exists(other)?
+        }
+    }
+}
+
 test "failed imports never remove a simultaneous capture or the original" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Fixed } {
         let tmp = std.r#test.TempDir.with_prefix("collision")?

@@ -40,3 +40,48 @@ test "held preview redraws after resize edit or error" {
         std.sys.Fs.remove_tree(dir)?
     }
 }
+
+test "preview worker publishes latest BGRA and reuses only delivered frames" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.path.join(std.sys.temp_dir(), "studio-worker-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let pm = gfx.Pixmap.new(16, 9).get()?
+        pm.fill(gfx.Color.from_rgba8(248, 5, 15, 255))
+        assert pm.save_png(core.screenshot_file(dir))
+        let p = core.import_screenshot(dir, 16, 9, .Bare)?
+        let renderers = std.sync.Channel.new<render.Renderer>(1)
+        defer std.sync.Channel.close_drain(move renderers, render.Renderer.release)
+        let worker = Previewer.new()
+        defer Previewer.release(move worker)
+        let req = Request { id: 0, dir: dir.clone(), snapshot: Snapshot.new(p), t: 0.0, size: (64, 36) }
+        for i in 1..101 {
+            req.id = i
+            worker.request(req.clone())
+        }
+        match move renderers.send(render.Renderer.new(gfx.Resources.at(""))) {
+            .Ok => ()
+            .Err(.Full(r)) => render.Renderer.release(move r)
+            .Err(.Closed(r)) => render.Renderer.release(move r)
+        }
+        let (first, second) = scope {
+            let task = fork {
+                if move (try renderers.recv()) is .Ok(r) {
+                    worker.worker(r)
+                    render.Renderer.release(move r)
+                }
+            }
+            let first = worker.replies.recv_timeout(5000000000)
+            req.id = 101
+            worker.request(move req)
+            let second = worker.replies.recv_timeout(5000000000)
+            worker.stop()
+            std.tasks.Task.join_ok(move task)
+            (first, second)
+        }
+        std.sys.Fs.remove_tree(dir)?
+        let center = (18u64 * 64 + 32) * 4
+        assert first is .Ok(a) && a.id == 100 && a.frame is .Ok(.Draw(frame)) &&
+            frame.bgra[center] == 15 && frame.bgra[center + 1] == 5 && frame.bgra[center + 2] == 248 && frame.bgra[center + 3] == 255
+        assert second is .Ok(b) && b.id == 101 && b.frame is .Ok(.Unchanged)
+    }
+}

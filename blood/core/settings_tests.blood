@@ -66,7 +66,7 @@ test "settings distinguish absent actions, explicit silence and damaged files" {
     provide { std.sys.MemFs } {
         let path = "settings.json"
         let (missing, first) = load_settings(path)
-        assert missing == Settings {} && first.is_none()
+        assert missing == Settings { record_keys: false } && first.is_none()
         std.sys.write_text(path, r#"{"global":{"ShowBar":null},"sounds":{"events":{"Copied":null}}}"#)?
         let (loaded, problem) = load_settings(path)
         assert problem.is_none()
@@ -74,6 +74,13 @@ test "settings distinguish absent actions, explicit silence and damaged files" {
         assert loaded.global.get(.RecordArea) == .Some(Shortcut.new(CTRL_SHIFT, "R"))
         assert loaded.sounds.file_for(.Copied).is_none()
         assert loaded.sounds.file_for(.Screenshot) == .Some("Screenshot Sound 01.mp3")
+        assert loaded.record_keys
+        for enabled in [true, false] {
+            let saved = Settings { record_keys: enabled }
+            std.sys.write_text(path, std.json.encode(saved))?
+            let (reloaded, error) = load_settings(path)
+            assert reloaded == saved && error.is_none()
+        }
         std.sys.write_text(path, "{bad")?
         let (fallback, bad) = load_settings(path)
         assert fallback == Settings {} && bad.is_some()

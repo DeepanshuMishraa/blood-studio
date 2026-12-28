@@ -23,7 +23,7 @@ priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) 
     image_id
 }
 
-priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if r.is_open(.Library) {
         if !s.lib.retired.is_empty() {
             let _ = r.with_window(.Library) { w => for id in s.lib.retired { w.release_image(id) } }
@@ -38,18 +38,110 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.Wi
             remaining = true
         }
     }
-    for d in mut s.documents {
-        if d.checked || !r.is_open(.Project(d.id)) { continue }
-        let src = d.model.project.source
-        if src.kind is .Recording {
-            let video = core.screen_video(d.dir)
-            let tracks: u64 = if src.has_mic && src.has_system_audio { 2 } else if src.has_mic || src.has_system_audio { 1 } else { 0 }
-            if tracks > 0 && media.AudioPeaks.read(video, tracks) is .Some(p) { d.model.peaks = move p.levels }
-            if media.frame_at(video, d.model.playhead, src.width, src.height) is .Some(bytes) {
-                let _ = r.with_window(.Project(d.id)) { w => d.model.image = w.upload_image(bytes, src.width.to_u64(), src.height.to_u64()) }
-                r.invalidate(.Project(d.id))
+    if worker.poll() is .Some(reply) {
+        s.rendering = .None
+        for d in mut s.documents {
+            if d.id != reply.id { continue }
+            match move reply.frame {
+                .Ok(.Draw(frame)) => install_frame(mut r, mut d, move frame)
+                .Ok(.Unchanged) => ()
+                .Err(e) => d.model.toast(e.message)
             }
-        } else { d.model.image = upload_picture(mut r, .Project(d.id), d.dir) }
-        d.checked = true
+            r.invalidate(.Project(d.id))
+            break
+        }
     }
+    for d in mut s.documents {
+        let .Some(info) = r.window(.Project(d.id)) else { continue }
+        if !d.checked { load_tracks(mut d); d.checked = true }
+        let key = frame_key(d, info)
+        if s.rendering.is_none() && d.rendered != .Some(key) {
+            d.rendered = .Some(key)
+            s.rendering = .Some(d.id)
+            worker.request(preview.Request { id: d.id, dir: d.dir.clone(), snapshot: preview.Snapshot.new(d.model.project),
+                size: key.size, t: key.t, force_draw: d.model.image.is_none(), decode_max_w: preview.PREVIEW_DECODE_MAX_W })
+            r.wake_now()
+        }
+        if d.model.crop.is_some() && d.model.crop_image.is_none() {
+            if d.model.project.source.kind is .Screenshot {
+                d.model.crop_image = upload_picture(mut r, .Project(d.id), d.dir)
+            } else {
+                let src = d.model.project.source
+                if media.frame_at(core.screen_video(d.dir), d.model.out_to_src(d.model.playhead), src.width, src.height) is .Some(bytes) {
+                    let _ = r.with_window(.Project(d.id)) { w => d.model.crop_image = w.upload_image(bytes, src.width.to_u64(), src.height.to_u64()) }
+                    r.invalidate(.Project(d.id))
+                }
+            }
+        } else if d.model.crop.is_none() && !d.model.crop_image.is_none() {
+            let _ = r.with_window(.Project(d.id)) { w => w.release_image(d.model.crop_image) }
+            d.model.crop_image = ui.ImageId.none()
+        }
+        if !d.model.playing && d.model.drawer && d.model.panel is .Background | .Camera {
+            inspector_thumbnail(mut r, mut d, assets)
+        }
+    }
+}
+
+priv fn load_tracks(mut d: Document) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let src = d.model.project.source
+    if src.kind is .Recording {
+        let tracks: u64 = if src.has_mic && src.has_system_audio { 2 } else if src.has_mic || src.has_system_audio { 1 } else { 0 }
+        if tracks > 0 && media.AudioPeaks.read(core.screen_video(d.dir), tracks) is .Some(p) { d.model.peaks = move p.levels }
+        if cue.CursorTrack.load(core.cursor_file(d.dir), src) is .Some(track) { d.model.clicks = .Some([pt.t for pt in track.clicks]) }
+    }
+    if d.model.project.pair is .Some(pair) && (try core.load_pair(pair)) is .Ok(other) { d.model.pair_duration = other.1.out_duration() }
+}
+
+priv fn inspector_thumbnail(mut r: ui.app.Runner<Window, Msg>, mut d: Document, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs } {
+    let n = d.model.shadows.len()
+    let i = d.model.wallpapers.len()
+    let wallpaper = d.model.project.appearance.background.fill is .Wallpaper(_) || d.model.project.camera.removal.replacement is .Wallpaper(_)
+    let tile = if wallpaper && i < 55 {
+        assets.thumb(gfx.Resources.wallpaper_rel(i), 160)
+    } else if n < 14 { render.scene_shadow_preview(assets, n) } else { return }
+    let id = ui.ImageId.none()
+    if tile is .Some(pm) {
+        let _ = r.with_window(.Project(d.id)) { w => id = w.upload_image(pm.px, pm.w.to_u64(), pm.h.to_u64()) }
+    }
+    if wallpaper && i < 55 { d.model.wallpapers.push(id) } else { d.model.shadows.push(id) }
+    r.invalidate(.Project(d.id))
+    r.wake_now()
+}
+
+@derive(Copy, Eq)
+priv struct FrameKey { revision: u64, size: (u32, u32), t: f64 }
+
+priv fn frame_key(d: Document, info: ui.WindowInfo) -> FrameKey {
+    let aspect = d.model.project.canvas_aspect()
+    let w = info.w - if d.model.drawer { 352.0 } else { 32.0 }
+    let h = info.h - if d.model.has_timeline() { 316.0 } else { 128.0 }
+    let size = cue.preview_pixels(w.max(160.0), h.max(90.0), aspect.w.to_f32() / aspect.h.to_f32().max(1.0), info.scale)
+    FrameKey { revision: d.model.revision, size: (size.w, size.h), t: d.model.playhead }
+}
+
+priv fn install_frame(mut r: ui.app.Runner<Window, Msg>, mut d: Document, move frame: preview.Frame) needs { ui.WindowHost } {
+    let width = frame.w.to_u64()
+    let height = frame.h.to_u64()
+    let _ = r.with_window(.Project(d.id)) { w =>
+        if ui.ExternalSlot.new(0) is .Some(slot) && w.upload_external(slot, frame.bgra, width, height, .Bgra8) {
+            if !d.model.image.is_external() { w.release_image(d.model.image) }
+            d.model.image = ui.ImageId.external(slot)
+        } else {
+            let i = 0u64
+            while i < frame.bgra.len() {
+                let b = frame.bgra[i]
+                frame.bgra[i] = frame.bgra[i + 2]
+                frame.bgra[i + 2] = b
+                i += 4
+            }
+            let old = if d.model.image.is_external() { ui.ImageId.none() } else { d.model.image }
+            d.model.image = w.replace_image(old, frame.bgra, width, height)
+        }
+    }
+}
+
+priv fn render_worker(worker: preview.Previewer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } {
+    let renderer = render.Renderer.new(gfx.Resources.new())
+    defer render.Renderer.release(move renderer)
+    worker.worker(renderer)
 }

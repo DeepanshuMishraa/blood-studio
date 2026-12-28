@@ -16,11 +16,11 @@ pub enum UploadError {
 
 priv fn name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone() }
 
-pub fn UploadError.message(e: UploadError) -> str needs { std.sys.Env } {
+pub fn UploadError.message(e: UploadError) -> str {
     let intact = "Your file is unchanged and nothing was added to the library."
     match e {
         .Unsupported(path) => "${name(path)} is not an image or video Blood Studio can open. Use PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV."
-        .Folder(err) => "Could not create a library folder for the upload: $err. Check free space in ${root()}. $intact"
+        .Folder(err) => "Could not create a library folder for the upload: $err. Check free space in the selected library. $intact"
         .Copy { from, source } => "Could not copy ${name(from)} into the library: $source. $intact"
         .Convert { path, tool, detail } => "$tool could not convert ${name(path)}: $detail. $intact"
         .Unreadable { path, detail } => "Could not read ${name(path)} as an image: $detail. The file may be damaged. $intact"
@@ -47,8 +47,12 @@ pub fn Upload.of(path: str) -> Option<Upload> {
 }
 
 pub fn Upload.import(path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { UploadError } {
+    Upload.import_at(root(), path)?
+}
+
+pub fn Upload.import_at(base: str, path: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { UploadError } {
     let .Some(kind) = Upload.of(path) else { fail .Unsupported(path.clone()) }
-    let dir = new_capture_dir(if kind is .Image { .Screenshot } else { .Recording }) catch { e => fail UploadError.Folder(e) }
+    let dir = new_capture_dir_at(base, if kind is .Image { .Screenshot } else { .Recording }) catch { e => fail UploadError.Folder(e) }
     errdefer { let _ = try delete(dir) }
     match kind {
         .Image => import_image(path, dir)?

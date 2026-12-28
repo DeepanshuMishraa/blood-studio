@@ -1,0 +1,24 @@
+namespace preview
+
+test "a replacement window receives the same frame even when the worker can reuse it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("preview-window")?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let .Some(pm) = gfx.Pixmap.new(32, 18) else { assert false; return }
+        pm.fill(gfx.Color.WHITE)
+        assert pm.save_png(core.screenshot_file(dir))
+        let project = core.import_screenshot(dir, 32, 18, .Bare)?
+        let renderer = render.Renderer.new(gfx.Resources.at(""))
+        defer render.Renderer.release(move renderer)
+        let state = State.at(dir)
+        defer State.close(move state)
+        let req = Request { id: 1, dir: dir.clone(), snapshot: Snapshot.new(project), t: 0.0, size: (64, 36) }
+        let .Draw(first) = state.draw(renderer, req)? else { assert false; return }
+        assert state.draw(renderer, req)? is .Unchanged
+        req.id = 2
+        req.force_draw = true
+        let .Draw(reopened) = state.draw(renderer, req)? else { assert false; return }
+        assert reopened == first
+    }
+}

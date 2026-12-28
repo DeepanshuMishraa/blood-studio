@@ -140,3 +140,70 @@ test "pasting copies framing but keeps block timing" {
     on(mut s, .Clip(.Restore), mut cmds)
     assert s.project.zoom.blocks.len() == 1 && s.project.zoom.blocks[0].start == 4.3
 }
+
+test "drag-created zoom blocks follow the pointer in source time and undo as one" {
+    let s = recording()
+    s.project.segments[0].speed = 2.0
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .NewZoom(.Start, 4.0), mut cmds)
+    on(mut s, .NewZoom(.Move, 5.0), mut cmds)
+    assert s.project.zoom.blocks[0].start == 8.0 && s.project.zoom.blocks[0].end == 10.0
+    on(mut s, .NewZoom(.Move, 4.01), mut cmds)
+    assert s.project.zoom.blocks[0].end == 9.8
+    on(mut s, .NewZoom(.End, 3.0), mut cmds)
+    assert s.project.zoom.blocks[0].start == 6.0 && s.project.zoom.blocks[0].end == 8.0
+    assert s.track.creating is .None
+    on(mut s, .Undo, mut cmds)
+    assert s.project.zoom.blocks.is_empty() && !s.history.can_undo()
+}
+
+test "playback follows elapsed time across missed frames and pages the zoomed track" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on_at(mut s, .Scale { width: 1024.0, factor: 4.0 }, mut cmds, 100000000)
+    on_at(mut s, .Play, mut cmds, 1000000000)
+    on_at(mut s, .Tick, mut cmds, 1100000000)
+    assert s.playhead == 0.1 && s.track.scroll == 0.0
+    on_at(mut s, .Tick, mut cmds, 8250000000)
+    assert s.playhead == 7.25 && s.track.scroll > 0.0
+    assert (s.axis(1024.0).x(7.25) - 36.0).abs() < 0.001
+    on_at(mut s, .Tick, mut cmds, 30000000000)
+    assert s.playhead == 24.0 && !s.playing
+    on_at(mut s, .Play, mut cmds, 40000000000)
+    on_at(mut s, .Tick, mut cmds, 40100000000)
+    assert s.playhead == 0.1 && s.track.scroll == 0.0
+}
+
+test "caption chips follow edits and history without stale search positions" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    let h = s.track_height()
+    s.set_transcript(cue.Transcript { locale: "en", words: [
+        cue.Word { text: "Hello", start: 2.0, end: 2.8 },
+        cue.Word { text: "there", start: 2.8, end: 3.0 },
+        cue.Word { text: "again", start: 6.0, end: 6.2 },
+    ] })
+    assert s.track_height() == h + 30.0
+    assert s.captions.chips.len() == 2 && s.captions.chips[0].text == "Hello there"
+    on(mut s, .Context(.Segment(0)), mut cmds)
+    on(mut s, .Clip(.Speed(2.0)), mut cmds)
+    assert s.captions.chips[0].start == 1.0
+    on(mut s, .Caption(.Query("there")), mut cmds)
+    assert s.captions.matches == [1]
+    on(mut s, .Undo, mut cmds)
+    assert s.captions.chips[0].start == 2.0 && s.captions.matches.is_empty()
+    on(mut s, .CaptionLook(.Delete), mut cmds)
+    assert s.captions.chips.is_empty() && s.track_height() == h
+    on(mut s, .Undo, mut cmds)
+    assert s.captions.chips.len() == 2
+}
+
+test "a cut on the music lane splits only music" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.set_music("ambience.wav")
+    on(mut s, .CutMusic(3.5), mut cmds)
+    let .Some(m) = s.project.audio.music else { assert false; return }
+    assert m.clips.len() == 2 && m.clips[1].start == 3.5
+    assert s.project.segments.len() == 1
+}
