@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Exercise the macOS packaging flow without touching a keychain or opening a GUI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/studio-setup.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+root="$tmp/Studio checkout"
+export HOME="$tmp/home" LOG="$tmp/commands"
+unset BLOOD_CC SDKROOT BLOOD_STUDIO_SIGN_IDENTITY CUE_SIGN_IDENTITY
+mkdir -p "$HOME" "$tmp/bin" "$root"/{scripts,blood/app,assets/ui,dist}
+cp setup.sh workspace.blood package.lock "$root/"
+cp scripts/{bundle-blood.sh,linux-cc} "$root/scripts/"
+touch "$root/assets/ui/wallpaper-001.jpg" "$root/dist/unrelated"
+
+cat >"$tmp/bin/mock" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+name=${0##*/}
+printf '%s %s\n' "$name" "$*" >>"$LOG"
+case "$name" in
+    uname) if [[ $1 == -s ]]; then echo Darwin; else echo arm64; fi ;;
+    sw_vers) echo 15.5 ;;
+    xcrun)
+        if [[ ${!#} == --show-sdk-path ]]; then echo "$HOME/MacOSX.sdk"; else echo clang; fi ;;
+    clang)
+        [[ $SDKROOT == "$HOME/MacOSX.sdk" ]]
+        grep -q 'AppKit/AppKit.h' ;;
+    blood)
+        case "$1" in
+            --version) echo "blood ${INSTALLED_VERSION:-0.0.22} (fixture)" ;;
+            pkg) [[ $2 == fetch ]] ;;
+            build)
+                [[ $3 == -o ]]
+                echo "$2" >"$4"
+                chmod +x "$4" ;;
+        esac ;;
+    codesign)
+        if [[ $1 == --force && -n ${FAIL_SIGN:-} ]]; then exit 1; fi ;;
+    sips|iconutil)
+        dest=${!#}
+        if [[ ! -d $dest ]]; then touch "$dest"; fi ;;
+    open)
+        if [[ $1 == -n ]]; then shift; fi
+        [[ $1 == "$PWD/dist/Blood Studio.app" && -f "$1/Contents/Info.plist" ]] ;;
+    curl) echo corrupt >"${!#}" ;;
+    security) exit 99 ;;
+esac
+MOCK
+chmod +x "$tmp/bin/mock"
+for name in uname sw_vers xcode-select xcrun clang blood brew ffmpeg ffprobe codesign strip sips iconutil plutil open curl security; do
+    ln -s mock "$tmp/bin/$name"
+done
+export PATH="$tmp/bin:$PATH"
+
+# From outside the checkout, including spaces in the project path.
+cd "$tmp"
+# An incorrect compiler and a bad archive must never reach the build.
+if INSTALLED_VERSION=0.0.21 "$root/setup.sh" >"$tmp/download.log" 2>&1; then exit 1; fi
+grep -q 'blood-0.0.22-macos-arm64.tar.gz: FAILED' "$tmp/download.log"
+if grep -qE '^(blood build|open |brew )' "$LOG"; then exit 1; fi
+"$root/setup.sh"
+app="$root/dist/Blood Studio.app"
+grep -q '^app.main$' "$app/Contents/MacOS/blood-studio"
+grep -q '^helper.main$' "$app/Contents/MacOS/cue-helper"
+test -f "$app/Contents/Resources/assets/ui/wallpaper-001.jpg"
+test -f "$app/Contents/Resources/Studio.icns"
+grep -q '^blood pkg fetch$' "$LOG"
+grep -q 'codesign .*--sign - ' "$LOG"
+grep -q '^open -n ' "$LOG"
+
+# A second run verifies and opens the existing app, even without network access.
+"$root/setup.sh" --settings
+[[ $(grep -c '^blood build ' "$LOG") == 2 ]]
+[[ $(grep -c '^open ' "$LOG") == 2 ]]
+grep -q ' --args --settings$' "$LOG"
+
+# A failed update must leave the working app and its stamp intact.
+echo 'edited' > "$root/blood/app/changed.blood"
+touch "$app/previous"
+if FAIL_SIGN=1 "$root/setup.sh"; then exit 1; fi
+test -f "$app/previous"
+[[ $(grep -c '^open ' "$LOG") == 2 ]]
+BLOOD_STUDIO_SIGN_IDENTITY='Local Developer' "$root/setup.sh"
+grep -q 'codesign .*--sign Local Developer ' "$LOG"
+[[ $(grep -c '^open ' "$LOG") == 3 ]]
+if grep -q '^brew ' "$LOG"; then exit 1; fi
+test ! -e "$app/previous"
+test -f "$root/dist/unrelated"
+echo "Setup smoke tests passed."

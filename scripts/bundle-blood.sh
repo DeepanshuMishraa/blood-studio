@@ -6,14 +6,28 @@ if [ "$(uname -s)" != Darwin ]; then
     exit 1
 fi
 
-identity="${BLOOD_STUDIO_SIGN_IDENTITY:-${CUE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/"/{print $2; exit}')}}"
-if [ -z "$identity" ]; then
-    echo "No signing identity found. Add one in Xcode or set BLOOD_STUDIO_SIGN_IDENTITY to preserve capture permissions across rebuilds." >&2
-    exit 1
-fi
+identity="${BLOOD_STUDIO_SIGN_IDENTITY:-${CUE_SIGN_IDENTITY:-}}"
+case "${1:-}" in
+    --preview)
+        output=dist
+        # A local test build does not require an Apple developer certificate.
+        identity=${identity:--}
+        ;;
+    "")
+        output=target
+        if [ -z "$identity" ]; then
+            identity=$(security find-identity -v -p codesigning | awk -F'"' '/"/{print $2; exit}')
+        fi
+        if [ -z "$identity" ]; then
+            echo "No signing identity found. Use ./setup.sh for a local preview or set BLOOD_STUDIO_SIGN_IDENTITY." >&2
+            exit 1
+        fi
+        ;;
+    *) echo "Usage: scripts/bundle-blood.sh [--preview]" >&2; exit 1 ;;
+esac
 
-mkdir -p target
-stage=$(mktemp -d "$PWD/target/studio.XXXXXXXX")
+mkdir -p "$output"
+stage=$(mktemp -d "$PWD/$output/.studio.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Blood Studio.app"
 bin="$app/Contents/MacOS"
@@ -57,6 +71,11 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --timestamp=none --identifier dev.dipxsy.cue --sign "$identity" "$bin/cue-helper"
 codesign --force --timestamp=none --identifier dev.dipxsy.cue --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
-rm -rf "target/Blood Studio.app"
-mv "$app" target/
-echo "Built target/Blood Studio.app. Install ffmpeg and ffprobe for recording playback and export."
+dest="$output/Blood Studio.app"
+# Do not disturb a working preview until the replacement passes verification.
+if [ -e "$dest" ]; then mv "$dest" "$stage/previous.app"; fi
+if ! mv "$app" "$dest"; then
+    if [ -e "$stage/previous.app" ]; then mv "$stage/previous.app" "$dest"; fi
+    exit 1
+fi
+echo "Built $dest"

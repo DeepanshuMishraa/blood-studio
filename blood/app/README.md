@@ -2,21 +2,32 @@
 
 The native interface uses [Allo 1.2.5](https://allo.joshpuckett.me/) by Josh Puckett for sans-serif text. Regular, Medium, SemiBold and Bold are bundled unmodified from the [official release](https://allo.joshpuckett.me/downloads/Allo-1.2.5.zip) under the [SIL Open Font License](../../assets/fonts/allo/OFL.txt). No system font installation is needed. Geist Mono is bundled for timecodes, values and code. Typography saved inside capture projects is independent of the interface.
 
-Run from the workspace root using Blood 0.0.22:
+## Local preview
+
+Run `./setup.sh` from the repository root. To try a particular window or keep test captures separate, pass the app's usual arguments.
 
 ```sh
-mkdir -p target
-blood build app.main -o target/blood-studio
-target/blood-studio --library /path/to/library
+./setup.sh --settings
+./setup.sh --capture-bar
+mkdir -p "$PWD/target/test library"
+./setup.sh --library "$PWD/target/test library"
 ```
 
-Pass a project folder directly to open it. `BLOOD_STUDIO_LIBRARY` overrides the default library directory; `CUE_LIBRARY` is also accepted. Use `--settings` or `--capture-bar` to open those windows at launch. Place the platform's `cue-helper` (`cue-helper.exe` on Windows) beside the executable, or set `CUE_HELPER` to its full path. Recording previews need `ffmpeg` and `ffprobe`.
+You can also pass a saved project folder. `BLOOD_STUDIO_LIBRARY` overrides the default library directory and `CUE_LIBRARY` is also accepted. `CUE_HELPER` overrides the capture helper beside the executable.
 
-On macOS run `scripts/bundle-blood.sh` with a signing identity available in Keychain. `BLOOD_STUDIO_SIGN_IDENTITY` selects a specific one. The script packages both Blood executables and the application resources in `target/Blood Studio.app`, retaining the existing bundle identifier to preserve permission grants.
+Setup looks for the exact compiler version in [workspace.blood](../../workspace.blood). If necessary, it verifies the official archive and unpacks it under `target/toolchains/`. It leaves your default compiler and shell configuration unchanged. Delete the generated preview in `dist/` to force a fresh build.
 
-On Linux, use Clang 19+, a Vulkan driver, wgpu-native v29 and development packages for Wayland, XCB, XCB RandR, xkbcommon, Fontconfig, FreeType and HarfBuzz. Install the wgpu-native release's `include/webgpu/*.h` and `lib/libwgpu_native.so` under `/usr/local/include/webgpu` and `/usr/local/lib` respectively, and refresh the library cache with `ldconfig`. Set `export BLOOD_CC="$PWD/scripts/linux-cc"` before building or testing.
+## macOS
+
+Use macOS 15 or later on Apple Silicon with Xcode Command Line Tools 16.3 or newer. If the tools are absent, setup opens Apple's installer. Finish that installation and rerun `./setup.sh`.
+
+The preview is signed locally and launched from `dist/Blood Studio.app`. No Apple developer certificate is required. macOS may ask for capture permissions again after an ad-hoc rebuild. Set `BLOOD_STUDIO_SIGN_IDENTITY` to a Keychain signing identity for more stable permissions. The separate `scripts/bundle-blood.sh` command still produces a signed build under `target/` without launching it.
+
+Setup checks for both `ffmpeg` and `ffprobe` and uses Homebrew to install FFmpeg if either is missing. Without Homebrew, setup still opens the app. Video preview and export need those tools. See [capture permissions and hardware checks](../helper/TESTING.md) to test recording.
 
 ## Linux build
+
+On Linux, use Clang 19+, a Vulkan driver, wgpu-native v29 and development packages for Wayland, XCB, XCB RandR, xkbcommon, Fontconfig, FreeType and HarfBuzz. Install the wgpu-native release's `include/webgpu/*.h` and `lib/libwgpu_native.so` under `/usr/local/include/webgpu` and `/usr/local/lib` respectively, and refresh the library cache with `ldconfig`. Set `export BLOOD_CC="$PWD/scripts/linux-cc"` before building or testing.
 
 Run these commands from the repository root with the workspace toolchain on your path.
 

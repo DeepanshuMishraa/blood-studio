@@ -1,3 +1,4 @@
 /.blood/
 /target/
+/dist/
 .DS_Store

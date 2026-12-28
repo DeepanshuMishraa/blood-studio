@@ -6,6 +6,18 @@ Record your screen, turn clicks into camera moves, and frame your work in a phon
 
 The first targets are macOS, Windows, and Linux. There’s no installable release yet.
 
+## Try it locally
+
+```sh
+./setup.sh
+```
+
+On an Apple Silicon Mac running macOS 15 or later, this builds and opens `dist/Blood Studio.app`. The app stays in the checkout. Run the same command after edits to rebuild, or open the bundle directly. Unchanged builds launch without fetching packages again.
+
+Use Xcode Command Line Tools 16.3 or newer. Setup downloads the pinned Blood compiler locally if needed. If FFmpeg or ffprobe is missing and Homebrew is available, setup runs `brew install ffmpeg`. You can still preview the interface without Homebrew.
+
+On Linux, install the [native prerequisites](blood/app/README.md#linux-build) first. The same command builds and starts `dist/blood-studio`.
+
 ## Build and run
 
 The Blood workspace builds the desktop app and a separate capture helper. Use the version in [workspace.blood](workspace.blood) and keep both executables in the same folder. See the [desktop setup](blood/app/README.md) for Linux dependencies and macOS packaging, or the [Windows build](scripts/windows.md).
