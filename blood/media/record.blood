@@ -100,6 +100,22 @@ pub fn Recording.resume(mut r: Recording) fails { MediaError } {
     try { r.reader.child.write_all("resume\n")? } catch { e => fail MediaError.Io(e) }
 }
 
+// The portable helper acknowledges a pause only after closing the current
+// segment, and a resume after the next encoder has delivered its first frame.
+pub fn Recording.wait_paused(mut r: Recording, paused: bool) needs { std.sys.Clock } fails { MediaError } {
+    let want = if paused { "paused" } else { "resumed" }
+    let deadline = std.sys.Clock.now() + 20 * SECOND
+    while std.sys.Clock.now() < deadline {
+        let line = next_line(mut r.reader, deadline) catch { e => fail MediaError.Io(e) }
+        let .Some(text) = line else { fail MediaError.Helper("The recording stopped before it reported $want.") }
+        if (try std.json.decode<Event>(text)) is .Ok(e) {
+            if e.event == want { return }
+            if e.event == "error" { fail MediaError.Helper(e.message.clone()) }
+        }
+    }
+    fail MediaError.Timeout { what: want.clone(), secs: 20 }
+}
+
 pub fn Recording.stop(move r: Recording) -> str needs { std.sys.Process, std.sys.Net, std.sys.Fs } fails { MediaError } {
     close_camera(move r.feed)
     let _ = try r.reader.child.write_all("stop\n")

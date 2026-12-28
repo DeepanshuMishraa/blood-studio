@@ -11,9 +11,10 @@ priv fn pointer(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock } {
 @tag("capture")
 test "isolated X11 screenshot and paused recording survive the real helper protocol" {
     provide { std.sys.Host } {
-        let .Some(display) = std.sys.Env.var_non_empty("STUDIO_TEST_XVFB") else { return }
-        assert std.sys.Env.var("DISPLAY") == .Some(display)
-        assert std.sys.Env.var_non_empty("CUE_HELPER") is .Some
+        let isolated = std.sys.Env.var_non_empty("STUDIO_TEST_XVFB")
+        // A live capture is permitted only on the explicit isolated test display.
+        assert isolated.is_none() || (isolated == std.sys.Env.var("DISPLAY") && std.sys.Env.var_non_empty("CUE_HELPER").is_some())
+        if isolated.is_none() { return }
         let root = std.r#test.TempDir.with_prefix("studio-capture")?
         defer root.close_quiet()
         let devices = media.list_devices()?
@@ -41,10 +42,13 @@ test "isolated X11 screenshot and paused recording survive the real helper proto
         pointer(["mousemove", "30", "60"])
         pointer(["mousedown", "1"])
         pointer(["mouseup", "1"])
-        let paused = try r.pause()
-        std.sys.Clock.sleep(std.time.millis(900))
-        let resumed = try r.resume()
-        std.sys.Clock.sleep(std.time.millis(300))
+        let paused = try { r.pause()?; r.wait_paused(true)? }
+        // Click during the gap. This event must not leak into either segment.
+        pointer(["mousemove", "200", "160"])
+        pointer(["mousedown", "1"])
+        pointer(["mouseup", "1"])
+        pointer(["mousemove", "90", "100"])
+        let resumed = try { r.resume()?; r.wait_paused(false)? }
         pointer(["mousemove", "110", "120"])
         let path = media.Recording.stop(move r)?
         assert paused.is_ok() && resumed.is_ok() && path == rec
@@ -57,6 +61,7 @@ test "isolated X11 screenshot and paused recording survive the real helper proto
         let released = false
         for e in log.events {
             assert e.t >= 0.0 && e.t <= probe.duration
+            assert !(e.k is .Down && e.x == 190.0 && e.y == 140.0)
             if e.k is .Down && e.x == 20.0 && e.y == 40.0 { clicked = true }
             if e.k is .Up && clicked { released = true }
         }
