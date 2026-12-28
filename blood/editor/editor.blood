@@ -26,7 +26,7 @@ pub enum Msg {
     Song(ui.DragEvent), ShowTracks, Cut, NewZoom(f64), CutAt(f64), Length(f64)
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
-    Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit)
+    Pair(PairEdit), KeyLook(KeyEdit), Caption(CaptionAction), CaptionLook(CaptionEdit), CanvasPreset(u64), MoreWallpapers(bool)
 }
 
 pub struct Model {
@@ -67,6 +67,9 @@ pub struct Model {
     pub picker: Option<ColorTarget> = .None
     pub hex: str = ""
     pub wallpapers: Vec<ui.ImageId> = []
+    pub wallpaper_expanded: bool = false
+    pub camera_wallpaper_expanded: bool = false
+    pub canvas_preset: Option<u64> = .None
     pub shadows: Vec<ui.ImageId> = []
     pub movement: cue.MovementPreview = cue.MovementPreview.new()
     pub elapsed: f64 = 0.0
@@ -248,6 +251,13 @@ priv fn Model.edit(mut s: Model, msg: Msg) {
         }
         .Toggle(toggle) => toggle.apply(mut s)
         .Aspect(aspect) => s.project.appearance.aspect = aspect
+        .CanvasPreset(i) => {
+            if i < cue.ASPECT_PRESETS.len() {
+                let a = cue.ASPECT_PRESETS[i]
+                s.project.appearance.aspect = cue.AspectRatio { w: a.w, h: a.h }
+                s.canvas_preset = .Some(i)
+            }
+        }
         .Chrome(chrome) => s.project.appearance.browser.chrome = chrome
         .Voice(voice) => s.project.audio.voice = voice
         .Template(t) => { s.project.captions.style = t.style(); s.project.captions.visible = true }
@@ -300,6 +310,10 @@ pub fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy => s.request = .Some(.Copy)
         .Escape => { s.finish_text(); s.tool = .Select; s.sel = .None; s.stroke = .None; s.menu = false; s.cutting = false }
         .Host(r) => s.request = .Some(r)
+        .MoreWallpapers(camera) => {
+            if camera { s.camera_wallpaper_expanded = !s.camera_wallpaper_expanded }
+            else { s.wallpaper_expanded = !s.wallpaper_expanded }
+        }
         .Caption(action) => s.caption_action(move action)
         .PickColor(target) => { s.picker = .Some(target); s.hex = target.read(s.project).hex() }
         .Hex(value) => {

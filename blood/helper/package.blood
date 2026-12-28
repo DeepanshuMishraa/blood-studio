@@ -45,7 +45,22 @@ Package {
             "assetReaderTrackOutputWithTrack:outputSettings:", "startReading", "copyNextSampleBuffer",
             "nominalFrameRate", "naturalSize", "setQualityLevel:", "setOutputPixelFormat:",
             "initWithCVPixelBuffer:options:", "pixelBuffer", "UUID", "UUIDString",
-            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:"]
+            "modelID", "manufacturer", "setPhoneAudio:", "setMicrophone:", "URLWithString:",
+            "finishLaunching", "setMediaTypesRequiringUserActionForPlayback:", "userContentController",
+            "initWithSource:injectionTime:forMainFrameOnly:", "addUserScript:", "initWithFrame:configuration:",
+            "mainScreen", "initWithContentRect:styleMask:backing:defer:", "setAlphaValue:",
+            "setIgnoresMouseEvents:", "setLevel:", "setSharingType:", "setHasShadow:", "setCollectionBehavior:",
+            "appearanceNamed:", "setAppearance:", "respondsToSelector:", "_setWindowOcclusionDetectionEnabled:",
+            "setContentView:", "orderFrontRegardless", "numberWithDouble:", "doubleValue", "bounds",
+            "setRect:", "setAfterScreenUpdates:", "size", "CGImageForProposedRect:context:hints:",
+            "SF*", "isOperatingSystemAtLeastVersion:", "currentLocale", "localeWithLocaleIdentifier:",
+            "localeIdentifier", "languageCode", "initWithLocale:", "locale", "isAvailable", "supportsOnDeviceRecognition",
+            "setRequiresOnDeviceRecognition:", "setShouldReportPartialResults:", "setTaskHint:", "setContextualStrings:",
+            "setAddsPunctuation:", "appendAudioSampleBuffer:", "appendAudioPCMBuffer:", "endAudio", "cancel",
+            "bestTranscription", "formattedString", "segments", "substring", "timestamp", "duration", "isFinal",
+            "initForReading:error:", "processingFormat", "sampleRate", "initWithPCMFormat:frameCapacity:",
+            "readIntoBuffer:error:", "frameLength", "defaultDeviceWithMediaType:", "setAudioSettings:",
+            "setRequest:", "request", "setDone:", "code"]
         macos: Link {
             c_sources: ["blocks.m"]
             c_flags: ["-fobjc-arc", "-Os"]

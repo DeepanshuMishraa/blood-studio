@@ -191,17 +191,24 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
             color_field(s, mut v, "To", .To(camera))
         }
         .Wallpaper(index) => {
-            let tile = (w - 20.0) / 5.0
-            for row in 0..11 {
-                v.row_at("wallpapers", row, ui.Box { gap: 5.0 }) { v =>
-                    for j in 0..5 {
-                        let i = row * 5 + j
-                        v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(tile), style: v.style(ui.Style { clip_children: true, radius: 8.0 }) }) { v =>
-                            let msg = Msg.Look(.Fill { camera, fill: .Wallpaper(i) })
+            let tile = (w - 18.0) / 4.0
+            let expanded = if camera { s.camera_wallpaper_expanded } else { s.wallpaper_expanded }
+            let rows: u64 = if expanded { 14 } else { 1 }
+            for row in 0..rows {
+                v.row_at("wallpapers", row, ui.Box { gap: 6.0 }) { v =>
+                    for j in 0..4 {
+                        let slot = row * 4 + j
+                        if slot == 3 {
+                            pill(mut v, "expand", if expanded { "Less" } else { "More" }, false, .MoreWallpapers(camera))
+                            continue
+                        }
+                        let i = if slot > 3 { slot - 1 } else if slot == 2 && !expanded && index >= 3 && index < 55 { index } else { slot }
+                        let style = ui.Style { clip_children: true, radius: 9.0, border: .Some(hot()), border_w: if index == i { 2.0 } else { 0.0 } }
+                        v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(40.0), style: v.style(style) }) { v =>
                             if i < s.wallpapers.len() && !s.wallpapers[i].is_none() {
-                                v.image("thumbnail", ui.Size { w: tile, h: tile }, s.wallpapers[i])
-                                hit(mut v, "pick", "Wallpaper ${i + 1}", 8.0, move msg)
-                            } else { pill(mut v, "pick", "${i + 1}", i == index, move msg) }
+                                v.image("thumbnail", ui.Size { w: tile, h: 40.0 }, s.wallpapers[i])
+                            } else { wallpaper_swatch(mut v, i, tile) }
+                            hit(mut v, "pick", "Wallpaper ${i + 1}", 8.0, .Look(.Fill { camera, fill: .Wallpaper(i) }))
                         }
                     }
                 }
@@ -209,6 +216,62 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
         }
         .Image(path) => note(mut v, path)
         .None => {}
+    }
+}
+
+fn Model.selected_preset(s: Model) -> Option<u64> {
+    let aspect = s.project.appearance.aspect
+    let found: Option<u64> = .None
+    for i in 0..cue.ASPECT_PRESETS.len() {
+        let preset = cue.ASPECT_PRESETS[i]
+        if preset.w != aspect.w || preset.h != aspect.h { continue }
+        if s.canvas_preset == .Some(i) { return .Some(i) }
+        if found is .None { found = .Some(i) }
+    }
+    found
+}
+
+priv fn gcd(width: u32, height: u32) -> u32 {
+    let a = width
+    let b = height
+    while b != 0 { let r = a % b; a = b; b = r }
+    a
+}
+
+fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let selected = s.selected_preset()
+    let tile = (w - 12.0) / 3.0
+    for row in 0..5 {
+        let group = cue.ASPECT_PRESETS[row * 3].group
+        if row == 0 || group != cue.ASPECT_PRESETS[row * 3 - 1].group {
+            note(mut v, if group.is_empty() { "Aspect ratio" } else { group })
+        }
+        v.row_at("ratios", row, ui.Box { gap: 6.0 }) { v =>
+            for j in 0..3 {
+                let i = row * 3 + j
+                let p = cue.ASPECT_PRESETS[i]
+                let on = selected == .Some(i)
+                let style = ui.Style { bg: .Some(if on { hue(0x480C1A, 1.0) } else { plate() }), radius: 11.0,
+                    border_w: if on { 1.5 } else { 0.0 }, border: .Some(hot()), animate: true }
+                v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(88.0), style: v.style(style) }) { v =>
+                    v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { v =>
+                        let k = 36.0 / std.num.max(p.w, p.h).to_f32()
+                        let divisor = gcd(p.w, p.h)
+                        v.stack("icon", ui.Box { w: .Fixed(42.0), h: .Fixed(38.0) }) { v =>
+                            let rw = p.w.to_f32() * k
+                            let rh = p.h.to_f32() * k
+                            at(mut v, "shape", (42.0 - rw) / 2.0, (38.0 - rh) / 2.0, rw, rh, v.style(ui.Style { radius: 3.0, bg: .Some(if on { blood() } else { hue(0x573A40, 1.0) }) })) { _ => {} }
+                            v.col("ratio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, bone(), 9.0, ui.FACE_SEMIBOLD))
+                            }
+                        }
+                        v.text("name", p.label, type_of(mut v, bone(), 11.5, ui.FACE_SEMIBOLD))
+                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, dust(), 10.0, ui.FACE_REGULAR))
+                    }
+                    hit(mut v, "pick", "${p.group} ${p.label}", 11.0, .CanvasPreset(i))
+                }
+            }
+        }
     }
 }
 

@@ -1,0 +1,82 @@
+namespace desktop
+
+@derive(Copy)
+@repr(C)
+priv struct WinRect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@derive(Copy)
+@repr(C)
+priv struct WinPoint { x: i32 = 0, y: i32 = 0 }
+
+priv extern service Win {
+    fn top(parent: u64) -> u64 = "GetTopWindow"
+    fn next(window: u64, cmd: u32) -> u64 = "GetWindow"
+    fn process(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn rect(window: u64, mut frame: WinRect) -> i32 = "GetWindowRect"
+    fn title(window: u64, @ptr mut out: [u16], len: i32) -> i32 = "GetWindowTextW"
+    fn visible(window: u64) -> i32 = "IsWindowVisible"
+    fn minimized(window: u64) -> i32 = "IsIconic"
+    fn activate(window: u64) -> i32 = "SetForegroundWindow"
+    fn cursor(mut point: WinPoint) -> i32 = "GetCursorPos"
+}
+
+priv fn ps(script: str) -> std.sys.Command {
+    command("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", script.clone()])
+}
+
+priv fn win_displays() -> Vec<core.Screen> needs { std.sys.Process } {
+    let script = r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $i=0; [Windows.Forms.Screen]::AllScreens | Sort-Object Primary -Descending | ForEach-Object { $b=$_.Bounds; @{ id=$i; name=$_.DeviceName; frame=@{x=$b.X;y=$b.Y;w=$b.Width;h=$b.Height}; scale=1;top_inset=$_.WorkingArea.Top-$b.Top } | ConvertTo-Json -Compress; $i++ }"#
+    let .Ok(reply) = try std.sys.Process.run_status(ps(script)) else { return [] }
+    let screens: Vec<core.Screen> = []
+    for line in reply.stdout.lines() {
+        if (try std.json.decode<core.Screen>(line)) is .Ok(screen) { screens.push(move screen) }
+    }
+    screens
+}
+
+priv fn win_pointer() -> (f32, f32) needs { Win } {
+    let p = WinPoint {}
+    let _ = Win.cursor(mut p)
+    (p.x.to_f32(), p.y.to_f32())
+}
+
+priv fn win_windows(me: i32) -> Vec<core.WindowInfo> needs { Win } {
+    let out: Vec<core.WindowInfo> = []
+    let seen: Set<u64> = []
+    let next = Win.top(0)
+    while next != 0 && seen.insert(next) {
+        let hwnd = next
+        next = Win.next(hwnd, 2)
+        if Win.visible(hwnd) == 0 || Win.minimized(hwnd) != 0 { continue }
+        let owner: u32 = 0
+        if Win.process(hwnd, mut owner) == 0 || owner.to_i32() == me { continue }
+        let rect = WinRect {}
+        if Win.rect(hwnd, mut rect) == 0 { continue }
+        let x = rect.left.to_f32()
+        let y = rect.top.to_f32()
+        let w = rect.right.to_f32() - x
+        let h = rect.bottom.to_f32() - y
+        if w < 80.0 || h < 60.0 { continue }
+        let title: [u16; 512] = [0; 512]
+        let len = Win.title(hwnd, mut title, 512)
+        if len <= 0 { continue }
+        let app = std.utf16.utf16_to_utf8_lossy(title[..len.to_u64()])
+        out.push(core.WindowInfo { id: hwnd.to_u32(), pid: owner.to_i32(), app, frame: core.Rect { x, y, w, h } })
+    }
+    out
+}
+
+priv fn win_icon(pid: i32, side: u32) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let script = "Add-Type -AssemblyName System.Drawing; $$icon=[Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $pid).Path); $$img=[Drawing.Bitmap]::new($$icon.ToBitmap(),$side,$side); $$img.Save([Console]::OpenStandardOutput(),[Drawing.Imaging.ImageFormat]::Png)"
+    png_output(ps(script))
+}
+
+priv fn win_copy(item: core.ClipboardItem) -> bool needs { std.sys.Process } {
+    // Data stays on stdin; neither text nor paths are interpreted as PowerShell.
+    let init = r#"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; [Console]::InputEncoding=[Text.Encoding]::UTF8; "#
+    match item {
+        .Text(text) => pipe(ps("${init}[Windows.Forms.Clipboard]::SetText([Console]::In.ReadToEnd())"), text)
+        .File(path) => pipe(ps("${init}$$files=[Collections.Specialized.StringCollection]::new(); [void]$$files.Add([Console]::In.ReadToEnd()); [Windows.Forms.Clipboard]::SetFileDropList($$files)"), path)
+        .Png(bytes) => pipe(ps("${init}Add-Type -AssemblyName System.Drawing; $$s=[IO.MemoryStream]::new(); [Console]::OpenStandardInput().CopyTo($$s); $$s.Position=0; [Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromStream($$s))"), bytes)
+    }
+}

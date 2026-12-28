@@ -152,7 +152,11 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     grid(s, mut v, .ShadowOffset, w)
                     note(mut v, "Browser frame")
                     for style in cue.BROWSER_CHROME_ALL {
-                        pill(mut v, "${style}", "${style}", s.project.appearance.browser.chrome == style, .Chrome(style))
+                        let label = match style {
+                            .None => "None", .Light => "Light", .Dark => "Dark", .Minimal => "Minimal",
+                            .Tabs => "Tabs", .Compact => "Compact", .Plain => "Plain", .Slate => "Slate"
+                        }
+                        pill(mut v, "chrome-${label}", label, s.project.appearance.browser.chrome == style, .Chrome(style))
                     }
                     sliders(s, mut v, [Param.BrowserSize], w)
                     v.field("url", "URL", s.project.appearance.browser.url, ui.FieldSpec {}) { move value => .BrowserField { tab: false, value: move value } }
@@ -164,7 +168,8 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     sliders(s, mut v, [Param.CursorSize, Param.CursorRotate], w)
                     v.row("style", ui.Box { gap: 4.0 }) { v =>
                         for shape in [cue.CursorShape.Pointer, cue.CursorShape.Circle, cue.CursorShape.Wedge] {
-                            pill(mut v, "${shape}", "${shape}", s.project.cursor.style == shape, .Look(.Cursor(shape)))
+                            let label = match shape { .Pointer => "Pointer", .Circle => "Circle", .Wedge => "Wedge" }
+                            pill(mut v, label, label, s.project.cursor.style == shape, .Look(.Cursor(shape)))
                         }
                     }
                     flip(mut v, "Always use pointer cursor", s.project.cursor.always_pointer, .Toggle(.Pointer))
@@ -215,7 +220,8 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     note(mut v, "Shape")
                     v.row("shapes", ui.Box { gap: 4.0 }) { v =>
                         for shape in [cue.CameraShape.Square, cue.CameraShape.Wide, cue.CameraShape.Tall] {
-                            pill(mut v, "${shape}", "${shape}", look.shape == shape, .Look(.Shape(shape)))
+                            let label = match shape { .Square => "Square", .Wide => "Wide", .Tall => "Tall" }
+                            pill(mut v, label, label, look.shape == shape, .Look(.Shape(shape)))
                         }
                     }
                     sliders(s, mut v, [Param.CamSize, Param.CamPadding, Param.Roundness], w)
@@ -233,7 +239,8 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                     }
                     note(mut v, "Style settings")
                     for style in [cue.CameraStyle.Background, cue.CameraStyle.Cutout] {
-                        pill(mut v, "${style}", "${style}", s.project.camera.style == style, .Look(.CameraStyle(style)))
+                        let label = if style is .Background { "Background" } else { "Cutout" }
+                        pill(mut v, label, label, s.project.camera.style == style, .Look(.CameraStyle(style)))
                     }
                     if s.project.camera.style is .Background {
                         fill_controls(s, mut v, s.project.camera.removal.replacement, true, w)
@@ -263,12 +270,7 @@ fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
                 .Captions => captions_panel(s, mut v, w)
                 .Keys => keys_panel(s, mut v, w)
                 .Pair => pair_panel(s, mut v, w)
-                .Layout => {
-                    for preset in cue.ASPECT_PRESETS {
-                        let a = cue.AspectRatio { w: preset.w, h: preset.h }
-                        pill(mut v, "${preset.group}-${preset.label}", preset.label, s.project.appearance.aspect == a, .Aspect(a))
-                    }
-                }
+                .Layout => layout_panel(s, mut v, w)
             }
         }
     }

@@ -1,0 +1,112 @@
+namespace desktop
+
+priv fn geometry(text: str) -> Option<core.Rect> {
+    let axes = text.split("x")
+    if axes.len() != 2 { return .None }
+    let width = axes[0].split("/")
+    let rest = axes[1].replace("-", "+-").split("+")
+    if rest.len() != 3 || width.is_empty() { return .None }
+    let height = rest[0].split("/")
+    if height.is_empty() { return .None }
+    let w = (try std.num.parse_f32(width[0])).ok()?
+    let h = (try std.num.parse_f32(height[0])).ok()?
+    let x = (try std.num.parse_f32(rest[1])).ok()?
+    let y = (try std.num.parse_f32(rest[2])).ok()?
+    .Some(core.Rect { x, y, w, h })
+}
+
+priv fn monitors(text: str) -> Vec<core.Screen> {
+    let out: Vec<core.Screen> = []
+    for line in text.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() < 4 { continue }
+        let .Some(frame) = geometry(fields[2]) else { continue }
+        let id = (std.num.parse_u64(fields[0].replace(":", "")) ?? out.len()).to_u32()
+        let screen = core.Screen { id, name: fields[3].clone(), frame, scale: 1.0, top_inset: 0.0 }
+        if fields[1].contains("*") && !out.is_empty() {
+            let previous = std.mem.replace(mut out[0], move screen)
+            out.push(move previous)
+        } else { out.push(move screen) }
+    }
+    out
+}
+
+priv fn x_pointer(text: str) -> (f32, f32) {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for line in text.lines() {
+        if line.starts_with("X=") { x = std.num.parse_f32(line[2..]) ?? 0.0 }
+        if line.starts_with("Y=") { y = std.num.parse_f32(line[2..]) ?? 0.0 }
+    }
+    (x, y)
+}
+
+priv fn xid(s: str) -> u32 {
+    if !s.starts_with("0x") { return 0 }
+    (std.num.parse_u64_radix(s[2..], 16) ?? 0).to_u32()
+}
+
+priv fn x_windows(text: str, stacking: str, me: i32) -> Vec<core.WindowInfo> {
+    let order: Map<u32, u64> = []
+    for token in stacking.replace(",", " ").split_whitespace() {
+        let id = xid(token)
+        if id != 0 { order.insert(id, order.len() + 1) }
+    }
+    let out: Vec<core.WindowInfo> = []
+    for line in text.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() < 8 { continue }
+        let id = xid(fields[0])
+        let pid = (std.num.parse_i64(fields[2]) ?? 0).to_i32()
+        let x = std.num.parse_f32(fields[3]) ?? 0.0
+        let y = std.num.parse_f32(fields[4]) ?? 0.0
+        let w = std.num.parse_f32(fields[5]) ?? 0.0
+        let h = std.num.parse_f32(fields[6]) ?? 0.0
+        if id == 0 || pid == me || w < 80.0 || h < 60.0 { continue }
+        let names = fields[7].split(".")
+        let app = names[names.len() - 1].clone()
+        out.push(core.WindowInfo { id, pid, app, frame: core.Rect { x, y, w, h } })
+    }
+    out.reverse()
+    if !order.is_empty() { out.sort_by { a, b => (order.lookup(b.id) ?? 0).cmp(order.lookup(a.id) ?? 0) } }
+    out
+}
+
+priv fn x_icon(pid: i32, side: u32) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Process } {
+    let exe = (try std.sys.Fs.read_link("/proc/$pid/exe")).ok()?
+    let name = (try std.path.file_name(exe)).ok()?
+    for base in ["/usr/share/icons/hicolor/128x128/apps", "/usr/share/icons/hicolor/64x64/apps", "/usr/share/icons/hicolor/48x48/apps", "/usr/share/pixmaps"] {
+        let path = "$base/$name.png"
+        if std.sys.Fs.exists(path) ?? false {
+            return png_output(command("ffmpeg", ["-v", "error", "-i", path, "-vf", "scale=$side:$side", "-f", "image2pipe", "-vcodec", "png", "-"]))
+        }
+    }
+    .None
+}
+
+priv fn file_uri(path: str) -> str {
+    let url = "file://"
+    let segments = path.split("/")
+    for i in 0..segments.len() {
+        if i != 0 { url.push("/") }
+        std.url.encode_component(mut url, segments[i])
+    }
+    url.push("\r\n")
+    url
+}
+
+priv fn linux_write(mime: str, data: [u8]) -> bool needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("WAYLAND_DISPLAY").is_some() && pipe(command("wl-copy", ["--type", mime.clone()]), data) { return true }
+    let cmd = command("xclip", ["-selection", "clipboard", "-in", "-target", mime.clone()])
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    pipe(cmd, data)
+}
+
+priv fn linux_copy(item: core.ClipboardItem) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    match item {
+        .Text(text) => linux_write("text/plain;charset=utf-8", text)
+        .Png(bytes) => linux_write("image/png", bytes)
+        .File(path) => linux_write("text/uri-list", file_uri(std.path.resolve(path) ?? path.clone()))
+    }
+}

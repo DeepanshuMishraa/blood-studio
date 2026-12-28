@@ -1,0 +1,70 @@
+namespace export
+
+priv fn paired(root: str, p: cue.Project, max_w: u32) -> Option<preview.PairState> needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    if p.pair is .Some(pair) {
+        let dir = std.path.join_in(std.path.host_flavor(), root, pair.capture)
+        let state = preview.PairState.load(dir, pair.capture, max_w) catch { e => fail ExportError.Pair(e) }
+        return .Some(move state)
+    }
+    .None
+}
+
+priv fn gather_pair(mut paired: Option<preview.PairState>, renderer: render.Renderer, p: cue.Project, t: f64) -> Option<preview.Gathered> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ExportError } {
+    let .Some(pair) = p.pair else { return .None }
+    let side = match move std.mem.replace(mut paired, .None) {
+        .Some(state) => move state
+        .None => fail ExportError.Pair(.Missing(pair.capture.clone()))
+    }
+    let result = try side.gather(renderer, pair, t)
+    preview.close_pair(std.mem.replace(mut paired, .Some(move side)))
+    match move result {
+        .Ok(g) => .Some(move g)
+        .Err(e) => fail ExportError.Pair(e)
+    }
+}
+
+priv fn still_source(renderer: render.Renderer, dir: str, p: cue.Project, size: (u32, u32)) -> Shared<gfx.Pixmap> needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    if p.source.kind is .Screenshot {
+        match move renderer.assets.load_abs(core.screenshot_file(dir)) {
+            .Some(pm) => return move pm
+            .None => fail ExportError.Compose("screenshot file missing")
+        }
+    }
+    let start = if p.segments.is_empty() { 0.0f64 } else { p.segments[0].start }
+    let (w, h) = still_decode_size((p.source.width, p.source.height), (size.0 * 2, size.1 * 2))
+    let .Some(px) = media.frame_at(core.screen_video(dir), start, w, h) else { fail ExportError.Compose("could not decode a frame") }
+    Shared.new(gfx.Pixmap { w, h, px: move px })
+}
+
+pub fn render_still_in(root: str, renderer: render.Renderer, dir: str, p: cue.Project, size: (u32, u32)) -> gfx.Pixmap needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { ExportError } {
+    let side = paired(root, p, std.num.max(size.0, size.1) * 2)?
+    defer preview.close_pair(move side)
+    let host = preview.Gathered { scene: preview.still_scene(preview.Snapshot.new(p)), screen: still_source(renderer, dir, p, size)?, screen_id: 1 }
+    defer preview.Gathered.release(move host)
+    let other = gather_pair(mut side, renderer, p, 0.0)?
+    defer preview.release_gathered(move other)
+    let .Some(pm) = preview.compose(renderer, p, size, host, side, other) else { fail ExportError.Compose("canvas allocation failed") }
+    move pm
+}
+
+pub fn render_still(renderer: render.Renderer, dir: str, p: cue.Project, size: (u32, u32)) -> gfx.Pixmap needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { ExportError } {
+    render_still_in(core.root(), renderer, dir, p, size)?
+}
+
+pub fn image_bytes(pm: gfx.Pixmap, format: ImageFormat) -> Vec<u8> fails { ExportError } {
+    let bytes = match format { .Png => pm.encode_png(), .Jpeg => pm.encode_jpeg(75) }
+    match move bytes {
+        .Some(data) => move data
+        .None => fail ExportError.Encoder("pixel buffer size mismatch")
+    }
+}
+
+pub fn export_image(renderer: render.Renderer, dir: str, p: cue.Project, scale: f32, format: ImageFormat, out: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { ExportError } {
+    let pm = render_still(renderer, dir, p, output_size(p, scale))?
+    let bytes = image_bytes(pm, format)?
+    std.sys.Fs.write_atomic(out, bytes) catch { e => fail ExportError.Io(e) }
+}
+
+pub fn clipboard_png(renderer: render.Renderer, dir: str, p: cue.Project) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { ExportError } {
+    image_bytes(render_still(renderer, dir, p, output_size(p, 1.0))?, .Png)?
+}

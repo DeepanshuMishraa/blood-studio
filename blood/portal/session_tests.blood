@@ -1,0 +1,24 @@
+namespace portal
+
+test "late completion cannot retain a result after timeout or overwrite a later request" {
+    let expired = std.hot.box_new(Pending { retain: 1 })
+    std.hot.box_drop<Pending>(expired)
+    let current = std.hot.box_new(Pending { retain: 2 })
+    assert current != expired
+    let retained: u64 = 0
+    deliver(expired, 10, { _, value =>
+        retained += 1
+        value
+    })
+    assert retained == 0
+    deliver(current, 20, { handle, value =>
+        retained += handle
+        value
+    })
+    deliver(current, 30, { _, value =>
+        retained += 1
+        value
+    })
+    assert retained == 2
+    assert std.hot.box_into_inner<Pending>(current).result == 20
+}

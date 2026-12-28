@@ -30,8 +30,8 @@ test "X11 and GDI select specific windows or regions without a shell" {
 }
 
 test "areas are local points, not global pixels on a scaled secondary display" {
-    let a = desktop.Display { id: 2, width: 1280.0, height: 800.0, scale: 1.0, x: 0.0, y: 0.0 }
-    let b = desktop.Display { id: 7, width: 3200.0, height: 1800.0, scale: 2.0, x: -3200.0, y: -600.0 }
+    let a = pointer.Display { id: 2, width: 1280.0, height: 800.0, scale: 1.0, x: 0.0, y: 0.0 }
+    let b = pointer.Display { id: 7, width: 3200.0, height: 1800.0, scale: 2.0, x: -3200.0, y: -600.0 }
     let area = Rect { x: 80, y: 40, w: 1000, h: 640 }
     let d = select_monitor([a, b], 7, .Some(area))?
     assert d.width == 2000.0 && d.height == 1280.0 && d.x == -3040.0 && d.y == -520.0
@@ -66,7 +66,7 @@ test "device enumeration skips monitor loopback and alternative DirectShow names
 }
 
 test "record never replaces an existing capture" {
-    provide { std.sys.Host, desktop.Native } {
+    provide { std.sys.Host, pointer.Native } {
         let dir = std.r#test.TempDir.with_prefix("studio-preserve")?
         defer { dir.close_quiet() }
         let path = dir.join("screen.mp4")?

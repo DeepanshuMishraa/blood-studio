@@ -75,6 +75,10 @@ priv fn segment_to_file(helper: str, camera: str, out: str, cancel: std.sync.Ato
 }
 
 pub fn segment(camera: str, out: str, cancel: std.sync.Atomic<bool>, on_frames: (u64, u64) -> ()) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { MediaError } {
+    segment_with(helper_path(), camera, out, cancel, on_frames)?
+}
+
+pub fn segment_with(helper: str, camera: str, out: str, cancel: std.sync.Atomic<bool>, on_frames: (u64, u64) -> ()) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { MediaError } {
     if cancel.load(.Relaxed) { return false }
     if valid_mask(out) { return true }
     let guard = try { std.sys.Fs.open(camera, .Read)? } catch { e => fail MediaError.Io(e) }
@@ -96,7 +100,7 @@ pub fn segment(camera: str, out: str, cancel: std.sync.Atomic<bool>, on_frames: 
     }
     let (pid, seed) = std.sys.Fs.temp_seed(out)
     let staging = "$out.$pid.$seed.partial"
-    let result = try segment_to_file(helper_path(), camera, staging, cancel, total, on_frames)
+    let result = try segment_to_file(helper, camera, staging, cancel, total, on_frames)
     if result is .Ok(done) && done && !cancel.load(.Relaxed) {
         match try std.sys.Fs.rename(staging, out) {
             .Ok => return true

@@ -1,31 +1,45 @@
 namespace portal
 
+priv const CHOOSER_TIMEOUT_US: i64 = 120000000
+priv const CANCEL_GRACE_US: i64 = 250000
+priv const MONITOR: u32 = 1
+priv const WINDOW: u32 = 2
+priv const CURSOR_HIDDEN: u32 = 1
+priv const CURSOR_EMBEDDED: u32 = 2
+
 priv linear struct Session {
     priv lib: u64
     priv context: u64
     priv session: u64
     priv release: u64
     priv close_session: u64
+    priv iterate: u64
     priv unref_context: u64
     priv node: u32
     priv fd: i32
 }
 
+priv fn drain_context(iterate: u64, context: u64) needs { Native } {
+    for _ in 0..128 {
+        if Native.iterate(iterate, context, 0) == 0 { break }
+    }
+}
+
 priv fn close_session(move s: Session) needs { Native } {
-    let Session { fd, close_session, session, release, unref_context, context, lib, .. } = move s
+    let Session { fd, close_session, session, release, iterate, unref_context, context, lib, .. } = move s
     if std.os.target() is .Linux {
         let _ = Native.close(fd)
         Native.release(close_session, session)
         Native.release(release, session)
+        drain_context(iterate, context)
         Native.release(unref_context, context)
         let _ = Native.unload(lib)
     }
 }
 
-priv fn request(lib: u64, context: u64, object: u64, kind: u32, cursor: u32) -> u64 needs { Native } fails { Error } {
+priv fn request(lib: u64, context: u64, iterate: u64, object: u64, kind: u32, cursor: u32) -> u64 needs { Native } fails { Error } {
     let retain = symbol(lib, c"g_object_ref")?
     let release = symbol(lib, c"g_object_unref")?
-    let iterate = symbol(lib, c"g_main_context_iteration")?
     let now = symbol(lib, c"g_get_monotonic_time")?
     let sleep = symbol(lib, c"g_usleep")?
     let cancel = symbol(lib, c"g_cancellable_cancel")?
@@ -40,12 +54,16 @@ priv fn request(lib: u64, context: u64, object: u64, kind: u32, cursor: u32) -> 
     } else {
         Native.begin(begin, object, kind, 0, cursor, 0, 0, token, Native.ready().raw(), slot)
     }
-    let deadline = Native.now(now) + 120000000
+    let deadline = Native.now(now) + CHOOSER_TIMEOUT_US
     let expired = false
     while std.hot.with_box<Pending, bool>(slot, { p => p.result == 0 }) {
-        if !expired && Native.now(now) >= deadline {
-            expired = true
-            Native.release(cancel, token)
+        if Native.now(now) >= deadline {
+            if !expired {
+                expired = true
+                Native.release(cancel, token)
+            } else if Native.now(now) >= deadline + CANCEL_GRACE_US {
+                fail Error { message: "The desktop sharing request timed out." }
+            }
         }
         if Native.iterate(iterate, context, 0) == 0 { Native.sleep(sleep, 10000) }
     }
@@ -80,18 +98,20 @@ priv fn authorize(target: Target, video: bool) -> Session needs { Native } fails
     errdefer { let _ = Native.unload(lib) }
     let release = symbol(lib, c"g_object_unref")?
     let close_session = symbol(lib, c"xdp_session_close")?
+    let iterate = symbol(lib, c"g_main_context_iteration")?
     let unref_context = symbol(lib, c"g_main_context_unref")?
     let pop = symbol(lib, c"g_main_context_pop_thread_default")?
     let context = Native.create(symbol(lib, c"g_main_context_new")?)
     errdefer Native.release(unref_context, context)
     Native.release(symbol(lib, c"g_main_context_push_thread_default")?, context)
     defer Native.release(pop, context)
+    errdefer drain_context(iterate, context)
     let portal = Native.get(symbol(lib, c"xdp_portal_initable_new")?, 0)
     if portal == 0 { fail Error { message: "No desktop session bus. Start Cue in a Wayland desktop session." } }
     defer Native.release(release, portal)
-    let kind: u32 = if target is .Window { 2 } else { 1 }
-    let cursor: u32 = if video { 2 } else { 1 }
-    let selection = request(lib, context, portal, kind, cursor)?
+    let kind = if target is .Window { WINDOW } else { MONITOR }
+    let cursor = if video { CURSOR_EMBEDDED } else { CURSOR_HIDDEN }
+    let selection = request(lib, context, iterate, portal, kind, cursor)?
     defer Native.release(release, selection)
     let session = Native.finish(symbol(lib, c"xdp_portal_create_screencast_session_finish")?, portal, selection, 0)
     if session == 0 {
@@ -101,7 +121,7 @@ priv fn authorize(target: Target, video: bool) -> Session needs { Native } fails
         Native.release(close_session, session)
         Native.release(release, session)
     }
-    let choice = request(lib, context, session, 0, 0)?
+    let choice = request(lib, context, iterate, session, 0, 0)?
     defer Native.release(release, choice)
     if Native.started(symbol(lib, c"xdp_session_start_finish")?, session, choice, 0) == 0 {
         fail Error { message: "The desktop sharing request was cancelled or denied." }
@@ -109,5 +129,5 @@ priv fn authorize(target: Target, video: bool) -> Session needs { Native } fails
     let node = stream_id(lib, session)?
     let fd = Native.status(symbol(lib, c"xdp_session_open_pipewire_remote")?, session)
     if fd < 0 { fail Error { message: "Could not open the PipeWire remote granted by the desktop." } }
-    Session { lib, context, session, release, close_session, unref_context, node, fd }
+    Session { lib, context, session, release, close_session, iterate, unref_context, node, fd }
 }

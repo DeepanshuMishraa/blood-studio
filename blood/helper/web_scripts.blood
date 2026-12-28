@@ -1,0 +1,144 @@
+namespace helper
+
+priv const DARK_JS: str = """
+(function(){
+  try {
+    var s = document.createElement('style');
+    s.textContent = ':root { color-scheme: dark !important; }';
+    (document.head || document.documentElement).appendChild(s);
+  } catch (e) {}
+  var orig = window.matchMedia.bind(window);
+  window.matchMedia = function(q) {
+    var query = String(q);
+    if (query.indexOf('prefers-color-scheme') !== -1) {
+      return { matches: query.indexOf('dark') !== -1, media: query, onchange: null,
+        addListener: function(){}, removeListener: function(){},
+        addEventListener: function(){}, removeEventListener: function(){},
+        dispatchEvent: function(){ return false; } };
+    }
+    return orig(query);
+  };
+})();
+"""
+
+priv const SETTLE_JS: str = """
+const deadline = Date.now() + budget;
+const left = () => Math.max(0, deadline - Date.now());
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Bounded: a throttled page may never deliver a frame.
+const frame = () => Promise.race([new Promise(r => requestAnimationFrame(() => r())), sleep(100)]);
+const t0 = Date.now(); const marks = [];
+const mark = n => marks.push(n + ':' + (Date.now() - t0));
+while (document.readyState !== 'complete' && left() > 0) await sleep(100);
+mark('ready');
+try { await Promise.race([document.fonts.ready, sleep(Math.min(5000, left()))]); } catch (e) {}
+// Only what draws the page counts; analytics beacons and polling never go quiet.
+const assets = new Set(['img', 'image', 'css', 'script', 'link', 'video', 'audio', 'font', 'iframe', 'other']);
+const loaded = () => performance.getEntriesByType('resource').filter(e => assets.has(e.initiatorType)).length;
+let count = loaded();
+let quietSince = Date.now();
+while (left() > 0) {
+  await sleep(150);
+  const n = loaded();
+  if (n !== count) { count = n; quietSince = Date.now(); }
+  else if (Date.now() - quietSince >= quiet) break;
+}
+mark('quiet');
+// Only images that are drawn near the viewport. Hidden carousel slides, lazy images far
+// below and unused responsive variants may never load, and waiting on them would always
+// burn the whole budget.
+const wanted = i => {
+  const r = i.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0 && r.bottom > -innerHeight && r.top < innerHeight * 2
+    && r.right > 0 && r.left < innerWidth)) return false;
+  const cs = getComputedStyle(i);
+  return cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0;
+};
+const pending = Array.from(document.images).filter(i => !i.complete && wanted(i));
+await Promise.race([
+  Promise.all(pending.map(i => new Promise(r => {
+    i.addEventListener('load', r, { once: true });
+    i.addEventListener('error', r, { once: true });
+  }))),
+  sleep(Math.min(8000, left())),
+]);
+mark('images:' + pending.length + ':' + pending.slice(0, 3).map(i => (i.currentSrc || i.src).slice(0, 60)).join('|'));
+try {
+  await Promise.race([
+    Promise.all(Array.from(document.images).filter(i => i.complete && wanted(i))
+      .map(i => i.decode ? i.decode().catch(() => {}) : null)),
+    sleep(Math.min(3000, left())),
+  ]);
+} catch (e) {}
+await frame(); await frame();
+mark('done');
+return marks.join(' ');
+"""
+
+priv const WALK_JS: str = """
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+document.querySelectorAll('img[loading="lazy"], iframe[loading="lazy"]').forEach(e => { e.loading = 'eager'; });
+const se = document.scrollingElement || document.documentElement;
+const deadline = Date.now() + budget;
+let y = 0;
+while (y < se.scrollHeight && y < maxHeight && Date.now() < deadline) {
+  window.scrollTo(0, y);
+  await sleep(250);
+  y += Math.max(200, window.innerHeight * 0.75);
+}
+window.scrollTo(0, se.scrollHeight);
+await sleep(500);
+return true;
+"""
+
+priv const FINISH_JS: str = """
+try {
+  (document.getAnimations ? document.getAnimations() : []).forEach(a => {
+    try {
+      const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+      if (t && t.endTime !== Infinity && isFinite(t.endTime)) a.finish();
+    } catch (e) {}
+  });
+} catch (e) {}
+return true;
+"""
+
+priv const SCROLL_JS: str = """
+window.scrollTo(0, y);
+await new Promise(r => setTimeout(r, 160));
+await Promise.race([
+  new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+  new Promise(r => setTimeout(r, 200)),
+]);
+return window.scrollY;
+"""
+
+priv const HIDE_FLOATING_JS: str = """
+document.querySelectorAll('body *').forEach(el => {
+  const cs = getComputedStyle(el);
+  if (cs.position === 'fixed') {
+    el.setAttribute('data-cue-hidden', el.style.visibility || '');
+    el.style.setProperty('visibility', 'hidden', 'important');
+  } else if (cs.position === 'sticky') {
+    const top = parseFloat(cs.top);
+    if (isFinite(top) && Math.abs(el.getBoundingClientRect().top - top) < 1.5) {
+      el.setAttribute('data-cue-hidden', el.style.visibility || '');
+      el.style.setProperty('visibility', 'hidden', 'important');
+    }
+  }
+});
+return true;
+"""
+
+priv const RESTORE_FLOATING_JS: str = """
+document.querySelectorAll('[data-cue-hidden]').forEach(el => {
+  const v = el.getAttribute('data-cue-hidden');
+  el.style.visibility = v;
+  el.removeAttribute('data-cue-hidden');
+});
+return true;
+"""
+
+priv const CHAT_SELECTORS: str = "#intercom-container,.intercom-lightweight-app,.intercom-launcher,#drift-widget,#hubspot-messages-iframe-container,#crisp-chatbox,#tawkchat-container,.tawk-min-container,#launcher,[id*='chat-widget'],[class*='chat-widget'],[id*='livechat']"
+
+priv const COOKIE_SELECTORS: str = "#onetrust-consent-sdk,#onetrust-banner-sdk,#CybotCookiebotDialog,#usercentrics-root,.cky-consent-container,.cc-window,#cookie-banner,#cookie-consent,[id*='cookie-banner'],[class*='cookie-banner'],[id*='cookie-consent'],[class*='cookie-consent'],[id*='consent-banner']"

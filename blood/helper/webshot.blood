@@ -1,0 +1,222 @@
+namespace helper
+
+priv extern service Web {
+    @objc("URLWithString:") fn url(cls: Obj, s: Obj) -> Option<Obj>
+    @objc("finishLaunching") fn launch(app: Obj)
+    @objc_class("WKWebViewConfiguration") fn config() -> Obj
+    @objc("setMediaTypesRequiringUserActionForPlayback:") fn media(cfg: Obj, kinds: u64)
+    @objc("userContentController") fn controller(cfg: Obj) -> Obj
+    @objc_class("WKUserScript") fn script() -> Obj
+    @objc("initWithSource:injectionTime:forMainFrameOnly:") fn init_script(script: Obj, source: Obj, when: i64, main: u8) -> Obj
+    @objc("addUserScript:") fn add(controller: Obj, script: Obj)
+    @objc_class("WKWebView") fn view_cls() -> Obj
+    @objc("initWithFrame:configuration:") fn init_view(web: Obj, move frame: Rect, config: Obj) -> Obj
+    @objc("mainScreen") fn screen(cls: Obj) -> Option<Obj>
+    @objc_class("NSWindow") fn window() -> Obj
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move frame: Rect, mask: u64, backing: u64, later: u8) -> Obj
+    @objc("setAlphaValue:") fn alpha(w: Obj, alpha: f64)
+    @objc("setIgnoresMouseEvents:") fn ignore_mouse(w: Obj, yes: u8)
+    @objc("setLevel:") fn level(w: Obj, value: i64)
+    @objc("setSharingType:") fn sharing(w: Obj, value: u64)
+    @objc("setHasShadow:") fn shadow(w: Obj, value: u8)
+    @objc("setCollectionBehavior:") fn behavior(w: Obj, value: u64)
+    @objc_class("NSAppearance") fn appearance_cls() -> Obj
+    @objc("appearanceNamed:") fn appearance(cls: Obj, name: Obj) -> Option<Obj>
+    @c_symbol("NSAppearanceNameDarkAqua") fn dark() -> std.ffi.Ptr<Obj>
+    @objc("setAppearance:") fn set_appearance(obj: Obj, appearance: Obj)
+    fn selector(name: Obj) -> Obj = "NSSelectorFromString"
+    @objc("respondsToSelector:") fn responds(obj: Obj, sel: Obj) -> u8
+    @objc("_setWindowOcclusionDetectionEnabled:") fn occlusion(web: Obj, value: u8)
+    @objc("setContentView:") fn content(w: Obj, web: Obj)
+    @objc("orderFrontRegardless") fn front(w: Obj)
+    @objc("numberWithDouble:") fn number(cls: Obj, n: f64) -> Obj
+    @objc("doubleValue") fn double_value(n: Obj) -> f64
+    @objc_class("WKSnapshotConfiguration") fn snapshot_cls() -> Obj
+    @objc("bounds") fn bounds(web: Obj) -> Rect
+    @objc("setRect:") fn rect(cfg: Obj, move rect: Rect)
+    @objc("setAfterScreenUpdates:") fn updates(cfg: Obj, value: u8)
+    @objc("size") fn size(image: Obj) -> Size
+    @objc("CGImageForProposedRect:context:hints:") fn image(image: Obj, mut rect: Rect, ctx: Option<Obj>, hints: Option<Obj>) -> Option<Obj>
+    fn navigate(web: Obj, url: Obj) -> Obj = "cue_navigate"
+    fn js(web: Obj, source: Obj, args: Obj) -> Obj = "cue_js"
+    fn snapshot(web: Obj, cfg: Obj) -> Obj = "cue_snapshot"
+}
+
+priv struct Page { web: Obj, width: f64, height: f64, deadline: f64, timeout: str, trace: bool }
+
+priv fn install_script(cfg: Obj, source: str) needs { Mac, Web } {
+    let script = Mac.auto(Web.init_script(Mac.alloc(Web.script()), ns(source), 0, 1))
+    Web.add(Web.controller(cfg), script)
+}
+
+// A transparent *visible* window keeps WebKit's timer and animation pipeline
+// running. Expanding it to page height would also stretch every 100vh element.
+priv fn make_web(frame: Rect, dark: bool) -> Obj needs { Native, Web } {
+    let app = Mac.shared(Mac.app())
+    let _ = Mac.policy(app, 1)
+    Web.launch(app)
+    let cfg = Mac.auto(Mac.new(Web.config()))
+    Web.media(cfg, 0)
+    install_script(cfg, "try { performance.setResourceTimingBufferSize(100000); } catch (e) {}")
+    if dark { install_script(cfg, DARK_JS) }
+    let web = Mac.auto(Web.init_view(Mac.alloc(Web.view_cls()), frame, cfg))
+    let screen = if Web.screen(Screen.screen()) is .Some(s) { Screen.frame(s) } else { frame }
+    let location = Rect { x: screen.x, y: screen.y + screen.h - frame.h, w: frame.w, h: frame.h }
+    let window = Mac.auto(Web.init_window(Mac.alloc(Web.window()), location, 0, 2, 0))
+    Web.alpha(window, 0.01)
+    Web.ignore_mouse(window, 1)
+    Web.level(window, 3)
+    Web.sharing(window, 0)
+    Web.shadow(window, 0)
+    Web.behavior(window, 1 | 16 | 64)
+    if dark && Web.appearance(Web.appearance_cls(), Web.dark().read()) is .Some(appearance) {
+        Web.set_appearance(window, appearance)
+        Web.set_appearance(web, appearance)
+    }
+    if Web.responds(web, Web.selector(ns("_setWindowOcclusionDetectionEnabled:"))) != 0 { Web.occlusion(web, 0) }
+    Web.content(window, web)
+    Web.front(window)
+    web
+}
+
+priv fn hide_script(chat: bool, cookies: bool) -> Option<str> {
+    let selectors: Vec<str> = []
+    if chat { selectors.push(CHAT_SELECTORS.clone()) }
+    if cookies { selectors.push(COOKIE_SELECTORS.clone()) }
+    if selectors.is_empty() { return .None }
+    let css = std.json.encode(std.text.join(selectors, ","))
+    .Some("try { document.querySelectorAll($css).forEach(n => n.remove()); } catch (e) {} return true;")
+}
+
+priv fn trace(page: Page, s: str) needs { Mac, std.sys.Stdio } {
+    if page.trace { std.sys.Stdio.eprintln("[webshot ${now()}] $s") }
+}
+
+priv fn web_wait(page: Page, reply: Obj, mut err: Option<Obj>) -> Option<Obj> needs { Native } fails { Error } {
+    while Mac.done(reply) == 0 {
+        let left = page.deadline - now()
+        if left <= 0.0 { fail error(page.timeout.clone()) }
+        spin(left)
+    }
+    Screen.wait(reply, mut err)
+}
+
+priv fn js(page: Page, script: str, params: Obj) -> Option<Obj> needs { Native, Web } fails { Error } {
+    if page.trace {
+        let end = script.floor_char_boundary(std.num.min(40, script.len()))
+        trace(page, "js begin ${script[..end]}")
+    }
+    let err: Option<Obj> = .None
+    let result = web_wait(page, Web.js(page.web, ns(script), params), mut err)?
+    if err.is_some() { trace(page, "js error ${message(err)}") } else { trace(page, "js end") }
+    result
+}
+
+priv fn js_number(page: Page, source: str, params: Obj, fallback: f64) -> f64 needs { Native, Web } fails { Error } {
+    if js(page, source, params)? is .Some(value) {
+        if Web.responds(value, Web.selector(ns("doubleValue"))) != 0 { return Web.double_value(value) }
+    }
+    fallback
+}
+
+priv fn scroll(page: Page, y: f64) -> f64 needs { Native, Web } fails { Error } {
+    let args = dict()
+    Mac.set(args, Web.number(Mac.number(), y), ns("y"))
+    js_number(page, SCROLL_JS, args, y)?
+}
+
+priv fn settle(page: Page, budget: i64, quiet: i64, hide: Option<str>) needs { Native, Web } fails { Error } {
+    let args = dict()
+    Mac.set(args, number(budget), ns("budget"))
+    Mac.set(args, number(quiet), ns("quiet"))
+    let _ = js(page, SETTLE_JS, args)?
+    if hide is .Some(script) { let _ = js(page, script, dict())? }
+}
+
+priv fn tile(page: Page) -> Option<Obj> needs { Native, Web } fails { Error } {
+    let config = Mac.auto(Mac.new(Web.snapshot_cls()))
+    Web.rect(config, Web.bounds(page.web))
+    Web.updates(config, 1)
+    let err: Option<Obj> = .None
+    let .Some(image) = web_wait(page, Web.snapshot(page.web, config), mut err)? else { return .None }
+    let size = Web.size(image)
+    let rect = Rect { w: size.w, h: size.h }
+    Web.image(image, mut rect, .None, .None)
+}
+
+priv fn placement(w: u64, h: u64, page_h: u64, scale: f64, y: f64) -> Rect {
+    Rect { y: page_h.to_f64() - y * scale - h.to_f64(), w: w.to_f64(), h: h.to_f64() }
+}
+
+priv fn place(ctx: Obj, img: Obj, height: u64, scale: f64, y: f64) needs { Vision, Screen } {
+    Vision.draw(ctx, placement(Screen.image_width(img), Screen.image_height(img), height, scale, y), img)
+}
+
+priv fn stitched(page: Page) -> Obj needs { Native, Web } fails { Error } {
+    let measure = "return (document.scrollingElement || document.documentElement).scrollHeight;"
+    let height = js_number(page, measure, dict(), page.height)?.max(page.height).min(15000.0)
+    let .Some(first) = tile(page)? else { fail error("The page could not be rendered.") }
+    let pw = Screen.image_width(first)
+    let scale = pw.to_f64() / page.width
+    let ph = (height * scale).round().to_u64()
+    let .Some(ctx) = bitmap(pw, ph, .None) else { fail error("Not enough memory to stitch a $pw×$ph page.") }
+    defer Screen.cf_release(ctx)
+    place(ctx, first, ph, scale, 0.0)
+    let next = page.height
+    let hidden = false
+    while next < height {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let reached = scroll(page, next)?
+        if !hidden {
+            let _ = js(page, HIDE_FLOATING_JS, dict())?
+            hidden = true
+        }
+        let _ = js(page, FINISH_JS, dict())?
+        let .Some(image) = tile(page)? else { break }
+        place(ctx, image, ph, scale, reached)
+        if reached + 1.0 < next { break }
+        next = reached + page.height
+    }
+    let _ = js(page, RESTORE_FLOATING_JS, dict())?
+    Vision.snapshot(ctx) ?? fail error("The stitched page could not be encoded.")
+}
+
+priv fn webshot(args: Vec<str>) needs { Native, Web, std.sys.Env } fails { Error } {
+    let invalid = "webshot needs a valid --url and --out"
+    let .Some(u) = arg(args, "--url") else { fail error(invalid) }
+    let .Some(out) = arg(args, "--out") else { fail error(invalid) }
+    let .Some(url) = Web.url(Mac.url(), ns(u)) else { fail error(invalid) }
+    let width = std.num.parse_f64(arg(args, "--width") ?? "1920") ?? 1920.0
+    let height = std.num.parse_f64(arg(args, "--height") ?? "1080") ?? 1080.0
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 { fail error(invalid) }
+    let full = args.contains("--full")
+    let limit: u64 = if full { 120 } else { 60 }
+    let hide = hide_script(args.contains("--hide-chat"), args.contains("--hide-cookies"))
+    let web = make_web(Rect { w: width, h: height }, args.contains("--dark"))
+    let timeout = "Timed out after ${limit}s waiting for $u. Try again, or turn off Scroll for very long pages."
+    let page = Page { web, width, height, deadline: now() + limit.to_f64(), timeout, trace: std.sys.Env.var("CUE_TRACE").is_some() }
+    let err: Option<Obj> = .None
+    if web_wait(page, Web.navigate(web, url), mut err)?.is_none() {
+        fail error("The page failed to load: ${message(err)}. Check the address and your connection.")
+    }
+    settle(page, 25000, 1200, hide)?
+    if full {
+        let params = dict()
+        Mac.set(params, number(30000), ns("budget"))
+        Mac.set(params, number(15000), ns("maxHeight"))
+        let _ = js(page, WALK_JS, params)?
+        settle(page, 12000, 800, hide)?
+    }
+    let _ = js(page, FINISH_JS, dict())?
+    let _ = scroll(page, 0.0)?
+    delay(0.3)
+    let _ = js(page, FINISH_JS, dict())?
+    let image = if full { stitched(page)? } else {
+        let .Some(img) = tile(page)? else { fail error("The page could not be rendered.") }
+        Camera.retain(img)
+    }
+    defer Screen.release(image)
+    png(image, out)?
+    image_reply(image, out, "", "webshot")
+}

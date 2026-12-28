@@ -1,0 +1,19 @@
+Package {
+    name: "pointer"
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "cue_desktop_displays", "cue_desktop_window",
+            "cue_desktop_open", "cue_desktop_read", "cue_desktop_close",
+            "cue_desktop_stdin_ready"
+        ]
+        linux: Link {
+            c_sources: ["x11.c", "poll.c"]
+            libs: ["xcb", "xcb-randr"]
+        }
+        macos: Link { c_sources: ["poll.c"] }
+        windows: Link {
+            c_sources: ["windows.c"]
+            libs: ["user32", "shcore", "dwmapi"]
+        }
+    } }
+}

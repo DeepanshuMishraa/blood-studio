@@ -1,0 +1,129 @@
+namespace export
+
+priv fn progress(stage: Stage, done: u64, total: u64, bytes: u64, start: u64) -> Progress needs { std.sys.Clock } {
+    let elapsed = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
+    let rate = done.to_f64() / elapsed.max(0.001)
+    let remaining_secs = if done == 0 { 0.0f64 } else { (total - done).to_f64() / rate.max(0.001) }
+    Progress { stage, done, total, bytes, remaining_secs }
+}
+
+priv fn prepare_mask(helper: str, dir: str, p: cue.Project, cancel: std.sync.Atomic<bool>, report: Progress -> ()) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ExportError } {
+    if !p.source.has_camera || !p.camera.needs_person_mask() { return }
+    let path = core.mask_file(dir)
+    let mask = media.MaskTrack.load(path)
+    let ready = mask is .Some
+    media.close_mask(move mask)
+    if ready { return }
+    let start = std.sys.Clock.now()
+    report(progress(.AnalysingCamera, 0, 1, 0, start))
+    let finished = media.segment_with(helper, core.camera_video(dir), path, cancel, { done, total =>
+        report(progress(.AnalysingCamera, done, total, 0, start))
+    }) catch { e => fail ExportError.Media(e) }
+    if !finished { fail ExportError.Cancelled }
+}
+
+priv enum Job { Render { host: preview.Gathered, other: Option<preview.Gathered> }, Repeat }
+priv enum Output { Pixels(Vec<u8>), Repeat, Failed }
+
+priv fn release_job(move job: Job) {
+    match move job {
+        .Render { host, other } => { preview.Gathered.release(move host); preview.release_gathered(move other) }
+        .Repeat => ()
+    }
+}
+
+priv fn decode_job(renderer: render.Renderer, snapshot: preview.Snapshot, mut session: preview.Session, mut pair: Option<preview.PairState>, mut reuse: render.FrameReuse, t: f64) -> Job needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { ExportError } {
+    let host = session.gather(renderer, snapshot, t) catch { e => fail ExportError.Compose(e.message.clone()) }
+    if reuse.repeated(snapshot.project, host.screen_id, host.scene) {
+        preview.Gathered.release(move host)
+        return .Repeat
+    }
+    let other = gather_pair(mut pair, renderer, snapshot.project, t) catch {
+        e => { preview.Gathered.release(move host); fail e }
+    }
+    .Render { host: move host, other: move other }
+}
+
+priv fn pixels(renderer: render.Renderer, p: cue.Project, paired: Option<cue.Project>, size: (u32, u32), job: Job, yuv: bool) -> Output needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Render { host, other } = job else { return .Repeat }
+    let pm = if paired is .Some(side) {
+        preview.compose_with_project(renderer, p, size, host, .Some(side), other)
+    } else {
+        preview.compose_with_project(renderer, p, size, host, .None, other)
+    }
+    let .Some(canvas) = pm else { return .Failed }
+    if yuv { .Pixels(media.rgba_to_yuv420(canvas.px, size.0, size.1)) } else { .Pixels(move canvas.px) }
+}
+
+priv fn render_batch(renderer: render.Renderer, snap: preview.Snapshot, paired: Option<cue.Project>, mut session: preview.Session, mut pair: Option<preview.PairState>, mut reuse: render.FrameReuse, settings: VideoSettings, start: u64, end: u64, cancel: std.sync.Atomic<bool>) -> Vec<Output> needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { ExportError } {
+    let jobs = Vec.new_linear<Job>()
+    defer Vec.drain_with(move jobs, release_job)
+    let fps = settings.effective_fps().to_f64()
+    for i in start..end {
+        if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+        let job = decode_job(renderer, snap, mut session, mut pair, mut reuse, i.to_f64() / fps)?
+        jobs.push_linear(move job)
+    }
+    let size = output_size(snap.project, settings.scale)
+    let yuv = settings.format is .Mp4
+    std.tasks.par_map(jobs.view_linear()) { job =>
+        if cancel.load(.Relaxed) { Output.Failed } else { pixels(renderer, snap.project, paired, size, job, yuv) }
+    }
+}
+
+priv fn pump(mut encoder: Encoder, renderer: render.Renderer, snap: preview.Snapshot, mut session: preview.Session, mut pair: Option<preview.PairState>, settings: VideoSettings, cancel: std.sync.Atomic<bool>, report: Progress -> ()) needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { ExportError } {
+    let started = std.sys.Clock.now()
+    let total = (snap.project.out_duration() * settings.effective_fps().to_f64()).ceil().max(1.0).to_u64()
+    let size = output_size(snap.project, settings.scale)
+    let cores = std.num.min(std.tasks.Tasks.width(), 16)
+    let window = frame_window((session.decode_width, session.decode_height), size, cores, pair is .Some)
+    let paired: Option<cue.Project> = if pair is .Some(side) { .Some(side.snapshot.project.clone()) } else { .None }
+    let reuse = render.FrameReuse.new()
+    let written = 0u64
+    let previous: Vec<u8> = []
+    while written < total {
+        let end = std.num.min(written + window, total)
+        let batch = render_batch(renderer, snap, paired, mut session, mut pair, mut reuse, settings, written, end, cancel)?
+        for frame in move batch {
+            if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+            match move frame {
+                .Pixels(bytes) => previous = move bytes
+                .Repeat => if previous.is_empty() { fail ExportError.Compose("missing initial frame") }
+                .Failed => fail ExportError.Compose("canvas allocation failed")
+            }
+            encoder.write(previous, cancel)?
+            written += 1
+            if written % 4 == 0 || written == total { report(progress(.Rendering, written, total, encoder.bytes(), started)) }
+        }
+        if written != end { fail ExportError.Compose("a frame went missing in the pipeline") }
+    }
+}
+
+pub fn export_video_in(root: str, helper: str, renderer: render.Renderer, dir: str, p: cue.Project, settings: VideoSettings, out: str, cancel: std.sync.Atomic<bool>, on_progress: Progress -> ()) needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { ExportError } {
+    if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+    prepare_mask(helper, dir, p, cancel, on_progress)?
+    let size = output_size(p, settings.scale)
+    let pair = paired(root, p, std.num.max(size.0, size.1))?
+    defer preview.close_pair(move pair)
+    let snapshot = preview.Snapshot.new(p)
+    let session = preview.Session.new(dir, p.source, decode_width(p, size), settings.effective_fps())
+    defer preview.Session.close(move session)
+    session.prepare(snapshot, 0)
+    let clicks: Option<str> = .None
+    if settings.format is .Mp4 && session.tracks.cursor is .Some(track) && p.cursor.click_sound is .Some(tone) {
+        let path = beside(out, "clicks.raw")
+        build_click_track(renderer.assets, p, track, tone, path, cancel) catch {
+            e => { remove_temp(path); fail e }
+        }
+        clicks = .Some(path)
+    }
+    defer { if clicks is .Some(path) { remove_temp(path) } }
+    let encoder = Encoder.start(dir, p, settings, out, clicks)?
+    let result = try pump(mut encoder, renderer, snapshot, mut session, mut pair, settings, cancel, on_progress)
+    if result is .Err(e) { Encoder.abort(move encoder); fail e.clone() }
+    Encoder.finish(move encoder, cancel)?
+}
+
+pub fn export_video(renderer: render.Renderer, dir: str, p: cue.Project, settings: VideoSettings, out: str, cancel: std.sync.Atomic<bool>, on_progress: Progress -> ()) needs { std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { ExportError } {
+    export_video_in(core.root(), media.helper_path(), renderer, dir, p, settings, out, cancel, on_progress)?
+}
