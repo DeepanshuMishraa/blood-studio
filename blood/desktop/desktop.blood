@@ -1,0 +1,71 @@
+namespace desktop
+
+/// Global capture coordinates in pixels, scale in pixels per point.
+@derive(Copy, std.Json)
+@repr(C)
+pub struct Display {
+    pub id: u32
+    pub width: f32
+    pub height: f32
+    pub x: f32
+    pub y: f32
+    pub scale: f32
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Pointer {
+    x: i32 = 0
+    y: i32 = 0
+    buttons: u32 = 0
+}
+
+pub extern service Native {
+    @target(os: "linux", os: "windows")
+    priv fn displays(mut out: [Display]) -> u64 = "cue_desktop_displays"
+    @target(os: "linux", os: "windows")
+    priv fn window(id: u64, mut out: Display) -> i32 = "cue_desktop_window"
+    @target(os: "linux", os: "windows")
+    priv fn open() -> u64 = "cue_desktop_open"
+    @target(os: "linux", os: "windows")
+    priv fn read(handle: u64, mut out: Pointer) -> i32 = "cue_desktop_read"
+    @target(os: "linux", os: "windows")
+    priv fn close(handle: u64) = "cue_desktop_close"
+    @target(os: "linux", os: "macos", os: "windows")
+    priv fn stdin_ready(timeout_ms: i32) -> i32 = "cue_desktop_stdin_ready"
+}
+
+priv const EMPTY: Display = Display { id: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0, scale: 0.0 }
+
+pub fn displays() -> Vec<Display> needs { Native } {
+    if std.os.target() is .Linux | .Windows {
+        let out = [EMPTY; 64]
+        let n = Native.displays(mut out)
+        return out[0..n].to_vec()
+    }
+    []
+}
+
+pub fn window(id: u64) -> Option<Display> needs { Native } {
+    if id == 0 { return .None }
+    if std.os.target() is .Linux | .Windows {
+        let out = EMPTY
+        let ok = Native.window(id, mut out)
+        if ok != 0 { return .Some(out) }
+    }
+    .None
+}
+
+/// Wait for data or EOF on the helper's stdin control pipe without consuming a command.
+pub fn stdin_ready(timeout_ms: i32) -> bool needs { Native, std.sys.Clock } {
+    if std.os.target() is .Linux | .MacOs {
+        return Native.stdin_ready(std.num.max(timeout_ms, 0)) != 0
+    }
+    if std.os.target() is .Windows {
+        if Native.stdin_ready(0) != 0 { return true }
+        if timeout_ms <= 0 { return false }
+        std.sys.Clock.sleep(std.time.millis(timeout_ms.to_i64()))
+        return Native.stdin_ready(0) != 0
+    }
+    false
+}

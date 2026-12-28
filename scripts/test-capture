@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p target
+blood build grab.main -o target/cue-helper
+export CUE_HELPER="$PWD/target/cue-helper"
+unset WAYLAND_DISPLAY
+export XDG_SESSION_TYPE=x11
+export BLOOD_NO_VERDICT_CACHE=1
+exec xvfb-run -a -s "-screen 0 640x360x24 -nolisten tcp -noreset" \
+    sh -c 'export STUDIO_TEST_XVFB="$DISPLAY"; exec blood test --engine native --release blood/scenarios --tag capture'

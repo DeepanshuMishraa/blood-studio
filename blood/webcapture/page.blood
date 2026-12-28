@@ -1,0 +1,79 @@
+namespace webcapture
+
+priv fn prepare(page: Page) -> str {
+    let selectors: Vec<str> = []
+    if page.hide_chat {
+        selectors.push("""
+            #intercom-container,.intercom-lightweight-app,.intercom-launcher,#drift-widget,
+            #hubspot-messages-iframe-container,#crisp-chatbox,#tawkchat-container,
+            .tawk-min-container,#launcher,[id*='chat-widget' i],[class*='chat-widget' i],[id*='livechat' i]
+            """)
+    }
+    if page.hide_cookies {
+        selectors.push("""
+            #onetrust-consent-sdk,#onetrust-banner-sdk,#CybotCookiebotDialog,#usercentrics-root,
+            .cky-consent-container,.cc-window,[id*='cookie-banner' i],[class*='cookie-banner' i],
+            [id*='cookie-consent' i],[class*='cookie-consent' i],[id*='consent-banner' i]
+            """)
+    }
+    let hide = std.json.encode(std.text.join(selectors, ","))
+    """
+    (async () => {
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const assets = new Set(['img','image','css','script','link','video','audio','font','iframe','other']);
+        const loaded = () => performance.getEntriesByType('resource').filter(r => assets.has(r.initiatorType)).length;
+        async function settle(budget, quiet) {
+            const end = performance.now() + budget;
+            const left = () => Math.max(0, end - performance.now());
+            while (document.readyState !== 'complete' && left()) await sleep(100);
+            await Promise.race([document.fonts.ready, sleep(Math.min(5000, left()))]);
+            let count = loaded(), since = performance.now();
+            while (left() && performance.now() - since < quiet) {
+                await sleep(150);
+                const current = loaded();
+                if (current !== count) { count = current; since = performance.now(); }
+            }
+            const visible = Array.from(document.images).filter(img => {
+                const r = img.getBoundingClientRect();
+                return r.width && r.height && r.bottom > -innerHeight && r.top < 2 * innerHeight &&
+                    r.right > 0 && r.left < innerWidth && getComputedStyle(img).visibility !== 'hidden';
+            });
+            await Promise.race([Promise.allSettled(visible.map(img => img.decode())), sleep(Math.min(left(), 8000))]);
+        }
+        const selectors = $hide;
+        function clean() {
+            if (selectors) document.querySelectorAll(selectors).forEach(el => el.remove());
+            if (${page.dark}) document.documentElement.style.setProperty('color-scheme', 'dark', 'important');
+        }
+        function finish() {
+            for (const anim of document.getAnimations()) {
+                try { if (Number.isFinite(anim.effect.getComputedTiming().endTime)) anim.finish(); } catch {}
+            }
+        }
+        performance.setResourceTimingBufferSize(100000);
+        await settle(25000, 1200);
+        clean();
+        const root = document.scrollingElement || document.documentElement;
+        function scroll(top) { window.scrollTo({top, left: 0, behavior: 'instant'}); }
+        if (${page.full}) {
+            document.querySelectorAll('img[loading=lazy],iframe[loading=lazy]').forEach(el => el.loading = 'eager');
+            const end = performance.now() + 30000;
+            for (let y = 0; y < Math.min($MAX_HEIGHT, root.scrollHeight) && performance.now() < end; y += Math.max(200, innerHeight * 0.75)) {
+                scroll(y);
+                await sleep(250);
+            }
+            scroll(Math.min($MAX_HEIGHT, root.scrollHeight));
+            await sleep(500);
+            await settle(12000, 800);
+        }
+        clean();
+        finish();
+        scroll(0);
+        await sleep(300);
+        clean();
+        finish();
+        await Promise.race([new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))), sleep(200)]);
+        return root.scrollHeight;
+    })()
+    """
+}

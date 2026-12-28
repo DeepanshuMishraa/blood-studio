@@ -1,0 +1,65 @@
+namespace desktop
+
+priv const RECT: Display = Display { id: 7, width: 1600.0, height: 1200.0, x: -1600.0, y: -120.0, scale: 1.5 }
+
+test "display JSON preserves signed physical bounds and fractional DPI" {
+    let d = std.json.decode<Display>(std.json.encode(RECT))?
+    assert d.id == 7 && d.x == -1600.0 && d.y == -120.0
+    assert d.width == 1600.0 && d.height == 1200.0 && d.scale == 1.5
+}
+
+test "pointer events map physical pixels to local points without clamping or repeating stationary samples" {
+    let track = Track { rect: RECT }
+    let start = Pointer { x: -1450, y: 30 }
+    record(mut track, start, 0.0)
+    record(mut track, start, 0.25)
+    record(mut track, Pointer { x: -1615, y: -123 }, 0.5)
+    let events = std.json.decode<Vec<Event>>(std.json.encode(track.events))?
+    assert events.len() == 2
+    assert events[0].k == "move" && events[0].b == 0 && events[0].t == 0.0
+    assert events[0].x == 100.0 && events[0].y == 100.0
+    assert events[1].x == -10.0 && events[1].y == -2.0 && events[1].t == 0.5
+}
+
+test "left and right button edges stay independent during a drag" {
+    let track = Track { rect: RECT }
+    let p = Pointer { x: -1000, y: 0 }
+    record(mut track, p, 0.0)
+    p.buttons = 1
+    record(mut track, p, 0.25)
+    record(mut track, p, 0.375)
+    p.x += 12
+    p.buttons = 3
+    record(mut track, p, 0.5)
+    p.buttons = 0
+    record(mut track, p, 0.75)
+    let events = track.events
+    assert events.len() == 6
+    assert events[1].k == "down" && events[1].b == 0 && events[1].x == 400.0
+    assert events[2].k == "down" && events[2].b == 1 && events[2].x == 408.0
+    assert events[3].k == "move" && events[3].t == 0.5
+    assert events[4].k == "up" && events[4].b == 0
+    assert events[5].k == "up" && events[5].b == 1
+}
+
+test "invalid and reversed timestamps cannot change the recorded button state" {
+    let track = Track { rect: RECT }
+    let p = Pointer { buttons: 1 }
+    record(mut track, p, -1.0)
+    record(mut track, p, std.f64.from_bits(std.f64.INF))
+    record(mut track, Pointer {}, 1.0)
+    record(mut track, p, 0.5)
+    record(mut track, p, 1.5)
+    assert track.events.len() == 2
+    assert track.events[1].k == "down" && track.events[1].t == 1.5
+}
+
+test "invalid capture bounds and absent handles produce no input" {
+    provide { Native } {
+        assert window(0).is_none()
+        let tracker = Tracker.open(Display { scale: 0.0, ..RECT })
+        assert tracker.is_none()
+        sample(mut tracker, 0.0)
+        assert finish(move tracker) == "[]"
+    }
+}

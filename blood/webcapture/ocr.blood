@@ -1,0 +1,57 @@
+namespace webcapture
+
+priv fn tesseract() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    tool("BLOOD_TESSERACT", ["tesseract"], [r"Tesseract-OCR\tesseract.exe"], [
+        "/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"
+    ])
+}
+
+priv fn recognize(exe: str, image: [u8]) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, CaptureError } {
+    let cmd = std.sys.command(exe)
+    cmd.args = ["stdin", "stdout"]
+    if image.len() >= 24 && image.starts_with(b"\x89PNG\r\n\x1a\n") && std.bytes.load_u32_be(image, 20) < 96 {
+        cmd.args.push("--psm")
+        cmd.args.push("6")
+    }
+    if std.sys.Env.var("BLOOD_OCR_LANG") is .Some(lang) {
+        for c in lang.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '+') {
+                fail CaptureError { message: "Use Tesseract language codes such as eng or eng+fra." }
+            }
+        }
+        cmd.args.push("-l")
+        cmd.args.push(lang)
+    }
+    cmd.timeout_ns = 45_000_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    child.write_all(image) catch {
+        e => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        }
+    }
+    let output = std.sys.IoChild.close(move child)?
+    if output.status != std.sys.Exit.Code(0) {
+        fail CaptureError { message: "Tesseract could not read this screenshot. Check the image and installed language data." }
+    }
+    output.stdout.replace("\r\n", "\n").trim()
+}
+
+pub fn ocr(path: str) -> str needs { std.sys.Host } fails { CaptureError } {
+    let image = std.sys.Fs.read_regular_bounded(path, 256 * 1024 * 1024) catch {
+        e => fail CaptureError { message: "Could not read the screenshot (${e.kind})." }
+    }
+    let bytes = image.view_of()
+    if !(bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with("BM")
+        || bytes.starts_with(b"II\x2a\x00") || bytes.starts_with(b"MM\x00\x2a")) {
+        fail CaptureError { message: "OCR needs a PNG, JPEG, BMP or TIFF screenshot." }
+    }
+    let .Some(exe) = tesseract() else {
+        fail CaptureError { message: "Install Tesseract OCR or set BLOOD_TESSERACT to its executable." }
+    }
+    recognize(exe, bytes) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail CaptureError { message: "OCR timed out after 45 seconds." },
+        std.sys.IoError { kind, .. } => fail CaptureError { message: "Could not run Tesseract ($kind)." },
+        e => fail e
+    }
+}

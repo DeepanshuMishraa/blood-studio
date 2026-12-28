@@ -1,0 +1,137 @@
+namespace webcapture
+
+priv const MAX_REPLY: u64 = 256 * 1024 * 1024
+
+priv linear struct Browser {
+    fd: std.os.Fd
+    buffer: std.bytes.Bytes
+    deadline: u64
+    seq: u64 = 0
+    session: str = ""
+}
+
+priv fn check_time(deadline: u64) needs { std.sys.Clock } fails { std.sys.IoError } {
+    if std.sys.Clock.now() >= deadline { fail std.sys.io(.TimedOut, "Chromium") }
+}
+
+priv fn send(fd: std.os.Fd, data: std.bytes.Bytes, deadline: u64) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let pos: u64 = 0
+    while pos < data.len() {
+        check_time(deadline)?
+        let n = std.sys.Net.send_from(fd, data, pos) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(4))
+                continue
+            },
+            e => fail e
+        }
+        if n == 0 { fail std.sys.io(.BrokenPipe, "Chromium") }
+        pos += n
+    }
+}
+
+priv fn receive(fd: std.os.Fd, mut buf: std.bytes.Bytes, count: u64, deadline: u64) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    while buf.len() < count {
+        check_time(deadline)?
+        let want = std.num.min(count - buf.len(), 256 * 1024)
+        let n = std.sys.Net.recv_upto(fd, mut buf, want) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(4))
+                continue
+            },
+            e => fail e
+        }
+        if n == 0 { fail std.sys.io(.UnexpectedEof, "Chromium") }
+    }
+}
+
+priv fn random_bytes(count: u64) -> Vec<u8> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Random.bytes(count) catch { e => fail std.sys.io_of(e.code, "WebSocket") }
+}
+
+priv fn upgrade(fd: std.os.Fd, port: u16, path: str, deadline: u64) needs { std.sys.Host } fails { std.sys.IoError, CaptureError } {
+    let key = std.enc.base64_str(random_bytes(16)?, .Standard)
+    let req = std.bytes.Bytes.new()
+    req.push_str("GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n")
+    req.push_str("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n")
+    send(fd, req, deadline)?
+    let headers = std.bytes.Bytes.new()
+    while !headers.view_of().ends_with("\r\n\r\n") {
+        if headers.len() >= 8192 { fail CaptureError { message: "Invalid browser handshake." } }
+        let next = headers.len() + 1
+        receive(fd, mut headers, next, deadline)?
+    }
+    let expected = std.enc.base64_str(std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), .Standard)
+    let text = headers.to_str() ?? ""
+    if !text.starts_with("HTTP/1.1 101 ") || !text.contains("\r\nSec-WebSocket-Accept: $expected\r\n") {
+        fail CaptureError { message: "Chromium refused the DevTools connection." }
+    }
+}
+
+priv fn frame(fd: std.os.Fd, opcode: u8, data: [u8], deadline: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let msg = std.bytes.Bytes.with_capacity(data.len() + 14)
+    msg.push_byte(128 | opcode)
+    if data.len() < 126 {
+        msg.push_byte(128 | data.len().to_u8())
+    } else if data.len() <= 65535 {
+        msg.push_byte(254)
+        msg.push_u16_be(data.len().to_u16())
+    } else {
+        msg.push_byte(255)
+        msg.push_u64_be(data.len())
+    }
+    let key = random_bytes(4)?
+    msg.push_bytes(key)
+    for i in 0..data.len() { msg.push_byte(data[i] ^ key[i % 4]) }
+    send(fd, msg, deadline)?
+}
+
+priv fn reply(fd: std.os.Fd, mut buf: std.bytes.Bytes, deadline: u64) needs { std.sys.Host } fails { std.sys.IoError, CaptureError } {
+    buf.clear()
+    let fragmented = false
+    loop {
+        let hdr = std.bytes.Bytes.new()
+        receive(fd, mut hdr, 2, deadline)?
+        let first = hdr.view_of()[0]
+        let size = hdr.view_of()[1]
+        let opcode = first & 15
+        let last = first & 128 != 0
+        if first & 112 != 0 || size >= 128 || (opcode >= 8 && (!last || size > 125)) {
+            fail CaptureError { message: "Invalid DevTools frame." }
+        }
+        let count = size.to_u64()
+        if size >= 126 {
+            let end: u64 = if size == 126 { 4 } else { 10 }
+            receive(fd, mut hdr, end, deadline)?
+            count = 0
+            for b in hdr.view_of()[2..] { count = (count << 8) | b.to_u64() }
+        }
+        if opcode == 9 || opcode == 10 {
+            receive(fd, mut hdr, count + 2, deadline)?
+            if opcode == 9 { frame(fd, 10, hdr.view_of()[2..], deadline)? }
+            continue
+        }
+        if opcode == 8 { fail std.sys.io(.UnexpectedEof, "Chromium") }
+        if !(opcode == 1 && !fragmented || opcode == 0 && fragmented) || count > MAX_REPLY - buf.len() {
+            fail CaptureError { message: "Invalid or oversized DevTools reply." }
+        }
+        let end = buf.len() + count
+        receive(fd, mut buf, end, deadline)?
+        if last { break }
+        fragmented = true
+    }
+}
+
+priv fn close_browser(move browser: Browser) needs { std.sys.Host } fails { std.sys.IoError } {
+    let Browser { fd, .. } = move browser
+    defer std.sys.Net.close_quiet(move fd)
+    frame(fd, 1, r#"{"id":0,"method":"Browser.close"}"#, std.sys.Clock.now() + 250_000_000)?
+}
+
+priv fn connect(port: u16, path: str, deadline: u64) -> Browser needs { std.sys.Host } fails { std.sys.IoError, CaptureError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    upgrade(fd, port, path, deadline)?
+    Browser { fd, buffer: std.bytes.Bytes.new(), deadline }
+}

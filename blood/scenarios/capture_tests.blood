@@ -1,0 +1,67 @@
+namespace scenarios
+
+priv fn pointer(argv: Vec<str>) needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command("xdotool")
+    cmd.args = argv.clone()
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { assert false; return }
+    assert out.status == .Code(0)
+    std.sys.Clock.sleep(std.time.millis(140))
+}
+
+@tag("capture")
+test "isolated X11 screenshot and paused recording survive the real helper protocol" {
+    provide { std.sys.Host } {
+        let .Some(display) = std.sys.Env.var_non_empty("STUDIO_TEST_XVFB") else { return }
+        assert std.sys.Env.var("DISPLAY") == .Some(display)
+        assert std.sys.Env.var_non_empty("CUE_HELPER") is .Some
+        let root = std.r#test.TempDir.with_prefix("studio-capture")?
+        defer root.close_quiet()
+        let devices = media.list_devices()?
+        assert devices.displays.len() == 1
+        let d = devices.displays[0]
+        assert d.width == 640.0 && d.height == 360.0
+        let target = media.Target.Area { display: d.id, x: 10.0, y: 20.0, w: 320.0, h: 202.0 }
+        let dir = root.join("shot with spaces")?
+        std.sys.Fs.make_dir_all(dir)?
+        let service = media.ShotService.new()
+        defer media.ShotService.close(move service)
+        service.warm_screenshots()
+        let file = core.screenshot_file(dir)
+        let (w, h) = service.screenshot(target, file)?
+        assert w == 320 && h == 202
+        let .Some(image) = gfx.Pixmap.open(file) else { assert false; return }
+        assert image.w == w && image.h == h
+        let shot = core.import_screenshot(dir, w, h, target.framing())?
+        assert shot == core.load(dir)?
+        let another = root.join("full.png")?
+        assert service.screenshot(.Display(0), another)? == (640, 360)
+        let rec = root.join("rec")?
+        std.sys.Fs.make_dir_all(rec)?
+        let r = media.Recording.start(target, rec, media.RecordOptions { fps: 30 })?
+        pointer(["mousemove", "30", "60"])
+        pointer(["mousedown", "1"])
+        pointer(["mouseup", "1"])
+        let paused = try r.pause()
+        std.sys.Clock.sleep(std.time.millis(900))
+        let resumed = try r.resume()
+        std.sys.Clock.sleep(std.time.millis(300))
+        pointer(["mousemove", "110", "120"])
+        let path = media.Recording.stop(move r)?
+        assert paused.is_ok() && resumed.is_ok() && path == rec
+        let probe = media.probe(core.screen_video(rec))?
+        assert probe.width == w && probe.height == h && probe.fps == 30.0
+        assert probe.duration > 0.5 && probe.duration < 1.6
+        let data = std.sys.Fs.read(core.cursor_file(rec))?
+        let log = std.json.decode_bytes<cue.CursorLog>(data)?
+        let clicked = false
+        let released = false
+        for e in log.events {
+            assert e.t >= 0.0 && e.t <= probe.duration
+            if e.k is .Down && e.x == 20.0 && e.y == 40.0 { clicked = true }
+            if e.k is .Up && clicked { released = true }
+        }
+        assert clicked && released
+        let .Some(frame) = media.frame_at(core.screen_video(rec), 0.1, w, h) else { assert false; return }
+        assert frame.len() == w.to_u64() * h.to_u64() * 4
+    }
+}

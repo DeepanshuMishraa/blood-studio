@@ -1,0 +1,71 @@
+namespace webcapture
+
+priv fn call(mut browser: Browser, method: str, params: str) -> std.json.Cursor from { browser } needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, CaptureError } {
+    browser.seq += 1
+    let session = if browser.session.is_empty() { "" } else { ",\"sessionId\":${std.json.encode(browser.session)}" }
+    let request = "{\"id\":${browser.seq},\"method\":\"$method\",\"params\":$params$session}"
+    frame(browser.fd, 1, request, browser.deadline)?
+    loop {
+        reply(browser.fd, mut browser.buffer, browser.deadline)?
+        let root = std.json.Cursor.new(browser.buffer)
+        let .Some(id) = root.get_field("id")? else { continue }
+        if id.as_u64()? != browser.seq { continue }
+        if root.get_field("error")?.is_some() {
+            fail CaptureError { message: "Chromium could not complete $method." }
+        }
+        break root.field("result")?
+    }
+}
+
+priv fn navigate(mut browser: Browser, page: Page) -> u64 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, CaptureError } {
+    let _ = call(mut browser, "Browser.setDownloadBehavior", r#"{"behavior":"deny"}"#)?
+    let target = call(mut browser, "Target.createTarget", r#"{"url":"about:blank"}"#)?.field("targetId")?.as_str()?
+    let attach = "{\"targetId\":${std.json.encode(target)},\"flatten\":true}"
+    let session = call(mut browser, "Target.attachToTarget", attach)?.field("sessionId")?.as_str()?
+    browser.session = session
+    let viewport = "{\"width\":${page.width},\"height\":${page.height},\"mobile\":false,\"deviceScaleFactor\":1}"
+    let _ = call(mut browser, "Emulation.setDeviceMetricsOverride", viewport)?
+    let scheme = if page.dark { "dark" } else { "light" }
+    let media = "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"$scheme\"}]}"
+    let _ = call(mut browser, "Emulation.setEmulatedMedia", media)?
+    let nav = call(mut browser, "Page.navigate", "{\"url\":${std.json.encode(page.url)}}")?
+    if nav.get_field("errorText")?.is_some() || nav.get_field("loaderId")?.is_none() {
+        fail CaptureError { message: "The page failed to load. Check the address and your connection." }
+    }
+    let loader = nav.field("loaderId")?.as_str()?
+    let id = loop {
+        let tree = call(mut browser, "Page.getFrameTree", "{}")?.field("frameTree")?.field("frame")?
+        if tree.field("loaderId")?.as_str()? == loader {
+            if tree.get_field("unreachableUrl")?.is_some() {
+                fail CaptureError { message: "The page could not be reached." }
+            }
+            break tree.field("id")?.as_str()?
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let world = "{\"frameId\":${std.json.encode(id)},\"worldName\":\"studio-capture\"}"
+    call(mut browser, "Page.createIsolatedWorld", world)?.field("executionContextId")?.as_u64()?
+}
+
+priv fn capture(mut browser: Browser, page: Page) -> Vec<u8> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, CaptureError } {
+    let context = navigate(mut browser, page)?
+    let expression = std.json.encode(prepare(page))
+    let params = "{\"contextId\":$context,\"expression\":$expression,\"awaitPromise\":true,\"returnByValue\":true}"
+    let result = call(mut browser, "Runtime.evaluate", params)?
+    if result.get_field("exceptionDetails")?.is_some() {
+        fail CaptureError { message: "Chromium could not prepare the page for capture." }
+    }
+    let measured = result.field("result")?.field("value")?.as_u64()?
+    let height = if page.full { std.num.clamp(measured, page.height.to_u64(), MAX_HEIGHT.to_u64()) } else { page.height.to_u64() }
+    let clip = "{\"x\":0,\"y\":0,\"width\":${page.width},\"height\":$height,\"scale\":1}"
+    let options = "{\"format\":\"png\",\"captureBeyondViewport\":true,\"fromSurface\":true,\"clip\":$clip}"
+    let image = call(mut browser, "Page.captureScreenshot", options)?.field("data")?.as_str_raw()?
+    let png = std.enc.base64_decode_vec(image, .Standard) catch {
+        _ => fail CaptureError { message: "Chromium returned an invalid screenshot." }
+    }
+    if png.len() < 24 || !png.view_of().starts_with(b"\x89PNG\r\n\x1a\n")
+        || std.bytes.load_u32_be(png, 16) != page.width || std.bytes.load_u32_be(png, 20) != height {
+        fail CaptureError { message: "Chromium did not render the requested PNG dimensions." }
+    }
+    png
+}

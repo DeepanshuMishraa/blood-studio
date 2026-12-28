@@ -1,0 +1,9 @@
+Package {
+    name: "scenarios"
+    deps: [
+        Dep { name: "cue" }
+        Dep { name: "core" }
+        Dep { name: "media" }
+        Dep { name: "gfx" }
+    ]
+}

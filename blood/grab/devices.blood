@@ -1,0 +1,66 @@
+namespace grab
+
+@derive(std.Json, Eq, Show)
+struct Device { id: str, name: str }
+
+struct Inputs {
+    cameras: Vec<Device> = []
+    mics: Vec<Device> = []
+}
+
+@derive(std.Json)
+struct PulseSource {
+    name: str
+    description: str = ""
+}
+
+fn pulse_inputs(data: str) -> Vec<Device> {
+    let list: Vec<Device> = []
+    let .Ok(sources) = try std.json.decode<Vec<PulseSource>>(data) else { return list }
+    for src in sources {
+        if src.name == "" || src.name.ends_with(".monitor") { continue }
+        let name = if src.description == "" { src.name.clone() } else { src.description.clone() }
+        list.push(Device { id: src.name.clone(), name })
+    }
+    list
+}
+
+fn directshow_inputs(data: str) -> Inputs {
+    let devices = Inputs {}
+    for line in data.lines() {
+        let parts = line.split("\"")
+        if parts.len() != 3 || parts[1] == "" { continue }
+        let dev = Device { name: parts[1].clone(), id: parts[1].clone() }
+        match parts[2].trim() {
+            "(audio)" => devices.mics.push(move dev)
+            "(video)" => devices.cameras.push(move dev)
+            _ => {}
+        }
+    }
+    devices
+}
+
+fn inputs() -> Inputs needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("ffmpeg")
+        args(mut cmd, ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+        cmd.timeout_ns = 5000000000
+        let .Ok(result) = try std.sys.Process.run_status(cmd) else { return Inputs {} }
+        return directshow_inputs(result.stderr)
+    }
+    let devices = Inputs {}
+    let cmd = std.sys.command("pactl")
+    args(mut cmd, ["-f", "json", "list", "sources"])
+    cmd.timeout_ns = 2000000000
+    if (try run(cmd)) is .Ok(data) { devices.mics = pulse_inputs(data) }
+    let root = "/sys/class/video4linux"
+    for item in std.sys.Fs.list(root) ?? [] {
+        if !item.name.starts_with("video") { continue }
+        let id = "/dev/${item.name}"
+        let index = std.sys.Fs.read_text("$root/${item.name}/index") ?? "0"
+        if index.trim() != "0" || !(std.sys.Fs.exists(id) ?? false) { continue }
+        let name = std.sys.Fs.read_text("$root/${item.name}/name") ?? id.clone()
+        devices.cameras.push(Device { id, name: name.trim() })
+    }
+    devices
+}

@@ -1,0 +1,181 @@
+namespace grab
+
+struct Options {
+    fps: u32
+    mic: Option<str>
+    camera: Option<str>
+    system: bool
+}
+
+fn options(argv: Vec<str>) -> Options fails { CaptureError } {
+    let rate = flag(argv, "--fps") ?? "60"
+    let fps = try { std.num.parse_u32(rate)? } catch { _ => fail invalid("Invalid recording frame rate.") }
+    if fps < 1 || fps > 240 { fail invalid("Frame rate must be between 1 and 240.") }
+    Options { fps, mic: flag(argv, "--mic"), camera: flag(argv, "--camera"), system: enabled(argv, "--system-audio") }
+}
+
+fn sound(mut cmd: std.sys.Command, windows: bool, id: str) {
+    let driver = if windows { "dshow" } else { "pulse" }
+    let input = if windows { "audio=$id" } else { id.clone() }
+    args(mut cmd, ["-thread_queue_size", "512", "-f", driver, "-i", input])
+}
+
+fn encoder(mut cmd: std.sys.Command) {
+    args(mut cmd, ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                   "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "16"])
+}
+
+fn segment_command(src: Source, opts: Options, dir: str, index: u32, mouse: bool) -> std.sys.Command {
+    let cmd = src.command(opts.fps, mouse)
+    let audio = 0u32
+    if opts.system {
+        sound(mut cmd, src.windows, if src.windows { "virtual-audio-capturer" } else { "@DEFAULT_MONITOR@" })
+        audio += 1
+    }
+    if opts.mic is .Some(mic) {
+        sound(mut cmd, src.windows, mic)
+        audio += 1
+    }
+    if opts.camera is .Some(cam) {
+        let driver = if src.windows { "dshow" } else { "v4l2" }
+        let device = if src.windows { "video=$cam" } else { cam.clone() }
+        args(mut cmd, ["-thread_queue_size", "16", "-f", driver, "-i", device])
+    }
+    args(mut cmd, ["-progress", "pipe:1", "-stats_period", "86400", "-map", "0:v:0"])
+    for i in 0..audio { args(mut cmd, ["-map", "${i + 1}:a:0"]) }
+    if audio > 0 { args(mut cmd, ["-c:a", "aac", "-ar", "48000", "-b:a", "192k"]) }
+    encoder(mut cmd)
+    std.sys.arg(mut cmd, "file:$dir/screen-$index.mp4")
+    if opts.camera is .Some {
+        args(mut cmd, ["-map", "${audio + 1}:v:0"])
+        encoder(mut cmd)
+        std.sys.arg(mut cmd, "file:$dir/camera-$index.mp4")
+    }
+    cmd
+}
+
+fn begin(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { CaptureError } {
+    let pipes = std.sys.SpawnOptions.piped()
+    pipes.stderr = .MergeStdout
+    let child = try { std.sys.spawn_io(cmd, pipes)? } catch { _ => fail invalid("Cannot start FFmpeg. Check the installation and capture permissions.") }
+    let data = std.bytes.Bytes.new()
+    loop {
+        let n = try { child.read_stdout_within(mut data, 15000000000)? } catch {
+            _ => { child.abort(); fail invalid("Timed out starting the capture stream.") }
+        }
+        let text = data.to_str() ?? "The capture device returned invalid text."
+        if text.contains("frame=") { return move child }
+        if n == 0 || data.len() > 32768 {
+            child.abort()
+            fail invalid(if text == "" { "Capture stream failed to start." } else { text.trim() })
+        }
+    }
+}
+
+fn finish(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fails { CaptureError } {
+    let sent = try child.write_all("q\n")
+    child.close_stdin()
+    let done = try { child.wait_within(15000000000)? } catch {
+        e => { child.abort(); fail invalid("Cannot wait for the encoder: ${e.kind.message()}") }
+    }
+    if done is .None {
+        child.abort()
+        fail invalid("Encoder did not finish; the partial recording was kept.")
+    }
+    let out = try { child.close()? } catch { _ => fail invalid("Could not close the capture file.") }
+    if sent is .Err || !out.status.eq(.Code { code: 0 }) { fail invalid("Recording ended early: ${out.stdout.trim()}") }
+    let frames = 0u64
+    for row in out.stdout.lines() {
+        if (try row.strip_prefix("frame=")) is .Ok(num) { frames = std.num.parse_u64(num.trim()) ?? frames }
+    }
+    frames
+}
+
+fn manifest(track: str, count: u32) -> str {
+    let data = "ffconcat version 1.0\n"
+    for i in 0..count { data.push("file $track-$i.mp4\n") }
+    data
+}
+
+fn assemble(dir: str, track: str, count: u32) needs { std.sys.Process, std.sys.Fs } fails { CaptureError, std.sys.IoError } {
+    if count == 1 { return }
+    let list = "$dir/$track.ffconcat"
+    std.sys.write_text(list, manifest(track, count))?
+    let cmd = std.sys.command("ffmpeg")
+    args(mut cmd, ["-hide_banner", "-v", "error", "-nostdin", "-n", "-f", "concat", "-safe", "1",
+                   "-i", "file:$list", "-map", "0", "-c", "copy", "file:$dir/$track-joined.mp4"])
+    let _ = run(cmd)?
+}
+
+fn publish(dir: str, out: str, track: str, count: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let suffix = if count == 1 { "0" } else { "joined" }
+    std.sys.Fs.rename("$dir/$track-$suffix.mp4", "$out/$track.mp4")?
+}
+
+fn capture_segments(src: Source, opts: Options, dir: str, bounds: desktop.Display, mut tracker: Option<desktop.Tracker>) -> u32
+    needs { std.sys.Host, desktop.Native } fails { CaptureError } {
+    let input = std.bytes.Bytes.new()
+    let count = 0u32
+    let elapsed = 0.0f64
+    loop {
+        let child = begin(segment_command(src, opts, dir, count, tracker is .None))?
+        let start = std.sys.Clock.now()
+        let next = try {
+            if count == 0 {
+                emit("{\"event\":\"started\",\"width\":${bounds.width.to_u32()},\"height\":${bounds.height.to_u32()}}")?
+            } else { emit("{\"event\":\"resumed\"}")? }
+            loop {
+                let t = elapsed + (std.sys.Clock.now() - start).to_f64() / 1e9
+                desktop.sample(mut tracker, t)
+                if input.is_empty() && !desktop.stdin_ready(8) {
+                    if (try child.try_wait()) is .Ok(.None) { continue }
+                    break "stop"
+                }
+                let control = line(mut input)? ?? "stop"
+                if control == "pause" || control == "stop" { break control }
+            }
+        } catch { e => { std.sys.Stdio.eprintln(e.message); "stop" } }
+        let duration = (std.sys.Clock.now() - start).to_f64() / 1e9
+        let frames = finish(move child)?
+        elapsed += if frames > 0 { frames.to_f64() / opts.fps.to_f64() } else { duration }
+        count += 1
+        if next == "stop" { break }
+        emit("{\"event\":\"paused\"}")?
+        let action = loop {
+            let control = line(mut input)? ?? "stop"
+            if control == "resume" || control == "stop" { break control }
+        }
+        if action == "stop" { break }
+    }
+    count
+}
+
+fn check_folder(out: str) needs { std.sys.Fs } fails { CaptureError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out)?
+    if std.sys.Fs.exists("$out/screen.mp4")? || std.sys.Fs.exists("$out/camera.mp4")? || std.sys.Fs.exists("$out/cursor.json")? {
+        fail invalid("Choose an empty recording folder to protect the existing capture.")
+    }
+}
+
+fn record(src: Source, opts: Options, out: str) needs { std.sys.Host, desktop.Native } fails { CaptureError, std.sys.IoError } {
+    check_folder(out)?
+    let .Some(bounds) = src.bounds else { fail invalid("Missing display bounds.") }
+    let dir = "$out/.recording-${std.sys.Process.pid()}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    let tracker = desktop.Tracker.open(bounds)
+    let result = try capture_segments(src, opts, dir, bounds, mut tracker)
+    let n = desktop.event_count(tracker)
+    let events = desktop.finish(move tracker)
+    let count = match result { .Ok(n) => n, .Err(e) => fail e }
+    assemble(dir, "screen", count)?
+    if opts.camera is .Some { assemble(dir, "camera", count)? }
+    publish(dir, out, "screen", count)?
+    if opts.camera is .Some { publish(dir, out, "camera", count)? }
+    let pw = bounds.width / bounds.scale
+    let ph = bounds.height / bounds.scale
+    let cam = opts.camera is .Some
+    let log = "{\"meta\":{\"points_w\":$pw,\"points_h\":$ph,\"camera_offset\":0,\"has_camera\":$cam},\"events\":$events}"
+    std.sys.Fs.write_atomic("$out/cursor.json", log)?
+    std.sys.Fs.remove_tree(dir)?
+    emit("{\"event\":\"stopped\",\"dir\":${std.json.encode(out)},\"events\":$n}")?
+}

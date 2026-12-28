@@ -1,0 +1,109 @@
+namespace portal
+
+priv const NULL_STATE: u32 = 1
+priv const PAUSED: u32 = 3
+priv const PLAYING: u32 = 4
+priv const TIMEOUT_NS: u64 = 10000000000
+priv const EOS_OR_ERROR: u32 = 3
+
+priv linear struct Pipeline {
+    priv lib: u64
+    priv handle: u64
+    priv unref: u64
+    priv set_state: u64
+}
+
+priv fn description(source: str, target: Target, fps: u32, output: i32) -> str {
+    let plan = "$source ! videoconvert"
+    if target is .Area { left, top, size } {
+        plan.push(" ! videocrop left=$left top=$top right=-1 bottom=-1 ! video/x-raw,width=${size.width},height=${size.height} ! videoconvert")
+    }
+    if fps == 0 {
+        plan.push(" ! video/x-raw,format=RGB ! pngenc name=encoder snapshot=true")
+    } else {
+        plan.push(" ! videorate ! video/x-raw,format=Y444,framerate=$fps/1 ! x264enc name=encoder tune=zerolatency speed-preset=veryfast pass=qual quantizer=19 key-int-max=${fps * 2} ! mp4mux")
+    }
+    plan.push(" ! fdsink fd=$output sync=false")
+    plan
+}
+
+priv fn dispose(move p: Pipeline) needs { Native } {
+    let Pipeline { lib, set_state, handle, unref } = move p
+    if std.os.target() is .Linux {
+        let _ = Native.set_state(set_state, handle, NULL_STATE)
+        Native.release(unref, handle)
+        let _ = Native.unload(lib)
+    }
+}
+
+priv fn change(p: Pipeline, state: u32) needs { Native } fails { Error } {
+    if Native.set_state(p.set_state, p.handle, state) == 0 {
+        fail Error { message: "GStreamer could not change the screen capture state. Check the output path and PipeWire connection." }
+    }
+    let actual: u32 = 0
+    let result = Native.get_state(symbol(p.lib, c"gst_element_get_state")?, p.handle, mut actual, 0, TIMEOUT_NS)
+    if result == 0 || result == 2 || actual != state {
+        fail Error { message: "Screen capture stalled. Check the selected source, crop and PipeWire connection." }
+    }
+}
+
+priv fn pipeline(plan: str) -> Pipeline needs { Native } fails { Error } {
+    let lib = library(c"libgstreamer-1.0.so.0")?
+    errdefer { let _ = Native.unload(lib) }
+    let unref = symbol(lib, c"gst_object_unref")?
+    let set_state = symbol(lib, c"gst_element_set_state")?
+    if Native.init(symbol(lib, c"gst_init_check")?, 0, 0, 0) == 0 {
+        fail Error { message: "Could not initialize GStreamer." }
+    }
+    let handle = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(plan) catch { _ => fail Error { message: "Invalid GStreamer pipeline." } }
+        Native.parse(symbol(lib, c"gst_parse_launch_full")?, text, 0, 1, 0)
+    }
+    if handle == 0 {
+        fail Error { message: "Could not build the Wayland pipeline. Install GStreamer’s PipeWire, base, good and ugly (x264) plugins." }
+    }
+    Pipeline { lib, handle, unref, set_state }
+}
+
+priv fn dimensions(p: Pipeline) -> Size needs { Native } fails { Error } {
+    let encoder = Native.named(symbol(p.lib, c"gst_bin_get_by_name")?, p.handle, c"encoder")
+    if encoder == 0 { fail Error { message: "The screen encoder is unavailable." } }
+    defer Native.release(p.unref, encoder)
+    let pad = Native.named(symbol(p.lib, c"gst_element_get_static_pad")?, encoder, c"sink")
+    if pad == 0 { fail Error { message: "The screen encoder has no input." } }
+    defer Native.release(p.unref, pad)
+    let release = symbol(p.lib, c"gst_caps_unref")?
+    let caps = Native.get(symbol(p.lib, c"gst_pad_get_current_caps")?, pad)
+    if caps == 0 { fail Error { message: "No frames arrived from the selected source." } }
+    defer Native.release(release, caps)
+    let format = Native.structure(symbol(p.lib, c"gst_caps_get_structure")?, caps, 0)
+    let field = symbol(p.lib, c"gst_structure_get_int")?
+    let width: i32 = 0
+    let height: i32 = 0
+    if format == 0 || Native.field(field, format, c"width", mut width) == 0 ||
+        Native.field(field, format, c"height", mut height) == 0 || width <= 0 || height <= 0 {
+        fail Error { message: "The desktop returned an invalid frame size." }
+    }
+    Size { width: width.to_u32(), height: height.to_u32() }
+}
+
+priv fn finish(p: Pipeline, video: bool, paused: bool) needs { Native } fails { Error } {
+    let bus = Native.get(symbol(p.lib, c"gst_element_get_bus")?, p.handle)
+    if bus == 0 { fail Error { message: "No GStreamer event bus." } }
+    defer Native.release(p.unref, bus)
+    if video {
+        let send = symbol(p.lib, c"gst_element_send_event")?
+        let eos = Native.create(symbol(p.lib, c"gst_event_new_eos")?)
+        if Native.send(send, p.handle, eos) == 0 {
+            fail Error { message: "Could not finish the recording." }
+        }
+        if paused { change(p, PLAYING)? }
+    }
+    let release = symbol(p.lib, c"gst_message_unref")?
+    let message = Native.pop(symbol(p.lib, c"gst_bus_timed_pop_filtered")?, bus, TIMEOUT_NS, EOS_OR_ERROR)
+    if message == 0 { fail Error { message: "Timed out waiting for GStreamer to finish writing." } }
+    defer Native.release(release, message)
+    if Native.has_name(symbol(p.lib, c"gst_message_has_name")?, message, c"GstMessageError") != 0 {
+        fail Error { message: "GStreamer could not write the capture. Check the selected source and available disk space." }
+    }
+}

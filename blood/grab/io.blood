@@ -1,0 +1,80 @@
+namespace grab
+
+fn emit(event: str) needs { std.sys.Stdio } fails { CaptureError } {
+    try { std.sys.Stdio.write_out("$event\n")? } catch { _ => fail invalid("Capture client disconnected.") }
+}
+
+fn report(id: u64, message: str) needs { std.sys.Stdio } {
+    if (try emit("{\"id\":$id,\"event\":\"error\",\"message\":${std.json.encode(message)}}")) is .Err {
+        std.sys.Stdio.eprintln(message)
+    }
+}
+
+fn line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { CaptureError } {
+    let i: u64 = 0
+    loop {
+        while i < input.len() {
+            if i >= 65536 { fail invalid("Request exceeds 64 KiB.") }
+            if input.byte(i) == 10 {
+                let text = try { std.bytes.to_str(input.view_of()[0..i])? } catch { _ => fail invalid("Expected UTF-8.") }
+                input.consume(i + 1)
+                return .Some(text.trim())
+            }
+            i += 1
+        }
+        let n = try { std.sys.Stdio.read_in(mut input)? } catch { _ => fail invalid("Could not read capture request.") }
+        if n == 0 { return .None }
+    }
+}
+
+fn run(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { CaptureError } {
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e => fail invalid("Could not run ${cmd.program}: ${e.kind.message()}") }
+    if !out.status.eq(.Code { code: 0 }) {
+        let reason = out.stderr.trim()
+        fail invalid(if reason == "" { "${cmd.program} exited with ${out.status}." } else { reason })
+    }
+    out.stdout
+}
+
+@derive(Copy, std.Json)
+struct Dimensions { width: u32, height: u32 }
+
+@derive(std.Json)
+struct Probe { streams: Vec<Dimensions> }
+
+fn dimensions(path: str) -> Dimensions needs { std.sys.Process } fails { CaptureError } {
+    let cmd = std.sys.command("ffprobe")
+    cmd.timeout_ns = 10000000000
+    args(mut cmd, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", "-i", "file:$path"])
+    let data = run(cmd)?
+    let probe = try { std.json.decode<Probe>(data)? } catch { _ => fail invalid("Invalid capture metadata.") }
+    if probe.streams.len() == 0 { fail invalid("No video in capture.") }
+    probe.streams[0]
+}
+
+fn shot(source: Source, out: str) -> Dimensions needs { std.sys.Process } fails { CaptureError } {
+    if out == "" { fail invalid("Screenshot needs an output path.") }
+    let cmd = source.command(60, false)
+    cmd.timeout_ns = 15000000000
+    args(mut cmd, ["-frames:v", "1", "-c:v", "png", "-threads", "1", "-f", "image2", "-update", "1", "file:$out"])
+    let _ = run(cmd)?
+    dimensions(out)?
+}
+
+fn flag(argv: Vec<str>, name: str) -> Option<str> {
+    for i in 0..argv.len() {
+        if argv[i] == name && i + 1 < argv.len() { return .Some(argv[i + 1].clone()) }
+    }
+    .None
+}
+
+fn enabled(argv: Vec<str>, name: str) -> bool {
+    for word in argv { if word == name { return true } }
+    false
+}
+
+fn required(argv: Vec<str>, key: str) -> str fails { CaptureError } {
+    let .Some(s) = flag(argv, key) else { fail invalid("Missing $key.") }
+    if s == "" { fail invalid("Missing $key value.") }
+    s
+}
