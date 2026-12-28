@@ -1,0 +1,92 @@
+namespace actions
+
+priv const LETTERS: [u32; 26] = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
+    45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+]
+priv const NUMBERS: [u32; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25]
+priv const FUNCTIONS: [u32; 20] = [
+    122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
+    103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+]
+
+priv fn code(os: std.os.Os, carbon: u32, vk: u32, keysym: u32) -> Option<u32> {
+    match os {
+        .MacOs => .Some(carbon)
+        .Windows => .Some(vk)
+        .Linux => .Some(keysym)
+        _ => .None
+    }
+}
+
+priv fn key_code(os: std.os.Os, key: str) -> Option<u32> {
+    if key.len() == 1 {
+        let ch = key.byte(0)
+        if std.text.is_ascii_upper(ch) {
+            return code(os, LETTERS[(ch - 'A').to_u64()], ch.to_u32(), ch.to_u32() + 32)
+        }
+        if std.text.is_ascii_digit(ch) {
+            return code(os, NUMBERS[(ch - '0').to_u64()], ch.to_u32(), ch.to_u32())
+        }
+    }
+    if key.starts_with("F") {
+        let n = std.num.parse_u64(key[1..]) ?? 0
+        if n >= 1 && n <= 20 { return code(os, FUNCTIONS[n - 1], 0x6f + n.to_u32(), 0xffbd + n.to_u32()) }
+    }
+    match key {
+        "Space" => code(os, 49, 32, 32)
+        "Left" => code(os, 123, 37, 0xff51)
+        "Right" => code(os, 124, 39, 0xff53)
+        "Up" => code(os, 126, 38, 0xff52)
+        "Down" => code(os, 125, 40, 0xff54)
+        "Backspace" => code(os, 51, 8, 0xff08)
+        "Delete" => code(os, 117, 46, 0xffff)
+        "Enter" => code(os, 36, 13, 0xff0d)
+        "Tab" => code(os, 48, 9, 0xff09)
+        "Escape" => code(os, 53, 27, 0xff1b)
+        "Home" => code(os, 115, 36, 0xff50)
+        "End" => code(os, 119, 35, 0xff57)
+        "PageUp" => code(os, 116, 33, 0xff55)
+        "PageDown" => code(os, 121, 34, 0xff56)
+        "=" => code(os, 24, 0xbb, 61)
+        "-" => code(os, 27, 0xbd, 45)
+        "[" => code(os, 33, 0xdb, 91)
+        "]" => code(os, 30, 0xdd, 93)
+        "\\" => code(os, 42, 0xdc, 92)
+        ";" => code(os, 41, 0xba, 59)
+        "'" => code(os, 39, 0xde, 39)
+        "," => code(os, 43, 0xbc, 44)
+        "." => code(os, 47, 0xbe, 46)
+        "/" => code(os, 44, 0xbf, 47)
+        "`" => code(os, 50, 0xc0, 96)
+        _ => .None
+    }
+}
+
+priv fn mask(sc: core.Shortcut, ctrl: u32, alt: u32, shift: u32, cmd: u32) -> u32 {
+    let flags: u32 = 0
+    if sc.mods.ctrl { flags |= ctrl }
+    if sc.mods.alt { flags |= alt }
+    if sc.mods.shift { flags |= shift }
+    if sc.mods.cmd { flags |= cmd }
+    flags
+}
+
+priv fn modifiers(os: std.os.Os, sc: core.Shortcut) -> u32 {
+    match os {
+        .MacOs => mask(sc, 4096, 2048, 512, 256)
+        .Windows => mask(sc, 2, 1, 4, 8)
+        .Linux => mask(sc, 4, 8, 1, 64)
+        _ => 0
+    }
+}
+
+priv fn accelerator(os: std.os.Os, sc: core.Shortcut) -> str {
+    let out = ""
+    if sc.mods.ctrl { out.push("Ctrl+") }
+    if sc.mods.alt { out.push("Alt+") }
+    if sc.mods.shift { out.push("Shift+") }
+    if sc.mods.cmd { out.push(if os is .Windows { "Win+" } else { "Super+" }) }
+    out.push(sc.key)
+    out
+}

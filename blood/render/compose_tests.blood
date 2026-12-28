@@ -1,0 +1,186 @@
+namespace render
+
+priv fn sample(pm: gfx.Pixmap, x: u32, y: u32) -> cue.Rgb fails { NotFound } {
+    let c = pm.pixel(x, y).get()?
+    cue.Rgb { r: c.r, g: c.g, b: c.b }
+}
+
+priv fn test_frame(p: cue.Project, screen: gfx.Pixmap, size: (u32, u32), scene: cue.Scene) -> gfx.Pixmap
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { NotFound } {
+    let r = Renderer.new(gfx.Resources.new())
+    defer Renderer.release(move r)
+    r.compose(p, size, Inputs { screen: .Some(screen) }, scene).get()?
+}
+
+priv fn edge_project() -> cue.Project {
+    let p = demo_project()
+    p.appearance.background.padding = 0.0
+    p.appearance.border.radius = 0.0
+    p.appearance.shadow.opacity = 0.0
+    p
+}
+
+test "screen_content_appears_inside_padding_and_background_outside" {
+    let p = demo_project()
+    p.appearance.background.fill = .Color(cue.rgb(0x0a141e))
+    p.appearance.background.padding = 10.0
+    p.appearance.shadow.opacity = 0.0
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, solid(400, 250, 0xfa0000)?, (480, 270), cue.Scene.still())? }
+    let c = sample(out, 240, 135)?
+    assert c.r == 250 && c.g == 0
+    assert sample(out, 2, 2)? == cue.rgb(0x0a141e)
+}
+
+test "flat_recording_surround_matches_the_full_backdrop_through_zooms_and_edits" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = demo_project()
+        p.appearance.background.fill = .Gradient { from: cue.rgb(0x162982), to: cue.rgb(0xff9904) }
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let screen = solid(320, 180, 0x0e4c58)?
+        let inp = Inputs { screen: .Some(screen) }
+        let scene = cue.Scene.still()
+        let cases: [(f32, f32, f32); 5] = [(10.0, 1.0, 0.0), (10.0, 1.0, 17.0), (8.0, 1.15, -14.0), (10.0, 1.6, 0.0), (0.0, 1.0, 3.0)]
+        for item in cases {
+            p.appearance.background.padding = item.0
+            scene.zoom = item.1
+            scene.offset = cue.V2 { x: item.2, y: 0.0 }
+            scene.focus = .Some(cue.V2 { x: 0.76, y: 0.4 })
+            p.source.kind = .Screenshot
+            let expected = r.compose(p, (420, 236), inp, scene).get()?
+            p.source.kind = .Recording
+            let actual = r.compose(p, (420, 236), inp, scene).get()?
+            assert actual == expected
+        }
+    }
+}
+
+test "zero_padding_fills_canvas_edge_to_edge" {
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(edge_project(), solid(480, 270, 0x00c800)?, (480, 270), cue.Scene.still())? }
+    assert sample(out, 1, 1)?.g == 200
+}
+
+priv fn even_height(p: cue.Project, width: u32) -> u32 {
+    let a = p.canvas_aspect()
+    (width.to_f32() * a.h.to_f32() / a.w.to_f32()).round().to_u32() & 0xfffffffe
+}
+
+test "zero_padding_real_screenshot_sizes_leave_no_background_strip" {
+    let sizes: [(u32, u32, u32); 3] = [(1948, 954, 1794), (976, 324, 1400), (310, 192, 900)]
+    for size in sizes {
+        let (sw, sh, w) = size
+        let p = demo_project()
+        p.source.width = sw
+        p.source.height = sh
+        p.appearance.background.padding = 0.0
+        let h = even_height(p, w)
+        let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, solid(sw, sh, 0x00c800)?, (w, h), cue.Scene.still())? }
+        for y in 40..h - 40 {
+            for x in [0u32, w - 1] { assert sample(out, x, y)?.g == 200 }
+        }
+        for x in 40..w - 40 {
+            for y in [0u32, h - 1] { assert sample(out, x, y)?.g == 200 }
+        }
+        for x in [0u32, w - 1] {
+            for y in [0u32, h - 1] { assert sample(out, x, y)?.g == 200 }
+        }
+    }
+}
+
+test "zero_padding_recording_shows_the_whole_window" {
+    let sw: u32 = 1086
+    let sh: u32 = 772
+    let p = demo_project()
+    p.source.kind = .Recording
+    p.source.width = sw
+    p.source.height = sh
+    p.source.points_w = sw.to_f32() / 2.0
+    p.source.points_h = sh.to_f32() / 2.0
+    p.appearance.background.padding = 0.0
+    let w: u32 = 1200
+    let h = even_height(p, w)
+    let screen = solid(sw, sh, 0x00c800)?
+    for y in 0..sh {
+        for x in 0..sw {
+            if x < 6 || y < 6 || x >= sw - 6 || y >= sh - 6 {
+                let i = (y * sw + x).to_u64() * 4
+                screen.px[i] = 220
+                screen.px[i + 1] = 0
+            }
+        }
+    }
+    let frame = cue.timeline.scene_at(p, cue.Tracks {}, 0.0)
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, screen, (w, h), frame.scene)? }
+    assert sample(out, 2, h / 2)?.r > 150
+    assert sample(out, w - 3, h / 2)?.r > 150
+    assert sample(out, w / 2, 2)?.r > 150
+    assert sample(out, w / 2, h - 3)?.r > 150
+}
+
+test "zero_padding_pan_never_reveals_background" {
+    let scene = cue.Scene.still()
+    scene.offset = cue.V2 { x: 75.0, y: -64.0 }
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(edge_project(), solid(480, 270, 0x00c800)?, (480, 270), scene)? }
+    let points: [(u32, u32); 4] = [(1, 1), (478, 1), (1, 268), (478, 268)]
+    for xy in points { assert sample(out, xy.0, xy.1)?.g == 200 }
+}
+
+test "zero_padding_covers_canvas_when_aspects_differ" {
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(edge_project(), solid(450, 300, 0x00c800)?, (480, 270), cue.Scene.still())? }
+    let points: [(u32, u32); 5] = [(1, 1), (478, 1), (1, 268), (478, 268), (240, 135)]
+    for xy in points { assert sample(out, xy.0, xy.1)?.g == 200 }
+}
+
+test "zoom_scales_device_beyond_canvas" {
+    let p = demo_project()
+    p.appearance.background.fill = .Color(cue.BLACK)
+    p.appearance.shadow.opacity = 0.0
+    let scene = cue.Scene.still()
+    scene.zoom = 2.5
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, solid(480, 270, 0x0000ff)?, (480, 270), scene)? }
+    assert sample(out, 5, 5)?.b == 255
+}
+
+test "rotation_leaves_background_visible_at_corners" {
+    let p = demo_project()
+    p.appearance.background.fill = .Color(cue.rgb(0x050505))
+    p.appearance.shadow.opacity = 0.0
+    p.appearance.background.padding = 0.0
+    p.zoom.rotation = cue.Rotation3d { x: 0.0, y: 30.0, z: 0.0 }
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, solid(480, 270, 0xffffff)?, (480, 270), cue.Scene.still())? }
+    assert sample(out, 240, 135)?.r > 200
+    assert sample(out, 478, 1)?.r < 40
+}
+
+test "pixelate_annotation_averages_region" {
+    let p = edge_project()
+    let id = p.fresh_id()
+    p.annotations.push(cue.Annotation {
+        id, rect: cue.NRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
+        kind: .Pixelate { amount: 100.0 }, time: .None,
+    })
+    let screen = solid(480, 270, 0x000000)?
+    for i in 0..screen.px.len() / 4 {
+        let v: u8 = if (i / 3) % 2 == 0 { 0 } else { 255 }
+        for k in 0..3 { screen.px[4 * i + k] = v }
+    }
+    let out = provide { std.sys.Host, std.tasks.PoolTasks } { test_frame(p, screen, (480, 270), cue.Scene.still())? }
+    assert sample(out, 10, 10)?.r == sample(out, 11, 10)?.r
+}
+
+test "camera_layout_split_screen_reserves_right_half" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = demo_project()
+        p.camera.layout = .SplitScreen
+        p.appearance.background.fill = .Color(cue.BLACK)
+        let screen = solid(480, 270, 0xff0000)?
+        let cam = solid(320, 240, 0x00ff00)?
+        let scene = cue.Scene.still()
+        scene.camera_layout = .SplitScreen
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let out = r.compose(p, (960, 540), Inputs { screen: .Some(screen), camera: .Some(cam) }, scene).get()?
+        assert sample(out, 240, 270)?.r > 200
+        assert sample(out, 720, 270)?.g > 200
+    }
+}

@@ -1,8 +1,17 @@
 namespace gfx
 
 /// Premultiplied RGBA8, row-major with no padding.
-@derive(Eq)
-pub struct Pixmap { pub w: u32, pub h: u32, pub px: Vec<u8> }
+pub struct Pixmap {
+    pub w: u32
+    pub h: u32
+    pub px: Vec<u8>
+    /// Nonzero for an opaque resource decode. Provenance is not pixel equality.
+    pub cache_id: u64 = 0
+}
+
+impl std.Eq for Pixmap {
+    fn eq(a: Pixmap, b: Pixmap) -> bool { a.w == b.w && a.h == b.h && a.px == b.px }
+}
 
 @derive(Copy, Eq, Show)
 pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }

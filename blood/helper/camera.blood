@@ -1,0 +1,364 @@
+namespace helper
+
+priv extern service Camera {
+    @objc_class("AVCaptureDevice") fn device_cls() -> Obj
+    @objc("deviceWithUniqueID:") fn device(cls: Obj, id: Obj) -> Option<Obj>
+    @objc_class("AVCaptureSession") fn session_cls() -> Obj
+    @objc("beginConfiguration") fn begin(session: Obj)
+    @objc("commitConfiguration") fn commit(session: Obj)
+    @objc("canSetSessionPreset:") fn can_set(session: Obj, preset: Obj) -> u8
+    @objc("setSessionPreset:") fn preset(session: Obj, preset: Obj)
+    @objc_class("AVCaptureDeviceInput") fn input_cls() -> Obj
+    @objc("deviceInputWithDevice:error:") fn input(cls: Obj, device: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc("canAddInput:") fn can_input(session: Obj, input: Obj) -> u8
+    @objc("addInput:") fn add_input(session: Obj, input: Obj)
+    @objc_class("AVCaptureVideoDataOutput") fn video_out() -> Obj
+    @objc_class("AVCaptureAudioDataOutput") fn audio_out() -> Obj
+    @objc("setAlwaysDiscardsLateVideoFrames:") fn drop_late(output: Obj, value: u8)
+    @objc("setVideoSettings:") fn settings(output: Obj, settings: Obj)
+    @objc("setSampleBufferDelegate:queue:") fn delegate(output: Obj, delegate: Obj, queue: Obj)
+    @objc("canAddOutput:") fn can_output(session: Obj, output: Obj) -> u8
+    @objc("addOutput:") fn add_output(session: Obj, output: Obj)
+    @objc("activeFormat") fn format(device: Obj) -> Obj
+    @objc("videoSupportedFrameRateRanges") fn ranges(format: Obj) -> Obj
+    @objc("minFrameRate") fn min_fps(range: Obj) -> f64
+    @objc("maxFrameRate") fn max_fps(range: Obj) -> f64
+    @objc("lockForConfiguration:") fn lock(device: Obj, mut err: Option<Obj>) -> u8
+    @objc("setActiveVideoMinFrameDuration:") fn min_interval(device: Obj, move time: Time)
+    @objc("setActiveVideoMaxFrameDuration:") fn max_interval(device: Obj, move time: Time)
+    @objc("unlockForConfiguration") fn unlock(device: Obj)
+    @objc("startRunning") fn start(session: Obj)
+    @objc("stopRunning") fn stop(session: Obj)
+    @objc("synchronizationClock") fn clock(session: Obj) -> Option<Obj>
+    @objc_class("AVAssetWriterInputPixelBufferAdaptor") fn adaptor_cls() -> Obj
+    @objc("assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:") fn adaptor(cls: Obj, input: Obj, attrs: Obj) -> Obj
+    @objc("pixelBufferPool") fn pool(adaptor: Obj) -> Option<Obj>
+    @objc("appendPixelBuffer:withPresentationTime:") fn append(adaptor: Obj, pb: Obj, move pts: Time) -> u8
+    @objc("setPreviewWhilePaused:") fn preview(sink: Obj, yes: u8)
+    @c_symbol("AVCaptureSessionPreset1280x720") fn hd() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureSessionPreset640x480") fn vga() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureSessionPresetMedium") fn medium() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVCaptureSessionPresetHigh") fn high() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCVPixelBufferPixelFormatTypeKey") fn pixel_type() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCVPixelBufferWidthKey") fn width() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCVPixelBufferHeightKey") fn height() -> std.ffi.Ptr<Obj>
+    fn pixel(allocator: Option<Obj>, pool: Obj, mut out: Option<Obj>) -> i32 = "CVPixelBufferPoolCreatePixelBuffer"
+    fn retain(pb: Obj) -> Obj = "CFRetain"
+    fn host() -> Obj = "CMClockGetHostTimeClock"
+    fn convert(move pts: Time, source: Obj, dest: Obj) -> Time = "CMSyncConvertTime"
+    fn compare(move a: Time, move b: Time) -> i32 = "CMTimeCompare"
+    @c_symbol("cue_camera_sample") fn callback() -> std.ffi.CFn<fn(std.ffi.MutPtr<CaptureState>, Obj, i64, f64) -> ()>
+    fn output(clock: Obj, callback: std.ffi.CFn<fn(std.ffi.MutPtr<CaptureState>, Obj, i64, f64) -> ()>, size: u64) -> Obj = "cue_output"
+    fn storage(output: Obj) -> std.ffi.MutPtr<CaptureState> = "cue_storage"
+    fn inspect(output: Obj) -> Obj = "cue_inspect"
+    @objc("bytes") fn bytes(snapshot: Obj) -> std.ffi.Ptr<CaptureState>
+}
+
+priv const STILL: u8 = 0
+priv const PREVIEW: u8 = 1
+priv const CAMERA: u8 = 2
+priv const PHONE: u8 = 3
+priv const PHONE_SHOT: u8 = 4
+
+@derive(Copy)
+@repr(C)
+priv struct CaptureState {
+    mode: u8
+    session: Obj
+    latest: Obj = NIL
+    pump: Obj = NIL
+    last_sent: f64 = 0.0
+    file: Obj = NIL
+    ctx: Obj = NIL
+    width: u64 = 0
+    height: u64 = 0
+    track: Track = Track {}
+    adaptor: Obj = NIL
+    failure: Obj = NIL
+    frames: u64 = 0
+    audio: u8 = 0
+    mic_session: Obj = NIL
+    grid: Obj = NIL
+    grid_h: u64 = 0
+    activity: Obj = NIL
+}
+
+@derive(Copy)
+priv struct Capture { sink: Obj, session: Obj, fd: i32 = -1, mic_session: Obj = NIL }
+
+priv fn pixel_settings(format: u32) -> Obj needs { Mac, Camera, std.Unsafe } {
+    let settings = dict()
+    Mac.set(settings, number(format.to_i64()), Camera.pixel_type().read())
+    settings
+}
+
+priv fn apply_preset(session: Obj, preset: Obj) -> bool needs { Camera } {
+    if Camera.can_set(session, preset) == 0 { return false }
+    Camera.preset(session, preset)
+    true
+}
+
+priv fn cap_fps(device: Obj) needs { Mac, Camera } {
+    let ranges = Camera.ranges(Camera.format(device))
+    for i in 0..Mac.count(ranges) {
+        let range = Mac.at(ranges, i)
+        if Camera.min_fps(range) <= 30.0 && Camera.max_fps(range) >= 30.0 {
+            let err: Option<Obj> = .None
+            if Camera.lock(device, mut err) != 0 {
+                let duration = Time { value: 1, scale: 30 }
+                Camera.min_interval(device, duration)
+                Camera.max_interval(device, duration)
+                Camera.unlock(device)
+            }
+            break
+        }
+    }
+}
+
+priv fn find_camera(id: str) -> Obj needs { Native } fails { Error } {
+    if Camera.device(Camera.device_cls(), ns(id)) is .Some(d) { return d }
+    let list = devices(false)
+    for i in 0..Mac.count(list) {
+        let d = Mac.at(list, i)
+        if text(Devices.id(d)) == id { return d }
+    }
+    fail error("Camera '$id' not found.")
+}
+
+priv fn add_device(session: Obj, device: Obj) -> bool needs { Camera } {
+    let err: Option<Obj> = .None
+    let .Some(input) = Camera.input(Camera.input_cls(), device, mut err) else { return false }
+    if Camera.can_input(session, input) == 0 { return false }
+    Camera.add_input(session, input)
+    true
+}
+
+priv fn attach_output(session: Obj, sink: Obj, output: Obj) -> bool needs { Camera, Stream } {
+    Camera.delegate(output, sink, Stream.queue(sink))
+    if Camera.can_output(session, output) == 0 { return false }
+    Camera.add_output(session, output)
+    true
+}
+
+priv fn start_camera(device: Obj, mode: u8, clock: Obj, args: [str], dir: str) -> Capture needs { Native } fails { Error } {
+    let name = text(Devices.name(device))
+    let session = Mac.auto(Mac.new(Camera.session_cls()))
+    let sink = Camera.output(clock, Camera.callback(), std.mem.size_of<CaptureState>())
+    let capture = Capture { session, sink }
+    let state = CaptureState { mode, session }
+    Camera.begin(session)
+    if mode == PREVIEW {
+        if !apply_preset(session, Camera.vga().read()) && !apply_preset(session, Camera.medium().read()) {
+            let _ = apply_preset(session, Camera.high().read())
+        }
+    } else if mode == CAMERA {
+        if !apply_preset(session, Camera.hd().read()) { let _ = apply_preset(session, Camera.high().read()) }
+    }
+    if !add_device(session, device) {
+        if mode == PHONE_SHOT {
+            fail error("Could not open $name. Unlock it, close other apps recording it (QuickTime), then try again.")
+        }
+        if mode == PHONE { fail error("Cannot open $name. Close other apps recording it (QuickTime), then try again.") }
+        if mode == STILL { fail error("Cannot open camera.") }
+        if mode == CAMERA { fail error("Cannot use camera '$name'.") }
+        fail error("Cannot open camera '$name'. Check Camera access in System Settings.")
+    }
+    let output = Mac.auto(Mac.new(Camera.video_out()))
+    Camera.drop_late(output, if mode == PHONE { 0 } else { 1 })
+    Camera.settings(output, pixel_settings(if mode == STILL || mode == PHONE_SHOT { BGRA } else { NV12 }))
+    if !attach_output(session, sink, output) { fail error("Cannot read frames from '$name'.") }
+    if mode == PHONE {
+        state.file = file_url(std.path.join(dir, "screen.mp4"))
+        state.ctx = context(false)
+        state.grid = Input.storage(Input.cls(), 32 * 96)
+        state.activity = Input.data(Input.cls())
+        let system = for value in args { if value == "--system-audio" { break true } } else { false }
+        if system {
+            let audio = Mac.auto(Mac.new(Camera.audio_out()))
+            if attach_output(session, sink, audio) {
+                Phone.audio(sink, audio)
+                state.audio = 1
+            }
+        }
+    }
+    Camera.commit(session)
+    if mode == PHONE && arg(args, "--mic") is .Some(id) {
+        state.mic_session = phone_mic(sink, id)?
+        capture.mic_session = state.mic_session
+    }
+    if mode == PREVIEW {
+        state.pump = preview_pump(1, preview_size(args, "--size"))
+    } else if mode == CAMERA {
+        cap_fps(device)
+        state.file = file_url(std.path.join(dir, "camera.mp4"))
+        state.ctx = context(false)
+        if arg(args, "--camera-preview") is .Some(socket) && connect_preview(socket) is .Some(fd) {
+            capture.fd = fd
+            state.pump = preview_pump(fd, preview_size(args, "--camera-preview-size"))
+            Camera.preview(sink, 1)
+        }
+    }
+    Camera.storage(sink).write(state)
+    if state.mic_session != NIL { Camera.start(state.mic_session) }
+    Camera.start(session)
+    capture
+}
+
+priv fn host_time(sample: Obj, session: Obj) -> Time needs { Writer, Camera } {
+    let pts = Writer.pts(sample)
+    if Camera.clock(session) is .Some(clock) { Camera.convert(pts, clock, Camera.host()) } else { pts }
+}
+
+priv fn fit_transform(src: Rect, dst: Rect) -> Transform {
+    let k = (dst.w / src.w).min(dst.h / src.h)
+    Transform { a: k, d: k, tx: (dst.w - src.w * k) / 2.0, ty: (dst.h - src.h * k) / 2.0 }
+}
+
+priv fn fitted(s: CaptureState, pb: Obj) -> Option<Obj> needs { Writer, Camera, Image } {
+    if (Writer.pixel_width(pb) & ~1) == s.width && (Writer.pixel_height(pb) & ~1) == s.height { return .Some(pb) }
+    let pool = Camera.pool(s.adaptor)?
+    let made: Option<Obj> = .None
+    if Camera.pixel(.None, pool, mut made) != 0 { return .None }
+    let out = made?
+    let source = Image.image(Image.cls(), pb)
+    let bounds = Rect { w: s.width.to_f64(), h: s.height.to_f64() }
+    let placed = Image.transform(source, fit_transform(Image.extent(source), bounds))
+    let black = Image.crop(Image.plain(Image.cls(), Image.black(Image.color())), bounds)
+    Image.render_pixel(s.ctx, Image.over(placed, black), out, bounds, .None)
+    .Some(out)
+}
+
+priv fn open_capture(mut s: CaptureState, pb: Obj, pts: Time) needs { Native } fails { Error } {
+    s.width = Writer.pixel_width(pb) & ~1
+    s.height = Writer.pixel_height(pb) & ~1
+    if s.width < 2 || s.height < 2 { return }
+    let camera = s.mode == CAMERA
+    let settings = video_settings(s.width, s.height, if camera { 30 } else { 60 }, camera)
+    let t = open_track(s.file, settings, s.audio != 0, s.mic_session != NIL) catch {
+        Error { message } if !camera => fail error("Could not create the recording file: $message")
+        Error { message } => fail error("Could not create camera.mp4: $message")
+    }
+    let attrs = pixel_settings(NV12)
+    Mac.set(attrs, number(s.width.to_i64()), Camera.width().read())
+    Mac.set(attrs, number(s.height.to_i64()), Camera.height().read())
+    let adaptor = Camera.adaptor(Camera.adaptor_cls(), t.video, attrs)
+    if Writer.start(t.writer) == 0 {
+        if !camera { fail error("Could not start writing screen.mp4: ${message(Writer.error(t.writer))}.") }
+        fail error("Camera writer failed to start: ${message(Writer.error(t.writer))}")
+    }
+    Writer.begin(t.writer, pts)
+    t.start = pts
+    t.writer = Mac.retain(t.writer)
+    s.track = t
+    s.adaptor = Mac.retain(adaptor)
+}
+
+priv fn write_frame(mut s: CaptureState, sample: Obj, pb: Obj, offset: f64) needs { Native } fails { Error } {
+    let pts = host_time(sample, s.session)
+    if offset != 0.0 { pts = Writer.subtract(pts, Writer.time(offset, 1000000000)) }
+    if s.track.writer == NIL { open_capture(mut s, pb, pts)? }
+    if s.track.writer == NIL { return }
+    if Writer.status(s.track.writer) == 3 {
+        if s.mode == PHONE { fail error("Recording stopped early: ${message(Writer.error(s.track.writer))}. What was captured so far is kept.") }
+        fail error("Camera recording stopped: ${message(Writer.error(s.track.writer))}")
+    }
+    if s.track.last.flags != 0 && Camera.compare(pts, s.track.last) <= 0 { return }
+    if Writer.ready(s.track.video) == 0 { return }
+    let .Some(frame) = fitted(s, pb) else { return }
+    defer { if frame != pb { Screen.cf_release(frame) } }
+    if Camera.append(s.adaptor, frame, pts) != 0 {
+        s.track.last = pts
+        s.frames += 1
+        if s.mode == PHONE {
+            let t = Writer.seconds(pts) - Writer.seconds(s.track.start)
+            measure(mut s, pb, t)
+        }
+    } else if Writer.status(s.track.writer) == 3 {
+        fail error("Camera recording stopped: ${message(Writer.error(s.track.writer))}")
+    }
+}
+
+@c_fn("cue_camera_sample")
+pub fn camera_sample(storage: std.ffi.MutPtr<CaptureState>, sample: Obj, kind: i64, offset: f64) {
+    provide { Mac, Screen, Devices, Writer, Stream, Input, Vision, Image, Camera, Phone, std.Unsafe, std.sys.Host } {
+        let s = storage.read()
+        if kind != 0 { phone_audio(s, sample, kind, offset); return }
+        let .Some(pb) = Writer.image(sample) else { return }
+        if s.mode == STILL {
+            if s.latest == NIL { s.latest = Camera.retain(pb) }
+        } else if s.mode == PHONE_SHOT {
+            if s.latest != NIL { Screen.cf_release(s.latest) }
+            s.latest = Camera.retain(pb)
+        } else {
+            if s.pump != NIL {
+                let t = now()
+                let fps: f64 = if s.mode == PREVIEW { 24.0 } else { 20.0 }
+                if t - s.last_sent >= 1.0 / fps && Image.submit(s.pump, pb) != 0 { s.last_sent = t }
+            }
+            if (s.mode == CAMERA || s.mode == PHONE) && s.failure == NIL && offset >= 0.0 {
+                write_frame(mut s, sample, pb, offset) catch {
+                    Error { message } => {
+                        s.failure = Mac.retain(ns(message))
+                        if s.mode == CAMERA { warning(message) }
+                    }
+                }
+            }
+        }
+        storage.write(s)
+    }
+}
+
+priv fn stop_capture(capture: Capture) -> CaptureState needs { Camera, Stream, Image, std.Unsafe } {
+    Camera.stop(capture.session)
+    if capture.mic_session != NIL { Camera.stop(capture.mic_session) }
+    Stream.drain(capture.sink)
+    let s = Camera.storage(capture.sink).read()
+    if capture.fd >= 0 {
+        let _ = Image.shutdown(capture.fd, 2)
+        Image.drain(s.pump)
+        let _ = Image.close(capture.fd)
+    }
+    s
+}
+
+priv fn finish_camera(capture: Capture) -> Option<f64> needs { Native } {
+    let state = stop_capture(capture)
+    if state.failure != NIL { Mac.release(state.failure) }
+    if state.track.writer != NIL {
+        defer Mac.release(state.track.writer)
+        defer Mac.release(state.adaptor)
+        if (try finish(state.track)) is .Ok(_) && state.frames > 0 { return .Some(Writer.seconds(state.track.start)) }
+    }
+    remove_file(state.file)
+    .None
+}
+
+priv fn run_camera(args: Vec<str>, stream: bool) needs { Native } fails { Error } {
+    let out = arg(args, "--out")
+    let .Some(id) = arg(args, "--camera") else {
+        if stream { fail error("camera-stream needs --camera") }
+        fail error("camera-preview needs --camera and --out")
+    }
+    if !stream && out.is_none() { fail error("camera-preview needs --camera and --out") }
+    let camera = start_camera(find_camera(id)?, if stream { PREVIEW } else { STILL }, Stream.clock(), args, "")?
+    if stream {
+        while line(Mac.read()).is_some() {}
+        let _ = stop_capture(camera)
+        return
+    }
+    let end = now() + 6.0
+    while now() < end {
+        let snapshot = Camera.bytes(Camera.inspect(camera.sink)).read()
+        if snapshot.latest != NIL { break }
+        spin(0.02)
+    }
+    let state = stop_capture(camera)
+    if state.latest == NIL { fail error("Camera produced no frames within 6s.") }
+    defer Screen.cf_release(state.latest)
+    let ci = Image.image(Image.cls(), state.latest)
+    let .Some(img) = Image.make(context(false), ci, Image.extent(ci)) else { fail error("Cannot read camera frame.") }
+    defer Screen.release(img)
+    let path = out ?? ""
+    png(img, path)?
+    emit("{\"event\":\"camera-still\",\"path\":${std.json.encode(path)}}")
+}

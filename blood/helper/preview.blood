@@ -1,0 +1,130 @@
+namespace helper
+
+@derive(Copy, Eq, Show)
+@repr(C)
+priv struct Transform {
+    a: f64 = 1.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+    d: f64 = 1.0
+    tx: f64 = 0.0
+    ty: f64 = 0.0
+}
+
+@repr(C)
+priv struct SocketAddress { len: u8 = 0, family: u8 = 1, path: [u8; 104] = [0; 104] }
+
+priv extern service Image {
+    @objc_class("CIContext") fn context_cls() -> Obj
+    @objc("contextWithOptions:") fn context(cls: Obj, options: Obj) -> Obj
+    @objc_class("CIImage") fn cls() -> Obj
+    @objc("imageWithCVPixelBuffer:") fn image(cls: Obj, pb: Obj) -> Obj
+    @objc("extent") fn extent(img: Obj) -> Rect
+    @objc("imageByApplyingTransform:") fn transform(img: Obj, move transform: Transform) -> Obj
+    @objc("imageByCroppingToRect:") fn crop(img: Obj, move rect: Rect) -> Obj
+    @objc("imageByCompositingOverImage:") fn over(img: Obj, background: Obj) -> Obj
+    @objc_class("CIColor") fn color() -> Obj
+    @objc("blackColor") fn black(cls: Obj) -> Obj
+    @objc("imageWithColor:") fn plain(cls: Obj, color: Obj) -> Obj
+    @objc("render:toBitmap:rowBytes:bounds:format:colorSpace:") fn render(ctx: Obj, img: Obj, pixels: std.ffi.MutPtr<u8>, row: u64, move bounds: Rect, format: i32, color: Option<Obj>)
+    @objc("render:toCVPixelBuffer:bounds:colorSpace:") fn render_pixel(ctx: Obj, img: Obj, pb: Obj, move bounds: Rect, color: Option<Obj>)
+    @objc("createCGImage:fromRect:") fn make(ctx: Obj, img: Obj, move rect: Rect) -> Option<Obj>
+    @objc_class("NSNull") fn null_cls() -> Obj
+    @objc("null") fn null(cls: Obj) -> Obj
+    @objc("mutableBytes") fn bytes(data: Obj) -> std.ffi.MutPtr<u8>
+    @c_symbol("kCIContextCacheIntermediates") fn cache() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCIContextWorkingColorSpace") fn working() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCIContextOutputColorSpace") fn output() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCIFormatBGRA8") fn bgra() -> std.ffi.Ptr<i32>
+    @c_symbol("kCIFormatL8") fn gray() -> std.ffi.Ptr<i32>
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 = "socket"
+    fn option(fd: i32, level: i32, key: i32, @ptr value: [i32], len: u32) -> i32 = "setsockopt"
+    fn connect(fd: i32, addr: SocketAddress, size: u32) -> i32 = "connect"
+    fn shutdown(fd: i32, how: i32) -> i32 = "shutdown"
+    fn close(fd: i32) -> i32 = "close"
+    fn write(fd: i32, data: std.ffi.MutPtr<u8>, count: u64) -> i64 fails { std.os.Errno } = "write"
+    @c_symbol("cue_render_preview") fn callback() -> std.ffi.CFn<fn(Obj, Obj, std.ffi.MutPtr<u8>, i32, u32) -> u8>
+    fn pump(callback: std.ffi.CFn<fn(Obj, Obj, std.ffi.MutPtr<u8>, i32, u32) -> u8>, ctx: Obj, buffer: Obj, fd: i32, side: u32) -> Obj = "cue_preview"
+    fn submit(pump: Obj, pb: Obj) -> u8 = "cue_preview_submit"
+    fn drain(pump: Obj) = "cue_preview_drain"
+}
+
+priv fn context(preview: bool) -> Obj needs { Mac, Image, std.Unsafe } {
+    let options = dict()
+    Mac.set(options, boolean(false), Image.cache().read())
+    if preview {
+        let null = Image.null(Image.null_cls())
+        Mac.set(options, null, Image.working().read())
+        Mac.set(options, null, Image.output().read())
+    }
+    Image.context(Image.context_cls(), options)
+}
+
+priv fn socket_address(path: str) -> Option<SocketAddress> {
+    if path.len() >= 104 { return .None }
+    let addr = SocketAddress {}
+    for i in 0..path.len() { addr.path[i] = path.byte(i) }
+    .Some(addr)
+}
+
+priv fn connect_preview(path: str) -> Option<i32> needs { Image } {
+    let addr = socket_address(path)?
+    let fd = Image.socket(1, 1, 0)
+    if fd < 0 { return .None }
+    let on: [i32; 1] = [1]
+    let _ = Image.option(fd, 0xffff, 0x1022, on, 4)
+    if Image.connect(fd, addr, std.mem.size_of<SocketAddress>().to_u32()) != 0 {
+        let _ = Image.close(fd)
+        return .None
+    }
+    .Some(fd)
+}
+
+priv fn preview_size(args: [str], flag: str) -> u32 {
+    std.num.clamp(std.num.parse_i64(arg(args, flag) ?? "320") ?? 320, 64, 1024).to_u32()
+}
+
+priv fn rcam(side: u32) -> [u8; 8] {
+    ['R', 'C', 'A', 'M', side.to_u8(), (side >> 8).to_u8(), (side >> 16).to_u8(), (side >> 24).to_u8()]
+}
+
+priv fn preview_pump(fd: i32, side: u32) -> Obj needs { Native } {
+    let data = Input.storage(Input.cls(), 8 + 4 * side.to_u64() * side.to_u64())
+    let header = rcam(side)
+    let bytes = Image.bytes(data)
+    for i in 0..8 { bytes.write_at(i, header[i]) }
+    Image.pump(Image.callback(), context(true), data, fd, side)
+}
+
+priv fn square(r: Rect) -> Rect {
+    let s = r.w.min(r.h)
+    Rect { x: r.x + (r.w - s) / 2.0, y: r.y + (r.h - s) / 2.0, w: s, h: s }
+}
+
+priv fn mirror(crop: Rect, side: f64) -> Transform {
+    let k = side / crop.w
+    Transform { a: -k, d: k, tx: side + k * crop.x, ty: -k * crop.y }
+}
+
+@c_fn("cue_render_preview")
+pub fn render_preview(pb: Obj, ctx: Obj, pixels: std.ffi.MutPtr<u8>, fd: i32, side: u32) -> u8 {
+    provide { Image, std.Unsafe } {
+        let source = Image.image(Image.cls(), pb)
+        let crop = square(Image.extent(source))
+        if crop.w <= 0.0 { return 1 }
+        let img = Image.transform(Image.crop(source, crop), mirror(crop, side.to_f64()))
+        let bounds = Rect { w: side.to_f64(), h: side.to_f64() }
+        let row = side.to_u64() * 4
+        Image.render(ctx, img, pixels.add(8), row, bounds, Image.bgra().read(), .None)
+        let count = row * side.to_u64() + 8
+        let sent: u64 = 0
+        while sent < count {
+            let n = Image.write(fd, pixels.add(sent), count - sent) catch {
+                std.os.Errno { code } => if code == 4 { continue } else { return 0 }
+            }
+            if n <= 0 { return 0 }
+            sent += n.to_u64()
+        }
+        1
+    }
+}

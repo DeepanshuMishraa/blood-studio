@@ -1,0 +1,241 @@
+namespace helper
+
+@derive(Copy)
+@repr(C)
+priv struct Property { selector: u32, scope: u32, element: u32 }
+
+priv extern service Phone {
+    fn enable(id: u32, address: Property, qualifier_len: u32, qualifier: Option<Obj>, len: u32, @ptr data: [u32]) -> i32 = "CMIOObjectSetPropertyData"
+    fn access() -> u8 = "cue_allow_video"
+    @c_symbol("AVMediaTypeMuxed") fn muxed() -> std.ffi.Ptr<Obj>
+    @objc("modelID") fn model(device: Obj) -> Obj
+    @objc("manufacturer") fn maker(device: Obj) -> Obj
+    @objc("setPhoneAudio:") fn audio(sink: Obj, output: Obj)
+    @objc("setMicrophone:") fn mic(sink: Obj, output: Obj)
+    fn planes(pb: Obj) -> u64 = "CVPixelBufferGetPlaneCount"
+    fn plane(pb: Obj, index: u64) -> Option<std.ffi.Ptr<u8>> = "CVPixelBufferGetBaseAddressOfPlane"
+    fn width(pb: Obj, index: u64) -> u64 = "CVPixelBufferGetWidthOfPlane"
+    fn height(pb: Obj, index: u64) -> u64 = "CVPixelBufferGetHeightOfPlane"
+    fn stride(pb: Obj, index: u64) -> u64 = "CVPixelBufferGetBytesPerRowOfPlane"
+    @objc("appendBytes:length:") fn append(data: Obj, item: Activity, count: u64)
+    @objc("bytes") fn items(data: Obj) -> std.ffi.Ptr<Activity>
+}
+
+priv fn allow_phones() needs { Phone } {
+    let enabled: [u32; 1] = [1]
+    let property = Property { selector: 0x79657320, scope: 0x676c6f62, element: 0 }
+    let _ = Phone.enable(1, property, 0, .None, 4, enabled)
+}
+
+priv fn phones() -> Vec<Obj> needs { Native } {
+    let types = Mac.array(Mac.list())
+    Mac.add(types, Devices.external().read())
+    let list = Devices.devices(Devices.session(Devices.discovery(), types, Phone.muxed().read(), 0))
+    let result: Vec<Obj> = []
+    for i in 0..Mac.count(list) {
+        let d = Mac.at(list, i)
+        if text(Phone.model(d)) == "iOS Device" || text(Phone.maker(d)).starts_with("Apple") { result.push(d) }
+    }
+    result
+}
+
+priv fn phone_watch() needs { Native } {
+    allow_phones()
+    let last: Option<Vec<Device>> = .None
+    let polls: u64 = 0
+    let pending = Mac.retain(Mac.read())
+    defer Mac.release(pending)
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let current: Vec<Device> = []
+        for d in phones() { current.push(device_info(d)) }
+        let changed = if last is .Some(previous) { previous != current } else { polls >= 4 || !current.is_empty() }
+        if changed {
+            emit("{\"event\":\"phones\",\"devices\":${std.json.encode(current)}}")
+            last = .Some(current)
+        }
+        polls += 1
+        let end = now() + 0.5
+        while now() < end {
+            if Mac.done(pending) != 0 {
+                if line(pending).is_none() { return }
+                Mac.release(pending)
+                pending = Mac.retain(Mac.read())
+            }
+            spin((end - now()).max(0.0))
+        }
+    }
+}
+
+priv fn find_phone(id: str) -> Obj needs { Native } fails { Error } {
+    if Phone.access() == 0 {
+        fail error("Blood Studio needs Camera access to read the iPhone's screen. Allow Blood Studio in System Settings > Privacy & Security > Camera, then try again.")
+    }
+    allow_phones()
+    for _poll in 0..40 {
+        for d in phones() { if text(Devices.id(d)) == id { return d } }
+        delay(0.1)
+    }
+    fail error("The iPhone is no longer connected. Plug it in with a cable, unlock it and tap Trust, then try again.")
+}
+
+priv fn wait_phone(camera: Capture, device: Obj) -> CaptureState needs { Native } fails { Error } {
+    let deadline = now() + 10.0
+    while now() < deadline {
+        let state = Camera.bytes(Camera.inspect(camera.sink)).read()
+        if state.failure != NIL { fail error(text(state.failure)) }
+        if state.latest != NIL || state.track.writer != NIL { return state }
+        delay(0.1)
+    }
+    fail error("${text(Devices.name(device))} sent no picture within 10s. Unlock it and keep it awake, then try again.")
+}
+
+priv fn phone_screenshot(id: str, out: str, args: [str]) needs { Native } fails { Error } {
+    let phone = find_phone(id)?
+    let camera = start_camera(phone, PHONE_SHOT, Stream.clock(), args, "")?
+    let _ = wait_phone(camera, phone) catch {
+        e => { let _ = stop_capture(camera); fail e }
+    }
+    delay(0.35)
+    let state = stop_capture(camera)
+    if state.latest == NIL { fail error("${text(Devices.name(phone))} stopped sending its screen.") }
+    defer Screen.cf_release(state.latest)
+    let ci = Image.image(Image.cls(), state.latest)
+    let .Some(image) = Image.make(context(false), ci, Image.extent(ci)) else {
+        fail error("Could not read the iPhone's frame. Nothing was saved; try again.")
+    }
+    defer Screen.release(image)
+    png(image, out)?
+    image_reply(image, out, "", "screenshot")
+}
+
+priv fn phone_mic(sink: Obj, id: str) -> Obj needs { Native } fails { Error } {
+    let .Some(device) = Camera.device(Camera.device_cls(), ns(id)) else {
+        fail error("Microphone '$id' not found. Pick another microphone in the capture bar.")
+    }
+    let session = Mac.auto(Mac.new(Camera.session_cls()))
+    let name = text(Devices.name(device))
+    if !add_device(session, device) { fail error("Cannot use microphone '$name'.") }
+    let output = Mac.auto(Mac.new(Camera.audio_out()))
+    if !attach_output(session, sink, output) { fail error("Cannot read audio from '$name'.") }
+    Phone.mic(sink, output)
+    session
+}
+
+priv fn phone_audio(s: CaptureState, sample: Obj, kind: i64, offset: f64) needs { Writer, Camera, Screen } {
+    if s.failure != NIL || s.track.writer == NIL || Writer.status(s.track.writer) != 1 { return }
+    let input = if kind == 1 { s.track.system } else { s.track.mic }
+    if input == NIL || Writer.ready(input) == 0 { return }
+    let session = if kind == 1 { s.session } else { s.mic_session }
+    let host_delta = Writer.subtract(host_time(sample, session), Writer.pts(sample))
+    let delta = Writer.subtract(host_delta, Writer.time(offset, 1000000000))
+    let .Some(adjusted) = shift(sample, delta) else { return }
+    defer Screen.cf_release(adjusted)
+    if Camera.compare(Writer.pts(adjusted), s.track.start) >= 0 { let _ = Writer.append(input, adjusted) }
+}
+
+@derive(Copy, std.Json, Eq, Show)
+@repr(C)
+priv struct Activity { t: f64, a: f64, x: f64, y: f64, w: f64, h: f64 }
+
+@derive(Copy)
+priv struct Changes {
+    n: u32 = 0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    weight: f64 = 0.0
+    min_x: u32 = 32
+    min_y: u32 = 96
+    max_x: u32 = 0
+    max_y: u32 = 0
+}
+
+priv fn change(mut changes: Changes, x: u32, y: u32, previous: u8, next: u8) {
+    let d = (previous.to_i32() - next.to_i32()).abs()
+    if d <= 12 { return }
+    changes.n += 1
+    changes.weight += d.to_f64()
+    changes.sx += (x.to_f64() + 0.5) * d.to_f64()
+    changes.sy += (y.to_f64() + 0.5) * d.to_f64()
+    changes.min_x = std.num.min(changes.min_x, x)
+    changes.min_y = std.num.min(changes.min_y, y)
+    changes.max_x = std.num.max(changes.max_x, x)
+    changes.max_y = std.num.max(changes.max_y, y)
+}
+
+priv fn activity(c: Changes, gh: u64, t: f64) -> Option<Activity> {
+    if c.n == 0 { return .None }
+    .Some(Activity { t, a: c.n.to_f64() / (32 * gh).to_f64(),
+        x: c.sx / c.weight / 32.0, y: c.sy / c.weight / gh.to_f64(),
+        w: (c.max_x - c.min_x + 1).to_f64() / 32.0, h: (c.max_y - c.min_y + 1).to_f64() / gh.to_f64() })
+}
+
+priv fn grid_height(w: u64, h: u64) -> u64 {
+    std.num.clamp((32.0 * h.to_f64() / w.to_f64()).round().to_u64(), 8, 96)
+}
+
+// A cable carries no touch coordinates. Nine luma samples per cell give the
+// editor a weighted change centroid and bounding box without copying the plane.
+priv fn measure(mut s: CaptureState, pb: Obj, t: f64) needs { Phone, Image, Writer, std.Unsafe } {
+    if Phone.planes(pb) == 0 || Writer.lock(pb, 1) != 0 { return }
+    defer { let _ = Writer.unlock(pb, 1) }
+    let .Some(base) = Phone.plane(pb, 0) else { return }
+    let w = Phone.width(pb, 0)
+    let h = Phone.height(pb, 0)
+    if w < 64 || h < 64 { return }
+    let row = Phone.stride(pb, 0)
+    let gh = grid_height(w, h)
+    let grid = Image.bytes(s.grid)
+    let changes = Changes {}
+    for gy in 0..gh {
+        for gx in 0..32 {
+            let sum: u32 = 0
+            for sy in 0..3 {
+                let y = (gy * 6 + sy * 2 + 1) * h / (gh * 6)
+                for sx in 0..3 {
+                    let x = (gx * 6 + sx * 2 + 1) * w / 192
+                    sum += base.read_at(y * row + x).to_u32()
+                }
+            }
+            let index = gy * 32 + gx
+            let next = (sum / 9).to_u8()
+            if gh == s.grid_h { change(mut changes, gx.to_u32(), gy.to_u32(), grid.read_at(index), next) }
+            grid.write_at(index, next)
+        }
+    }
+    s.grid_h = gh
+    if activity(changes, gh, t) is .Some(a) { Phone.append(s.activity, a, std.mem.size_of<Activity>()) }
+}
+
+priv fn phone_record(id: str, dir: str, args: [str]) needs { Native } fails { Error } {
+    let device = find_phone(id)?
+    std.sys.Fs.make_dir_all(dir) catch { e => fail error("Could not start recording: $e") }
+    let clock = Stream.clock()
+    let camera = start_camera(device, PHONE, clock, args, dir)?
+    let initial = wait_phone(camera, device) catch {
+        e => { let _ = stop_capture(camera); fail e }
+    }
+    emit("{\"event\":\"started\",\"width\":${initial.width},\"height\":${initial.height}}")
+    await_stop(clock, .None)
+    let s = stop_capture(camera)
+    defer Mac.release(s.track.writer)
+    defer Mac.release(s.adaptor)
+    defer { if s.failure != NIL { Mac.release(s.failure) } }
+    let result = try finish(s.track)
+    let meta = Meta { width: s.width, height: s.height, scale: 3.0, fps: 60, points_w: s.width.to_f64() / 3.0,
+        points_h: s.height.to_f64() / 3.0, has_system_audio: s.track.system != NIL, has_mic: s.track.mic != NIL }
+    let count = Input.length(s.activity) / std.mem.size_of<Activity>()
+    let items = Vec.with_capacity<Activity>(count)
+    if count != 0 {
+        let data = Phone.items(s.activity)
+        for i in 0..count { items.push(data.read_at(i)) }
+    }
+    let log = "{\"meta\":${std.json.encode(meta)},\"events\":[],\"activity\":${std.json.encode(items)}}"
+    std.sys.Fs.write_atomic(std.path.join(dir, "cursor.json"), log) catch {
+        e => warning("The video was saved without its activity track. $e")
+    }
+    if s.failure != NIL { fail error(text(s.failure)) }
+    if result is .Err(e) { fail e }
+    stopped(dir, count)
+}

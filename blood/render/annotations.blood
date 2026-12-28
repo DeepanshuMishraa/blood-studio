@@ -1,0 +1,89 @@
+namespace render
+
+priv fn draw_annotations(r: Renderer, mut canvas: gfx.Pixmap, p: cue.Project, scene: cue.Scene) {
+    let (w, h) = (canvas.w.to_f32(), canvas.h.to_f32())
+    let s = w.min(h) / 1080.0
+    for a in p.annotations {
+        if a.time is .Some(span) && (scene.time < span.start || scene.time > span.end) { continue }
+        let rect = gfx.R.new(a.rect.x * w, a.rect.y * h, a.rect.w * w, a.rect.h * h)
+        match a.kind {
+            .Shape { kind, color, filled, width } => {
+                let .Some(path) = shape_path(kind, rect, width, s) else { continue }
+                let paint = gfx.paint_color(gfx.color(color, 1.0))
+                if filled && (kind == .Rect || kind == .Ellipse) {
+                    canvas.fill_path(path, paint, .Winding, gfx.Transform.identity(), .None)
+                } else {
+                    let stroke = gfx.Stroke { width: width * s, line_cap: .Round, line_join: .Round }
+                    canvas.stroke_path(path, paint, stroke, gfx.Transform.identity(), .None)
+                }
+            },
+            .Text { text, size, color, style, backdrop, .. } => {
+                r.fonts.with { fonts =>
+                    if text_font(fonts, style) is .Some(font) {
+                        annotation_text(mut canvas, font, rect, text, size * s, backdrop, color)
+                    }
+                }
+            },
+            .Pixelate { amount } => gfx.pixelate(mut canvas, rect, (4.0 + amount * 0.4).to_u64()),
+            .Spotlight { dim } => {
+                let .Some(overlay) = gfx.Pixmap.new(canvas.w, canvas.h) else { continue }
+                overlay.fill(gfx.color(cue.BLACK, dim / 100.0))
+                let .Some(mask) = gfx.Mask.new(canvas.w, canvas.h) else { continue }
+                if gfx.ellipse_path(rect) is .Some(path) {
+                    mask.fill_path(path, .Winding, true, gfx.Transform.identity())
+                    mask.invert()
+                    stamp(mut canvas, overlay, 0, 0, 1.0, .Some(mask))
+                }
+            },
+            .Pen { points, color, width } => pen_stroke(mut canvas, points, color, width * s, false),
+            .Highlighter { points, color, width } => pen_stroke(mut canvas, points, color, width * s, true),
+        }
+    }
+}
+
+priv fn shape_path(kind: cue.ShapeKind, rect: gfx.R, width: f32, s: f32) -> Option<gfx.Path> {
+    if kind == .Rect { return gfx.rounded_rect_path(rect, 6.0 * s) }
+    if kind == .Ellipse { return gfx.ellipse_path(rect) }
+    let (x, y) = (rect.x + rect.w, rect.y + rect.h)
+    let pb = gfx.PathBuilder.new()
+    pb.move_to(rect.x, rect.y)
+    pb.line_to(x, y)
+    if kind == .Arrow {
+        let angle = (y - rect.y).atan2(x - rect.x)
+        let len = 18.0 * s + width * s
+        let offsets: [f32; 2] = [2.6, -2.6]
+        for d in offsets {
+            pb.move_to(x, y)
+            pb.line_to(x + len * (angle + d).cos() * 0.8, y + len * (angle + d).sin() * 0.8)
+        }
+    }
+    gfx.PathBuilder.finish(move pb)
+}
+
+priv fn pen_stroke(mut canvas: gfx.Pixmap, points: [cue.NPoint], color: cue.Rgb, width: f32, highlight: bool) {
+    if points.len() < 2 { return }
+    let (w, h) = (canvas.w.to_f32(), canvas.h.to_f32())
+    let pb = gfx.PathBuilder.new()
+    pb.move_to(points[0].x * w, points[0].y * h)
+    for i in 1..points.len() { pb.line_to(points[i].x * w, points[i].y * h) }
+    let .Some(path) = gfx.PathBuilder.finish(move pb) else { return }
+    let stroke = gfx.Stroke {
+        width: if highlight { width * 3.0 } else { width },
+        line_cap: if highlight { .Butt } else { .Round }, line_join: .Round,
+    }
+    let paint = gfx.paint_color(gfx.color(color, if highlight { 0.4 } else { 1.0 }))
+    canvas.stroke_path(path, paint, stroke, gfx.Transform.identity(), .None)
+}
+
+priv fn annotation_text(mut canvas: gfx.Pixmap, font: gfx.Font, rect: gfx.R, text: str, px: f32, backdrop: cue.TextBackdrop, c: cue.Rgb) {
+    let b = gfx.TextBox.measure(font, text, px, backdrop)
+    let (x, y) = (rect.x + b.pad_x, rect.y + b.pad + b.ascent)
+    if backdrop == .Standard {
+        gfx.draw_text_shadowed(mut canvas, font, text, x, y, px, c)
+        return
+    }
+    let light = c.r.to_u32() + c.g.to_u32() + c.b.to_u32() > 330
+    let plate = if light { gfx.color(cue.BLACK, 0.86) } else { gfx.color(cue.WHITE, 0.94) }
+    gfx.fill_rounded(mut canvas, gfx.R.new(rect.x, rect.y, b.w, b.h), b.radius(backdrop), gfx.paint_color(plate), .None)
+    gfx.draw_text(mut canvas, font, text, x, y, px, c, 1.0)
+}

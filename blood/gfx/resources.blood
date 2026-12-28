@@ -7,7 +7,7 @@ priv const CACHE_BYTES: u64 = 192 * 1024 * 1024
 priv linear struct CachedImage {
     path: str
     pixels: Shared<Pixmap>
-    opaque: bool
+    cache_id: u64
     bytes: u64
 }
 
@@ -92,7 +92,7 @@ priv fn cached(mut cache: Vec<CachedImage>, path: str) -> Option<Shared<Pixmap>>
     .None
 }
 
-priv fn remember(mut cache: Vec<CachedImage>, path: str, pm: Shared<Pixmap>, opaque: bool, bytes: u64) {
+priv fn remember(mut cache: Vec<CachedImage>, path: str, pm: Shared<Pixmap>, cache_id: u64, bytes: u64) {
     let total = bytes
     let i = cache.len()
     while i > 0 {
@@ -104,7 +104,7 @@ priv fn remember(mut cache: Vec<CachedImage>, path: str, pm: Shared<Pixmap>, opa
             total += cache[i].bytes
         }
     }
-    cache.push_linear(CachedImage { path: path.clone(), pixels: pm.share(), opaque, bytes })
+    cache.push_linear(CachedImage { path: path.clone(), pixels: pm.share(), cache_id, bytes })
 }
 
 pub fn Resources.load_abs(res: Resources, path: str) -> Option<Shared<Pixmap>> needs { std.sys.Fs } {
@@ -112,9 +112,11 @@ pub fn Resources.load_abs(res: Resources, path: str) -> Option<Shared<Pixmap>> n
     let data = (try std.sys.Fs.read(path)).ok()?
     let (pixels, opaque) = decoded(data)?
     let bytes = pixels.px.len()
+    let cache_id = if opaque && bytes <= CACHE_BYTES { std.sync.next_unique_id() } else { 0 }
+    pixels.cache_id = cache_id
     let pm = Shared.new(move pixels)
     if bytes <= CACHE_BYTES {
-        Shared.with_mutex(res.cache) { mut cache => remember(mut cache, path, pm, opaque, bytes) }
+        Shared.with_mutex(res.cache) { mut cache => remember(mut cache, path, pm, cache_id, bytes) }
     }
     .Some(pm)
 }
@@ -124,10 +126,12 @@ pub fn Resources.load(res: Resources, rel: str) -> Option<Shared<Pixmap>> needs 
 }
 
 pub fn Resources.known_opaque(res: Resources, pixels: Pixmap) -> bool {
+    if pixels.cache_id == 0 { return false }
     Shared.with_mutex(res.cache) { mut cache =>
         for i in 0..cache.len() {
-            if cache[i].opaque && cache[i].bytes == pixels.px.len() {
-                if cache[i].pixels.with({ p => p.w == pixels.w && p.h == pixels.h && p.px == pixels.px }) { return true }
+            if cache[i].cache_id == pixels.cache_id {
+                // A structural clone retains the ID, but it can be edited after cloning.
+                return cache[i].pixels.with({ p => p == pixels })
             }
         }
         false

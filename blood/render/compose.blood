@@ -1,0 +1,96 @@
+namespace render
+
+@derive(Copy)
+priv struct Layer { backdrop: bool, text: bool }
+
+pub fn Renderer.compose(r: Renderer, p: cue.Project, out: (u32, u32), inp: Inputs, scene: cue.Scene)
+    -> Option<gfx.Pixmap> needs { std.sys.Fs, std.tasks.Tasks } {
+    compose_layer(r, p, out, inp, scene, Layer { backdrop: true, text: true })
+}
+
+priv fn compose_layer(r: Renderer, p: cue.Project, out: (u32, u32), inp: Inputs, scene: cue.Scene, layer: Layer)
+    -> Option<gfx.Pixmap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let (w, h) = (out.0.to_f32(), out.1.to_f32())
+    let place = placement(p, scene, w, h)
+    let canvas = if place.screen_area is .Some(area) && inp.screen is .Some(screen) {
+        compose_screen(r, p, out, inp, scene, layer, place, area, screen)?
+    } else if layer.backdrop {
+        backdrop(r, p.appearance, out)?
+    } else { gfx.Pixmap.new(out.0, out.1)? }
+    if place.camera_below && inp.screen.is_none() { draw_camera(r, mut canvas, p.camera, scene, inp, place) }
+    if p.appearance.scene_shadow is .Some(ss) && ss.overlay { draw_scene_shadow(mut canvas, r.assets, ss) }
+    if !place.camera_below { draw_camera(r, mut canvas, p.camera, scene, inp, place) }
+    draw_annotations(r, mut canvas, p, scene)
+    if layer.text { draw_tracks(r, mut canvas, p, scene) }
+    .Some(canvas)
+}
+
+priv fn compose_screen(r: Renderer, p: cue.Project, out: (u32, u32), inp: Inputs, scene: cue.Scene, layer: Layer,
+    place: Placement, area: gfx.R, screen: gfx.Pixmap) -> Option<gfx.Pixmap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let (w, h) = (out.0.to_f32(), out.1.to_f32())
+    let tilt = scene.rotation ?? p.zoom.rotation
+    if place.perspective { tilt.x -= 8.0; tilt.y += 14.0 }
+    if p.appearance.device is .Some(model) {
+        if rig_for(r, .Some(model)) is .Some(shared) {
+            defer Shared.release(move shared)
+            return shared.with { rig =>
+                let m = mockup_frame(p.appearance, scene, model, rig, screen, area, w.min(h))
+                let .Some(canvas) = under_screen(r, p, out, inp, scene, layer.backdrop, place, area, m.cam) else { return .None }
+                draw_mockup(r, mut canvas, model, rig, m, screen, tilt, p.appearance.shadow)
+                .Some(canvas)
+            }
+        }
+    }
+    let f = flat_frame(p.appearance, scene, screen, area, w.min(h))
+    let underlay = p.appearance.scene_shadow is .Some(ss) && !ss.overlay
+    let fast = layer.backdrop && !place.camera_below && !place.perspective && tilt.is_zero()
+        && p.appearance.browser.chrome == .None && !underlay && area == gfx.R.new(0.0, 0.0, w, h)
+        && (p.source.kind == .Recording || r.assets.known_opaque(screen))
+    let canvas = under_screen(r, p, out, inp, scene, layer.backdrop && !fast, place, area, f.cam)?
+    if tilt.x.abs() > 0.01 || tilt.y.abs() > 0.01 || tilt.z.abs() > 0.01 {
+        tilt.x = tilt.x.clamp(-80.0, 80.0)
+        tilt.y = tilt.y.clamp(-80.0, 80.0)
+        let plane = gfx.Pixmap.new(out.0, out.1)?
+        if !draw_flat(r, mut plane, p, scene, screen, area, f, false) { return .None }
+        let quad = rotate_quad(w.to_f64(), h.to_f64(), tilt)
+        if gfx.warp_to_quad(plane, quad) is .Some(warped) {
+            stamp(mut canvas, warped, 0, 0, 1.0, .None)
+        } else { stamp(mut canvas, plane, 0, 0, 1.0, .None) }
+    } else if !draw_flat(r, mut canvas, p, scene, screen, area, f, fast) { return .None }
+    .Some(canvas)
+}
+
+priv fn under_screen(r: Renderer, p: cue.Project, out: (u32, u32), inp: Inputs, scene: cue.Scene,
+    full: bool, place: Placement, area: gfx.R, cam: Cam) -> Option<gfx.Pixmap> needs { std.sys.Fs } {
+    let canvas = if full { backdrop(r, p.appearance, out)? } else { gfx.Pixmap.new(out.0, out.1)? }
+    if full && !place.camera_below && cam.z > 1.0 {
+        if background(r, p.appearance, out) is .Some(bg) {
+            defer Shared.release(move bg)
+            let clip: Option<gfx.Mask> = if area.w < out.0.to_f32() || area.h < out.1.to_f32() {
+                gfx.rounded_mask(out.0, out.1, area, 0.0)
+            } else { .None }
+            bg.with { pm =>
+                let paint = gfx.PixmapPaint { quality: .Bilinear }
+                let xf = background_transform(cam, area)
+                if clip is .Some(m) { canvas.draw_pixmap(0, 0, pm, paint, xf, .Some(m)) }
+                else { canvas.draw_pixmap(0, 0, pm, paint, xf, .None) }
+            }
+        }
+    }
+    if place.camera_below { draw_camera(r, mut canvas, p.camera, scene, inp, place) }
+    if p.appearance.scene_shadow is .Some(ss) && !ss.overlay { draw_scene_shadow(mut canvas, r.assets, ss) }
+    .Some(canvas)
+}
+
+priv fn draw_tracks(r: Renderer, mut canvas: gfx.Pixmap, p: cue.Project, scene: cue.Scene) {
+    if p.keys.visible && scene.text.keys is .Some(keys) {
+        r.fonts.with { fonts => draw_shown(mut canvas, fonts, p.keys.style, keys, scene.time) }
+    }
+    if p.captions.visible && scene.text.caption is .Some(line) {
+        r.fonts.with { fonts =>
+            if caption_face(fonts, p.captions.style.font) is .Some(font) {
+                draw_caption(r, mut canvas, font, p.captions.style, line, scene.time)
+            }
+        }
+    }
+}

@@ -1,0 +1,70 @@
+namespace actions
+
+test "every configured global action has one stable native command id" {
+    let seen: Set<core.GlobalAction> = Set.new()
+    assert event_for(0).is_none()
+    assert event_for(2).is_none()
+    assert event_for(23).is_none()
+    assert event_for(1) == .Some(.OpenLibrary)
+    assert event_for(22) == .Some(.Quit)
+    for i in 0..MENU.len() {
+        if event_for(i.to_u32() + 1) is .Some(.Global(a)) {
+            assert seen.insert(a)
+            for os in [std.os.Os.MacOs, .Linux, .Windows] {
+                assert key_code(os, a.default_shortcut().key).is_some()
+            }
+        }
+    }
+    for a in core.GLOBAL_ACTION_ALL { assert seen.contains(a) }
+}
+
+test "native keycodes distinguish valid Carbon zero, function keys, punctuation and invalid chords" {
+    assert key_code(.MacOs, "A") == .Some(0)
+    assert key_code(.Windows, "A") == .Some(65)
+    assert key_code(.Linux, "A") == .Some(97)
+    assert key_code(.MacOs, "F20") == .Some(90)
+    assert key_code(.Windows, "F20") == .Some(131)
+    assert key_code(.Linux, "F20") == .Some(0xffd1)
+    assert key_code(.Windows, "=") == .Some(0xbb)
+    assert key_code(.Linux, "Backspace") != key_code(.Linux, "Delete")
+    for invalid in ["", "Ctrl", "F0", "F21", "Spacebar", "AB"] {
+        assert key_code(.Linux, invalid).is_none()
+    }
+    let sc = core.Shortcut.new(core.CTRL_SHIFT, "Space")
+    assert modifiers(.MacOs, sc) == 4608
+    assert modifiers(.Windows, sc) == 6
+    assert modifiers(.Linux, sc) == 5
+}
+
+test "menu uses AppKit key equivalents, current bindings and recording state" {
+    let settings = core.Settings {}
+    let bar = item_for(.Global(.ShowBar), settings.global, false, .MacOs)
+    assert bar.label == "New Capture" && bar.key == " " && bar.flags == 0x60000
+    let quit = item_for(.Quit, settings.global, false, .MacOs)
+    assert quit.key == "q" && quit.flags == 0x100000
+    assert item_for(.Settings, settings.global, false, .MacOs).key == ","
+    assert !item_for(.Global(.StopRecording), settings.global, false, .Linux).enabled
+    assert item_for(.Global(.StopRecording), settings.global, true, .Windows).enabled
+    assert item_for(.Global(.CaptureText), settings.global, true, .Windows).label == "Capture Text\tShift+Win+T"
+    settings.global.insert(.ShowBar, .None)
+    assert item_for(.Global(.ShowBar), settings.global, false, .MacOs).key.is_empty()
+    assert item_for(.Global(.ShowBar), settings.global, false, .Linux).label == "New Capture"
+}
+
+test "registration skips disabled, invalid and duplicate shortcuts before grabbing any keys" {
+    let settings = core.Settings {}
+    settings.global.insert(.ShowBar, .None)
+    settings.global.insert(.RecordArea, .Some(core.Shortcut.new(core.CTRL_SHIFT, "A")))
+    settings.global.insert(.RecordDisplay, .Some(core.Shortcut.new(core.CTRL_SHIFT, "unknown")))
+    for os in [std.os.Os.MacOs, .Windows, .Linux] {
+        let failures: Map<core.GlobalAction, str> = Map.new()
+        let active = registrations(settings.global, os, mut failures)
+        assert active.len() == 5
+        assert failures.len() == 2
+        assert failures.contains(.RecordArea) && failures.contains(.RecordDisplay)
+        for binding in active {
+            assert event_for(binding.id) == .Some(.Global(binding.action))
+            assert binding.action != .ShowBar && !failures.contains(binding.action)
+        }
+    }
+}

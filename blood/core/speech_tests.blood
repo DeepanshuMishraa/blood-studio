@@ -1,0 +1,46 @@
+namespace core
+
+test "case and helper events" {
+    assert cue.LetterCase.Title.apply("hELLO") == "Hello"
+    assert cue.LetterCase.Upper.apply("go") == "GO"
+    assert parse_event(r#"{"event":"progress","stage":"transcribe","fraction":0.5}"#) == .Some(.Progress(0.5))
+    let line = r#"{"event":"transcript","locale":"en_US","words":[{"text":"Hi","start":0.1,"end":0.4}]}"#
+    let t = cue.Transcript { locale: "en_US", words: [cue.Word { text: "Hi", start: 0.1, end: 0.4 }] }
+    assert parse_event(line) == .Some(.Transcript(move t))
+    assert parse_event(r#"{"event":"error","message":"nope"}"#) == .Some(.Error("nope"))
+    assert parse_event("garbage").is_none()
+}
+
+test "listener preserves partial lines and flushes the last event at EOF" {
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("{\"event\":\"ready\"}\n{\"event\":\"hea")
+    let first = drain_words(mut pending, false)
+    assert first.len() == 1 && first[0] is .Ready
+    pending.push_str("rd\",\"text\":\"Hello\"}")
+    assert drain_words(mut pending, false).is_empty()
+    let rest = drain_words(mut pending, true)
+    assert rest.len() == 1 && rest[0] == .Words { text: "Hello", settled: false }
+    assert pending.is_empty()
+}
+
+@target(os: "linux", os: "macos")
+test "speech runner reports progress and accepts an unterminated final line" {
+    provide { std.sys.Host } {
+        let cmd = media.command("/usr/bin/printf", ["%s\\n%s\\n%s",
+            r#"{"event":"progress","fraction":-1.0}"#,
+            r#"{"event":"progress","fraction":1.4}"#,
+            r#"{"event":"transcript","locale":"en","words":[{"text":"test","start":0,"end":1}]}"#,
+        ])
+        let progress: Vec<f32> = []
+        let t = run_helper(cmd, { value => progress.push(value) })?
+        assert t.words.len() == 1 && t.words[0].text == "test"
+        assert progress.len() == 2 && progress[0] == 0.0 && progress[1] == 1.0
+    }
+}
+
+test "transcription rejects a missing microphone without launching a helper" {
+    provide { std.sys.Host } {
+        let p = load("blood/core/fixtures/shot")?
+        assert (try transcribe("", p, { _ => () })) is .Err(.NoMic)
+    }
+}

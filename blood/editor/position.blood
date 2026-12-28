@@ -1,0 +1,103 @@
+namespace editorui
+
+@derive(Copy, Eq, Show)
+pub enum PosTarget { ZoomPosition, ZoomFocus, ShadowOffset, CameraAnchor, Captions, Keys }
+
+priv fn pan_extent(src: cue.Source) -> cue.V2 {
+    cue.V2 { x: src.width.to_f32().clamp(1.0, 1920.0) * 1.2, y: src.height.to_f32().clamp(1.0, 1080.0) * 1.2 }
+}
+
+fn PosTarget.write(target: PosTarget, mut s: Model, position: cue.V2) {
+    let at = position.unit()
+    match target {
+        .ZoomPosition => {
+            let extent = pan_extent(s.project.source)
+            s.set_param(.PosX, (0.5 - at.x) * extent.x)
+            s.set_param(.PosY, (0.5 - at.y) * extent.y)
+        }
+        .ZoomFocus => {
+            if s.effect() is .Some(i) {
+                let side = s.side
+                s.project.zoom.blocks[i].edit_keyframe(side) { mut k => k.focus = .Some(at) }
+            }
+        }
+        .ShadowOffset => s.project.appearance.shadow.offset = cue.V2 { x: at.x * 2.0 - 1.0, y: at.y * 2.0 - 1.0 }
+        .CameraAnchor => {
+            let layer = s.layer()
+            s.project.camera.edit_look(layer) { mut l => l.anchor = cue.Anchor { x: at.x, y: at.y } }
+        }
+        .Captions => s.project.captions.style.position = at
+        .Keys => s.project.keys.style.position = at
+    }
+}
+
+priv fn PosTarget.point(target: PosTarget, s: Model) -> cue.V2 {
+    match target {
+        .ZoomPosition => {
+            let extent = pan_extent(s.project.source)
+            cue.V2 { x: 0.5 - s.param_value(.PosX) / extent.x, y: 0.5 - s.param_value(.PosY) / extent.y }.unit()
+        }
+        .ZoomFocus => {
+            let centre = cue.V2 { x: 0.5, y: 0.5 }
+            if s.effect() is .Some(i) { s.project.zoom.blocks[i].keyframe(s.side).focus ?? centre } else { centre }
+        }
+        .ShadowOffset => {
+            let offset = s.project.appearance.shadow.offset
+            cue.V2 { x: (offset.x + 1.0) * 0.5, y: (offset.y + 1.0) * 0.5 }
+        }
+        .CameraAnchor => {
+            let look = s.project.camera.look()
+            if s.layer() is .Some(i) { look = s.project.camera.clips[i].look ?? look }
+            cue.V2 { x: look.anchor.x, y: look.anchor.y }
+        }
+        .Captions => s.project.captions.style.position
+        .Keys => s.project.keys.style.position
+    }
+}
+
+fn grid(s: Model, mut v: ui.View<Msg>, target: PosTarget, w: f32) {
+    let h = w * 0.5
+    let point = target.point(s)
+    v.stack("${target}", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(plate()), radius: 12.0 }) }) { v =>
+        let x = v.spring("x", 8.0 + (w - 16.0) * point.x, ui.motion.INSTANT)
+        let y = v.spring("y", 8.0 + (h - 16.0) * point.y, ui.motion.INSTANT)
+        v.canvas("dots", ui.Size { w, h }) { mut g, _ =>
+            for row in 0..5 {
+                for col in 0..9 {
+                    let origin = pt(8.0 + (w - 16.0) * col.to_f32() / 8.0, 8.0 + (h - 16.0) * row.to_f32() / 4.0)
+                    g.line(origin, origin.translate(0.01, 0.0), thread(2.5, dust().with_alpha(0.5)))
+                }
+            }
+            g.line(pt(x, y), pt(x + 0.01, y), thread(14.0, bone()))
+            g.line(pt(x, y), pt(x + 0.01, y), thread(7.0, blood()))
+        }
+        bare(mut v, "grid", "Position", 9.0, .Position { target, at: cue.V2 { x: 0.5, y: 0.5 }, kind: .End })
+        v.on_drag { e =>
+            let at = cue.V2 { x: (e.x - e.rect.x - 8.0) / (w - 16.0), y: (e.y - e.rect.y - 8.0) / (h - 16.0) }
+            .Some(.Position { target, at, kind: e.kind })
+        }
+    }
+}
+
+priv fn needle(mut g: ui.canvas.Ctx, frame: cue.MovementFrame, w: f32, alpha: f32) {
+    let angle = frame.angle * 0.017453293 - 0.45
+    let x = (0.16 + 0.68 * frame.x) * w
+    let tip = pt(x - angle.sin() * 9.0, 28.0 - angle.cos() * 9.0)
+    let base = tip.translate(angle.sin() * 21.0, angle.cos() * 21.0)
+    let pen = thread(3.5, bone().with_alpha(alpha))
+    g.line(tip, base, pen)
+    g.line(tip, base.translate(-8.0 * angle.cos() - 6.0 * angle.sin(), 8.0 * angle.sin() - 6.0 * angle.cos()), pen)
+    g.line(tip, base.translate(8.0 * angle.cos() - 6.0 * angle.sin(), -8.0 * angle.sin() - 6.0 * angle.cos()), pen)
+}
+
+fn movement(s: Model, mut v: ui.View<Msg>, w: f32) {
+    v.canvas("movement", ui.Size { w, h: 56.0 }) { mut g, _ =>
+        for side in [0.16f32, 0.84] {
+            g.line(pt(side * w, 6.0), pt(side * w, 50.0), thread(2.0, blood()))
+        }
+        for i in 1..7 {
+            if s.movement.ghost(s.elapsed, i.to_u32()) is .Some(frame) { needle(mut g, frame, w, 0.14) }
+        }
+        needle(mut g, s.movement.at(s.elapsed), w, 1.0)
+    }
+}

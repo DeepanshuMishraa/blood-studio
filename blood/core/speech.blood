@@ -1,0 +1,153 @@
+namespace core
+
+pub struct Listener {
+    priv process: std.sys.IoChild
+    priv pending: std.bytes.Bytes
+}
+
+pub fn Listener.start(mic: Option<str>, hint: [str]) -> Listener needs { std.sys.Env, std.sys.Process } fails { media.MediaError } {
+    let args: Vec<str> = ["listen"]
+    if mic is .Some(id) { args.push("--mic"); args.push(id.clone()) }
+    if !hint.is_empty() {
+        let words = ""
+        for i in 0..hint.len() {
+            if i > 0 { words.push(" ") }
+            words.push(hint[i])
+        }
+        args.push("--hint")
+        args.push(move words)
+    }
+    let cmd = media.command(media.helper_path(), move args)
+    Listener { process: media.spawn(cmd, true)?, pending: std.bytes.Bytes.new() }
+}
+
+priv fn drain_words(mut buffer: std.bytes.Bytes, eof: bool) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    let start: u64 = 0
+    for i in 0..buffer.len() {
+        if buffer.byte(i) == '\n' {
+            if Heard.parse(buffer.to_str_range(start, i) ?? "") is .Some(item) { out.push(move item) }
+            start = i + 1
+        }
+    }
+    buffer.consume(start)
+    if eof && !buffer.is_empty() {
+        if Heard.parse(buffer.to_str() ?? "") is .Some(item) { out.push(move item) }
+        buffer.clear()
+    }
+    out
+}
+
+pub fn Listener.drain(mut listener: Listener) -> Vec<Heard> {
+    let eof = false
+    loop {
+        match try listener.process.read_stdout_within(mut listener.pending, 0) {
+            .Ok(0) => { eof = true; break }
+            .Ok(_) => continue
+            .Err(_) => break
+        }
+    }
+    drain_words(mut listener.pending, eof)
+}
+
+pub fn Listener.close(move listener: Listener) needs { std.sys.Process } {
+    listener.process.close_stdin()
+    std.sys.IoChild.abort(move listener.process)
+}
+
+@derive(Eq, Show)
+pub enum TranscribeError { NoMic, FfmpegMissing, Extract(str), Helper(str), Empty }
+
+pub fn TranscribeError.message(e: TranscribeError) -> str {
+    match e {
+        .NoMic => "This recording has no microphone track, so there's nothing to transcribe."
+        .FfmpegMissing => "Can't read the microphone track: ffmpeg was not found. Install ffmpeg and try again."
+        .Extract(m) => "Couldn't read the microphone track ($m). The recording is unchanged; try again."
+        .Helper(m) => "$m The recording is unchanged."
+        .Empty => "No speech was found in the microphone track. Check the mic was on while recording."
+    }
+}
+
+@derive(Eq)
+priv enum SpeechEvent { Progress(f32), Transcript(cue.Transcript), Error(str) }
+
+@derive(std.Json)
+priv struct SpeechLine {
+    event: str
+    fraction: Option<f32>
+    locale: Option<str>
+    words: Option<Vec<cue.Word>>
+    message: Option<str>
+}
+
+priv fn parse_event(line: str) -> Option<SpeechEvent> {
+    let raw = (try std.json.decode<SpeechLine>(line)).ok()?
+    match raw.event {
+        "progress" => .Some(.Progress(raw.fraction?.clamp(0.0, 1.0)))
+        "transcript" => .Some(.Transcript(cue.Transcript { locale: raw.locale?, words: raw.words? }))
+        "error" => .Some(.Error(raw.message?))
+        _ => .None
+    }
+}
+
+priv struct SpeechResult {
+    found: Option<cue.Transcript> = .None
+    failure: Option<str> = .None
+}
+
+priv fn receive(mut result: SpeechResult, line: str, progress: f32 -> ()) {
+    match parse_event(line) {
+        .Some(.Progress(value)) => progress(value)
+        .Some(.Transcript(t)) => result.found = .Some(move t)
+        .Some(.Error(m)) => result.failure = .Some(move m)
+        .None => ()
+    }
+}
+
+priv fn run_helper(cmd: std.sys.Command, progress: f32 -> ()) -> cue.Transcript
+    needs { std.sys.Process } fails { TranscribeError } {
+    let process = media.spawn(cmd, false) catch { e => fail TranscribeError.Helper("Couldn't start the speech helper (${e.message()}).") }
+    let buffer = std.bytes.Bytes.new()
+    let result = SpeechResult {}
+    let scanned: u64 = 0
+    while (process.read_stdout_some(mut buffer) ?? 0) > 0 {
+        let start: u64 = 0
+        for i in scanned..buffer.len() {
+            if buffer.byte(i) != '\n' { continue }
+            receive(mut result, buffer.to_str_range(start, i) ?? "", progress)
+            start = i + 1
+        }
+        buffer.consume(start)
+        scanned = buffer.len()
+    }
+    if !buffer.is_empty() { receive(mut result, buffer.to_str() ?? "", progress) }
+    if (try std.sys.IoChild.wait(move process)) is .Err(e) && result.failure.is_none() {
+        result.failure = .Some("The speech helper stopped without a transcript ($e).")
+    }
+    match move result.found {
+        .Some(t) => move t
+        .None => fail TranscribeError.Helper(result.failure ?? "The speech helper stopped without a transcript.")
+    }
+}
+
+pub fn transcribe(dir: str, p: cue.Project, progress: f32 -> ()) -> cue.Transcript
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { TranscribeError } {
+    if !p.source.has_mic { fail .NoMic }
+    let wav = child(dir, "transcript-audio.wav")
+    let mic = if p.source.has_system_audio { "0:a:1" } else { "0:a:0" }
+    // Pad a late-starting mic track so word times stay on the video clock.
+    let cmd = media.command("ffmpeg", [
+        "-v", "error", "-y", "-nostdin", "-i", screen_video(dir), "-map", mic,
+        "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", wav.clone(),
+    ])
+    let out = media.output(cmd) catch {
+        media.MediaError.FfmpegMissing => fail TranscribeError.FfmpegMissing
+        e => fail TranscribeError.Extract(e.message())
+    }
+    defer { let _ = try std.sys.Fs.remove(wav) }
+    if !(out.status is .Code(0)) { fail .Extract(out.stderr.trim()) }
+    let helper = media.command(media.helper_path(), ["transcribe", "--in", wav.clone()])
+    let t = run_helper(helper, progress)?
+    if t.words.is_empty() { fail .Empty }
+    t
+}

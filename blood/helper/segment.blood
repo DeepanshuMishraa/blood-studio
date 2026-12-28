@@ -1,0 +1,133 @@
+namespace helper
+
+@derive(Copy)
+@repr(C)
+priv struct Size { w: f64, h: f64 }
+
+priv extern service Segment {
+    @objc_class("AVURLAsset") fn asset_cls() -> Obj
+    @objc("URLAssetWithURL:options:") fn asset(cls: Obj, url: Obj, options: Option<Obj>) -> Obj
+    @objc("tracksWithMediaType:") fn tracks(asset: Obj, media: Obj) -> Obj
+    @objc_class("AVAssetReader") fn reader_cls() -> Obj
+    @objc("assetReaderWithAsset:error:") fn reader(cls: Obj, asset: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc_class("AVAssetReaderTrackOutput") fn output_cls() -> Obj
+    @objc("assetReaderTrackOutputWithTrack:outputSettings:") fn output(cls: Obj, track: Obj, settings: Obj) -> Obj
+    @objc("startReading") fn start(reader: Obj) -> u8
+    @objc("copyNextSampleBuffer") fn next(output: Obj) -> Option<Obj>
+    @objc("nominalFrameRate") fn fps(track: Obj) -> f32
+    @objc("naturalSize") fn size(track: Obj) -> Size
+    @objc_class("VNGeneratePersonSegmentationRequest") fn cls() -> Obj
+    @objc("setQualityLevel:") fn quality(request: Obj, quality: u64)
+    @objc("setOutputPixelFormat:") fn format(request: Obj, format: u32)
+    @objc("initWithCVPixelBuffer:options:") fn handler(handler: Obj, pb: Obj, options: Obj) -> Obj
+    @objc("pixelBuffer") fn mask(result: Obj) -> Obj
+    @objc("render:toBitmap:rowBytes:bounds:format:colorSpace:") fn render(ctx: Obj, img: Obj, @ptr mut bytes: [u8], row: i64, move bounds: Rect, format: i32, color: Obj)
+    fn gray() -> Obj = "CGColorSpaceCreateDeviceGray"
+    @objc_class("NSUUID") fn uuid_cls() -> Obj
+    @objc("UUID") fn uuid(cls: Obj) -> Obj
+    @objc("UUIDString") fn string(uuid: Obj) -> Obj
+}
+
+priv const MASK_WIDTH: u32 = 256
+
+priv fn mask_height(size: Size) -> u32 {
+    std.num.max(2, (MASK_WIDTH.to_f64() * size.h / size.w).round().to_u32())
+}
+
+priv fn mask_header(height: u32, count: u32, fps: f32) -> std.bytes.Bytes {
+    let header = std.bytes.Bytes.with_capacity(16)
+    header.push_u32_le(MASK_WIDTH)
+    header.push_u32_le(height)
+    header.push_u32_le(count)
+    header.push_u32_le(std.num.max(1, fps.round().to_u32()))
+    header
+}
+
+priv fn mask_frame(pb: Obj, req: Obj, ctx: Obj, gray: Obj, height: u32, mut frame: [u8]) -> bool needs { Native, Segment } {
+    let handler = Mac.auto(Segment.handler(Mac.alloc(Vision.cls()), pb, dict()))
+    let err: Option<Obj> = .None
+    let .Some(results) = perform(handler, req, mut err) else { return false }
+    if Mac.count(results) == 0 { return false }
+    let mask = Segment.mask(Mac.at(results, 0))
+    let ci = Image.image(Image.cls(), mask)
+    let bounds = Rect { w: MASK_WIDTH.to_f64(), h: height.to_f64() }
+    let extent = Image.extent(ci)
+    let scaled = Image.transform(ci, Transform { a: bounds.w / extent.w, d: bounds.h / extent.h })
+    Segment.render(ctx, scaled, mut frame, MASK_WIDTH.to_i64(), bounds, Image.gray().read(), gray)
+    true
+}
+
+priv fn write_masks(fd: std.os.Fd, reader: Obj, output: Obj, height: u32, fps: f32) -> u32 needs { Native, Segment } fails { Error, std.sys.IoError } {
+    let req = Mac.auto(Mac.new(Segment.cls()))
+    Segment.quality(req, 1)
+    Segment.format(req, 0x4c303038)
+    let ctx = context(false)
+    let gray = Segment.gray()
+    defer Screen.cf_release(gray)
+    let size = MASK_WIDTH.to_u64() * height.to_u64()
+    let empty = std.bytes.Bytes.zeroed(size)
+    let frame = Vec.filled<u8>(size, 0)
+    let count: u32 = 0
+    std.sys.Fs.write_all(fd, std.bytes.Bytes.zeroed(16))?
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let .Some(sample) = Segment.next(output) else { break }
+        defer Screen.cf_release(sample)
+        let .Some(pb) = Writer.image(sample) else { continue }
+        if mask_frame(pb, req, ctx, gray, height, mut frame.view_of_mut()) {
+            std.sys.Fs.write_all(fd, frame)?
+        } else {
+            std.sys.Fs.write_all(fd, empty)?
+        }
+        count += 1
+        if count % 15 == 0 { emit("{\"event\":\"progress\",\"frames\":$count}") }
+    }
+    if Writer.status(reader) != 2 || count == 0 {
+        if Writer.error(reader) is .Some(e) { fail error(message(.Some(e))) }
+        fail error("The camera video could not be decoded.")
+    }
+    let header = mask_header(height, count, fps)
+    let at: u64 = 0
+    while at < header.len() {
+        let n = std.sys.Fs.write_at(fd, at, header.view_of()[at..])?
+        if n == 0 { fail error("Could not write the camera mask header.") }
+        at += n
+    }
+    count
+}
+
+priv fn segment(args: Vec<str>) needs { Native, Segment } fails { Error } {
+    let .Some(path) = arg(args, "--in") else { fail error("segment needs --in and --out") }
+    let .Some(out) = arg(args, "--out") else { fail error("segment needs --in and --out") }
+    let asset = Segment.asset(Segment.asset_cls(), file_url(path), .None)
+    let tracks = Segment.tracks(asset, Devices.video().read())
+    if Mac.count(tracks) == 0 { fail error("No video track in $path") }
+    let track = Mac.at(tracks, 0)
+    let err: Option<Obj> = .None
+    let .Some(reader) = Segment.reader(Segment.reader_cls(), asset, mut err) else { fail error("Cannot read $path") }
+    let output = Segment.output(Segment.output_cls(), track, pixel_settings(BGRA))
+    Camera.add_output(reader, output)
+    if Segment.start(reader) == 0 { fail error(message(Writer.error(reader))) }
+    let fps = Segment.fps(track)
+    let size = Segment.size(track)
+    if size.w <= 0.0 || size.h <= 0.0 { fail error("The camera video has no frame dimensions.") }
+    let h = mask_height(size)
+    let staging = if args.contains("--temporary") { out.clone() } else {
+        let uuid = text(Segment.string(Segment.uuid(Segment.uuid_cls())))
+        "$out.$uuid.partial"
+    }
+    let fd = std.sys.Fs.open(staging, .CreateNew) catch { e => fail error("Cannot create camera mask: $e") }
+    errdefer remove_file(file_url(staging))
+    let count = try {
+        defer std.sys.Fs.close(move fd)?
+        write_masks(fd, reader, output, h, fps)?
+    } catch {
+        Error { message } => fail error("Camera mask was not saved: $message")
+        std.sys.IoError { kind, .. } => fail error("Camera mask was not saved: $kind")
+    }
+    if staging != out {
+        std.sys.Fs.rename(staging, out) catch { e => fail error("Camera mask was not saved: $e") }
+    }
+    emit("{\"event\":\"segmented\",\"path\":${std.json.encode(out)},\"frames\":$count,\"width\":$MASK_WIDTH,\"height\":$h}")
+}

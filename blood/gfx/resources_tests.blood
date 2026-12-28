@@ -34,6 +34,33 @@ test "extracted_assets_are_present" {
     }
 }
 
+test "only the cached opaque decode qualifies, not equal source pixels or edited copies" {
+    provide { std.sys.MemFs } {
+        let res = Resources.at(".")
+        defer Resources.release(move res)
+        for alpha in [255u8, 100u8] {
+            let pm = frame(400, 250)
+            pm.fill(Color.from_rgba8(150, 20, 8, 255))
+            let i: u64 = (125 * 400 + 200) * 4
+            for k in 0..3 { pm.px[i + k] = 0 }
+            pm.px[i + 3] = alpha
+            let path = "screen-$alpha.png"
+            assert pm.save_png(path)
+            let .Some(decoded) = res.load_abs(path) else { assert false; return }
+            defer Shared.release(move decoded)
+            std.sys.Fs.remove(path)?
+            decoded.with { p =>
+                assert p == pm
+                assert res.known_opaque(p) == (alpha == 255)
+                assert !res.known_opaque(pm)
+                let edit = p.clone()
+                edit.px[i + 3] = 0
+                assert !res.known_opaque(edit)
+            }
+        }
+    }
+}
+
 test "all_wallpapers_exist" {
     provide { std.sys.Host } {
         let res = Resources.new()

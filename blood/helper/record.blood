@@ -184,6 +184,7 @@ priv fn stopped(dir: str, count: u64) needs { std.sys.Stdio } {
 priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     let .Some(spec) = arg(args, "--target") else { fail error("record needs --target and --out") }
     let .Some(dir) = arg(args, "--out") else { fail error("record needs --target and --out") }
+    if spec.starts_with("phone:") { return phone_record(spec[6..], dir, args)? }
     let target = resolve(spec, true)?
     let fps = std.num.clamp(std.num.parse_i64(arg(args, "--fps") ?? "60") ?? 60, 1, 2147483647).to_i32()
     let system = args.contains("--system-audio")
@@ -201,12 +202,17 @@ priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     let sink = Stream.output(clock, Stream.callback(), std.mem.size_of<Track>())
     let storage = Stream.storage(sink)
     storage.write(track)
+    let camera: Option<Capture> = .None
+    if arg(args, "--camera") is .Some(id) {
+        camera = .Some(start_camera(find_camera(id)?, CAMERA, clock, args, dir)?)
+    }
     let granted = keys && (Stream.preflight() != 0 || Stream.request() != 0)
     let names: Vec<str> = if granted { labels() } else { [] }
     let monitor = start_monitor(clock, granted)
     let streams = start_streams(target, fps, sink, system, mic) catch {
         Error { message } => {
             stop_monitor(monitor)
+            if camera is .Some(c) { let _ = finish_camera(c) }
             fail error("Could not start recording: $message")
         }
     }
@@ -217,6 +223,7 @@ priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
     if streams.1 is .Some(a) { let _ = Stream.capture(a, 0) }
     Stream.drain(sink)
     track = storage.read()
+    let cam_start: Option<f64> = if camera is .Some(c) { finish_camera(c) } else { .None }
     finish(track)?
     let t0 = Writer.seconds(track.start)
     let events = Events {}
@@ -226,6 +233,7 @@ priv fn run_record(args: Vec<str>) needs { Native } fails { Error } {
         for i in 0..count { log_event(mut events, items.read_at(i), t0, target.frame, names) }
     }
     let meta = Meta { width: target.width, height: target.height, scale: target.scale, fps,
+        has_camera: cam_start.is_some(), camera_offset: (cam_start ?? t0) - t0,
         points_w: target.frame.w, points_h: target.frame.h, has_system_audio: system, has_mic: mic.is_some() }
     let access: Option<bool> = if keys { .Some(granted) } else { .None }
     std.sys.Fs.write_atomic(std.path.join(dir, "cursor.json"), cursor_log(meta, events, access)) catch {

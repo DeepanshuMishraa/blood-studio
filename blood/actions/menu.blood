@@ -1,0 +1,75 @@
+namespace actions
+
+@derive(Copy, Eq)
+pub enum Event {
+    OpenLibrary, Screenshot, Video, Web, Phone,
+    Global(core.GlobalAction), About, Settings, Quit
+}
+
+priv const MENU: [Option<Event>; 22] = [
+    .Some(.OpenLibrary), .None,
+    .Some(.Global(.ShowBar)), .None,
+    .Some(.Screenshot), .Some(.Video), .Some(.Web), .Some(.Phone), .None,
+    .Some(.Global(.ScreenshotArea)), .Some(.Global(.CaptureText)),
+    .Some(.Global(.ScreenshotDisplay)), .Some(.Global(.ScreenshotWindow)), .None,
+    .Some(.Global(.RecordArea)), .Some(.Global(.RecordDisplay)),
+    .Some(.Global(.StopRecording)), .None,
+    .Some(.About), .Some(.Settings), .None, .Some(.Quit),
+]
+
+priv fn event_for(id: u32) -> Option<Event> {
+    if id == 0 || id.to_u64() > MENU.len() { return .None }
+    MENU[id.to_u64() - 1]
+}
+
+priv fn title(event: Event) -> str {
+    match event {
+        .OpenLibrary => "Open Library"
+        .Screenshot => "Capture Screenshot"
+        .Video => "Capture Recording"
+        .Web => "Capture Web Page"
+        .Phone => "Capture iPhone"
+        .About => "About Cue…"
+        .Settings => "Settings…"
+        .Quit => "Quit Cue"
+        .Global(a) => match a {
+            .ShowBar => "New Capture"
+            .ScreenshotArea => "Capture Area"
+            .CaptureText => "Capture Text"
+            .ScreenshotDisplay => "Capture Display"
+            .ScreenshotWindow => "Capture Window"
+            .RecordArea => "Record Area"
+            .RecordDisplay => "Record Display"
+            .StopRecording => "Stop Recording"
+        }
+    }
+}
+
+priv struct Item {
+    label: str
+    key: str = ""
+    flags: u32 = 0
+    enabled: bool = true
+}
+
+priv fn item_for(event: Event, bindings: core.GlobalBindings, recording: bool, os: std.os.Os) -> Item {
+    let item = Item { label: title(event), enabled: recording || event != .Global(.StopRecording) }
+    let binding: Option<core.Shortcut> = match event {
+        .Global(a) => bindings.get(a)
+        .Settings if os is .MacOs => .Some(core.Shortcut.new(core.CMD, ","))
+        .Quit if os is .MacOs => .Some(core.Shortcut.new(core.CMD, "Q"))
+        _ => .None
+    }
+    if binding is .Some(sc) && key_code(os, sc.key).is_some() {
+        if os is .MacOs {
+            if sc.key == "Space" || sc.key.len() == 1 {
+                item.key = if sc.key == "Space" { " " } else { sc.key.ascii_lower_str() }
+                item.flags = mask(sc, 0x40000, 0x80000, 0x20000, 0x100000)
+            }
+        } else {
+            item.label.push(if os is .Windows { "\t" } else { "    " })
+            item.label.push(accelerator(os, sc))
+        }
+    }
+    item
+}
