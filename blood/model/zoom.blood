@@ -1,0 +1,282 @@
+/// Zoom effects: keyframes, easing and cursor motion.
+namespace cue
+
+/// Zoom is either driven by cursor activity, set by hand, or off.
+@derive(std.Json, Copy, Eq, Show)
+pub enum ZoomMode { Auto, Manual, None }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Rotation3d {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+pub const NO_ROTATION: Rotation3d = Rotation3d { x: 0.0, y: 0.0, z: 0.0 }
+
+pub fn Rotation3d.is_zero(r: Rotation3d) -> bool { r == NO_ROTATION }
+
+/// Within the editable range: a full turn either way around y (so a keyframe can spin the
+/// device), half a turn around x and z.
+pub fn Rotation3d.clamped(r: Rotation3d) -> Rotation3d {
+    Rotation3d { x: r.x.clamp(-180.0, 180.0), y: r.y.clamp(-360.0, 360.0), z: r.z.clamp(-180.0, 180.0) }
+}
+
+/// The curve an effect follows as it eases in (and, mirrored, out).
+@derive(std.Json, Copy, Eq, Show)
+pub enum Easing {
+    Smooth
+    Linear
+    EaseIn
+    EaseOut
+    EaseInOut
+    Spring
+    Bouncy
+}
+
+pub const EASING_ALL: [Easing; 7] = [Easing.Smooth, Easing.Linear, Easing.EaseIn, Easing.EaseOut, Easing.EaseInOut, Easing.Spring, Easing.Bouncy]
+
+pub fn Easing.label(x: Easing) -> str {
+    match x {
+        .Smooth => "Smooth",
+        .Linear => "Linear",
+        .EaseIn => "Ease in",
+        .EaseOut => "Ease out",
+        .EaseInOut => "Ease in-out",
+        .Spring => "Spring",
+        .Bouncy => "Bouncy",
+    }
+}
+
+/// Progress 0..1 to effect weight. 0 maps to 0 and 1 to 1; springs pass above 1 on the way.
+pub fn Easing.apply(e: Easing, x: f64) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    let y: f64 = match e {
+        // Smootherstep: no jerk at either end.
+        .Smooth => t * t * t * (t * (t * 6.0 - 15.0) + 10.0),
+        .Linear => t,
+        .EaseIn => t * t * t,
+        .EaseOut => 1.0 - cube(1.0 - t),
+        .EaseInOut => if t < 0.5 { 4.0 * t * t * t } else { 1.0 - cube(2.0 - 2.0 * t) / 2.0 },
+        .Spring => spring(t, 0.5, 11.0),
+        .Bouncy => spring(t, 0.28, 13.0),
+    }
+    y.to_f32()
+}
+
+priv fn cube(x: f64) -> f64 { x * x * x }
+
+/// Step response of a damped spring (damping ratio `zeta`, natural frequency `omega` per unit
+/// progress), corrected so it lands exactly on 1 at t = 1.
+priv fn spring(t: f64, zeta: f64, omega: f64) -> f64 {
+    spring_raw(t, zeta, omega) + (1.0 - spring_raw(1.0, zeta, omega)) * t
+}
+
+priv fn spring_raw(t: f64, zeta: f64, omega: f64) -> f64 {
+    let wd = omega * (1.0 - zeta * zeta).sqrt()
+    1.0 - (0.0 - zeta * omega * t).exp() * ((wd * t).cos() + zeta * omega / wd * (wd * t).sin())
+}
+
+/// One end of a zoom effect: how far in, where it looks, and its extra pan and tilt.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Keyframe {
+    pub scale: f32
+    /// Source-normalised focus; None follows the cursor.
+    pub focus: Option<V2>
+    pub position: V2
+    pub rotation: Rotation3d
+    /// Where the Duo's hinge goes at this keyframe; None keeps its resting state.
+    pub fold: Option<DuoFold>
+    /// Where the MacBook lid goes at this keyframe; None keeps its resting state.
+    pub lid: Option<Lid>
+}
+
+/// `a` blended toward `b` by `k`. A focus pinned on one side only is kept, so the framing
+/// never jumps to the centre.
+pub fn Keyframe.lerp(a: Keyframe, b: Keyframe, k: f32) -> Keyframe {
+    Keyframe {
+        scale: a.scale + (b.scale - a.scale) * k,
+        focus: if a.focus is .Some(fa) {
+            if b.focus is .Some(fb) { .Some(fa.toward(fb, k)) } else { a.focus }
+        } else {
+            b.focus
+        },
+        position: a.position.toward(b.position, k),
+        rotation: Rotation3d {
+            x: a.rotation.x + (b.rotation.x - a.rotation.x) * k,
+            y: a.rotation.y + (b.rotation.y - a.rotation.y) * k,
+            z: a.rotation.z + (b.rotation.z - a.rotation.z) * k,
+        },
+        // The hinge animates on its own clock.
+        fold: if k < 0.5 { a.fold } else { b.fold },
+        lid: if k < 0.5 { a.lid } else { b.lid },
+    }
+}
+
+pub fn V2.toward(a: V2, b: V2, k: f32) -> V2 { V2 { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } }
+
+/// Which keyframe of a zoom effect is being looked at or edited.
+@derive(Copy, Eq, Show)
+pub enum KeyframeSide { Start, End }
+
+/// A manual or auto-generated zoom region on the timeline.
+@derive(std.Json, Copy, Eq, Show)
+pub struct ZoomBlock {
+    pub start: f64
+    pub end: f64
+    pub scale: f32
+    /// Focus point in source-normalised coordinates; None follows the cursor.
+    pub focus: Option<V2>
+    /// Kept on the timeline but not applied (right-click > Disable).
+    pub disabled: bool = false
+    /// Extra pan in reference pixels, added on top of the base position while the block plays.
+    pub position: V2 = V2 { x: 0.0, y: 0.0 }
+    /// Extra 3D tilt in degrees, added on top of the base rotation while the block plays.
+    pub rotation: Rotation3d = Rotation3d { x: 0.0, y: 0.0, z: 0.0 }
+    /// How the effect moves in and out, and between its keyframes.
+    pub easing: Easing = Easing.Smooth
+    /// Duo hinge at the start keyframe; None keeps its resting state.
+    pub fold: Option<DuoFold>
+    /// MacBook lid at the start keyframe; None keeps its resting state.
+    pub lid: Option<Lid>
+    /// End keyframe. The fields above are the start keyframe; while the block plays it travels
+    /// from them to this. None holds the start keyframe for the whole block.
+    pub to: Option<Keyframe>
+}
+
+pub fn ZoomBlock.new(start: f64, end: f64, scale: f32, focus: Option<V2>) -> ZoomBlock {
+    ZoomBlock { start, end, scale, focus, fold: .None, lid: .None, to: .None }
+}
+
+pub fn ZoomBlock.start_keyframe(b: ZoomBlock) -> Keyframe {
+    Keyframe { scale: b.scale, focus: b.focus, position: b.position, rotation: b.rotation, fold: b.fold, lid: b.lid }
+}
+
+pub fn ZoomBlock.set_start_keyframe(mut b: ZoomBlock, k: Keyframe) {
+    b.scale = k.scale
+    b.focus = k.focus
+    b.position = k.position
+    b.rotation = k.rotation
+    b.fold = k.fold
+    b.lid = k.lid
+}
+
+/// The keyframe on `side`. Without an end keyframe the end looks like the start.
+pub fn ZoomBlock.keyframe(b: ZoomBlock, side: KeyframeSide) -> Keyframe {
+    if side is .End { b.to ?? b.start_keyframe() } else { b.start_keyframe() }
+}
+
+/// Change the keyframe on `side`. Editing the end of a held block creates its end keyframe
+/// from the start, so only what `f` changes starts to animate.
+pub fn ZoomBlock.edit_keyframe(mut b: ZoomBlock, side: KeyframeSide, f: (mut Keyframe) -> ()) {
+    let k = b.keyframe(side)
+    f(mut k)
+    if side is .End { b.to = .Some(k) } else { b.set_start_keyframe(k) }
+}
+
+/// Play the effect backwards: the end becomes the start. A held block is unchanged.
+pub fn ZoomBlock.swap_keyframes(mut b: ZoomBlock) {
+    if b.to is .Some(end) {
+        b.to = .Some(b.start_keyframe())
+        b.set_start_keyframe(end)
+    }
+}
+
+/// Largest scale either keyframe reaches.
+pub fn ZoomBlock.peak_scale(b: ZoomBlock) -> f32 {
+    if b.to is .Some(k) { b.scale.max(k.scale) } else { b.scale }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Zoom {
+    pub mode: ZoomMode
+    /// Static scale (screenshots, and the base for manual zoom).
+    pub scale: f32
+    /// Static focus offset in source pixels from centre.
+    pub position: V2
+    pub rotation: Rotation3d
+    pub blocks: Vec<ZoomBlock>
+    /// Auto-zoom tuning.
+    pub auto_scale: f32
+    pub smoothing: f32
+}
+
+pub fn Zoom.standard(mode: ZoomMode) -> Zoom {
+    Zoom { mode, scale: 1.0, position: V2 {}, rotation: NO_ROTATION, blocks: [], auto_scale: 1.8, smoothing: 0.5 }
+}
+
+// ---------------------------------------------------------------- cursor
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CursorShape { Pointer, Circle, Wedge }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ClickSound { Mx, Magic, Plain }
+
+/// A click sound and its volume, saved as `["Mx", 50.0]`.
+@derive(Copy, Eq, Show)
+pub struct ClickTone {
+    pub sound: ClickSound
+    pub volume: f32
+}
+
+impl std.Json for ClickTone {
+    fn to_json(c: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(c.sound, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f32(mut out, mut at, c.volume)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        cue.codec.eat(bytes, mut at, '[', "a click sound")?
+        let sound = std.Json.from_json_at<ClickSound>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ',', "`,`")?
+        let volume = std.Json.from_json_at<f32>(bytes, mut at, depth + 1)?
+        cue.codec.eat(bytes, mut at, ']', "`]`")?
+        ClickTone { sound, volume }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "a click sound") }
+}
+
+/// Spring parameters for cursor smoothing.
+@derive(std.Json, Copy, Eq, Show)
+pub struct CursorMotion {
+    pub tilt: f32
+    pub snappiness: f32
+    pub drag: f32
+    pub weight: f32
+}
+
+/// A glide: stiffness 160 with drag a touch past critical (damping ratio ≈ 1.07), so the
+/// cursor eases into place over about a third of a second and never sails past it.
+pub const CURSOR_GLIDE: CursorMotion = CursorMotion { tilt: 100.0, snappiness: 160.0, drag: 27.0, weight: 1.0 }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Cursor {
+    pub visible: bool
+    pub style: CursorShape
+    pub size: f32
+    pub rotate: f32
+    pub always_pointer: bool
+    pub click_sound: Option<ClickTone>
+    pub click_ripple: bool
+    pub motion: CursorMotion
+    /// Blur the cursor along its own path while it moves.
+    pub motion_blur: bool = true
+    /// Shutter length, 0..100%. 100% exposes over a whole 30fps frame (1/30s).
+    pub motion_blur_amount: f32 = 50.0
+    /// Fade the cursor out while it rests and back in when it moves.
+    pub hide_idle: bool = false
+}
+
+pub fn Cursor.standard() -> Cursor {
+    Cursor { visible: true, style: .Pointer, size: 1.0, rotate: 0.0, always_pointer: false, click_sound: .None, click_ripple: true, motion: CURSOR_GLIDE }
+}
+
+/// Seconds of (output) time the virtual shutter stays open; 0 when blur is off.
+pub fn Cursor.shutter_secs(c: Cursor) -> f64 {
+    if !c.motion_blur { return 0.0 }
+    (c.motion_blur_amount.clamp(0.0, 100.0) / 100.0).to_f64() / 30.0
+}

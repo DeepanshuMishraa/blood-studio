@@ -1,0 +1,411 @@
+/// How a capture is dressed: background, frame, device and camera.
+namespace cue
+
+@derive(std.Json, Eq, Show)
+pub struct Background {
+    pub fill: Fill
+    /// Percent of the shorter canvas side, 0..=40.
+    pub padding: f32
+    /// 0..=100
+    pub blur: f32
+    /// 0..=100
+    pub noise: f32
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Border {
+    pub radius: f32
+    pub color: Rgb
+    pub thickness: f32
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Shadow {
+    /// 0..=100
+    pub opacity: f32
+    /// 0..=100
+    pub blur: f32
+    /// Normalised offset, -1..=1 on both axes.
+    pub offset: V2
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum BrowserChrome {
+    None
+    Light
+    Dark
+    Minimal
+    Tabs
+    Compact
+    Plain
+    Slate
+}
+
+pub const BROWSER_CHROME_ALL: [BrowserChrome; 8] = [BrowserChrome.None, BrowserChrome.Light, BrowserChrome.Dark, BrowserChrome.Minimal, BrowserChrome.Tabs, BrowserChrome.Compact, BrowserChrome.Plain, BrowserChrome.Slate]
+
+@derive(std.Json, Eq, Show)
+pub struct Browser {
+    pub chrome: BrowserChrome
+    pub size: f32
+    pub url: str
+    pub tab: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct AspectRatio {
+    pub w: u32
+    pub h: u32
+}
+
+pub const WIDE: AspectRatio = AspectRatio { w: 1920, h: 1080 }
+pub const TALL: AspectRatio = AspectRatio { w: 1080, h: 1920 }
+
+/// The same shape with its short side at least `least` px. A bare ratio such as 16×9 is a
+/// pixel size too, so it would export a few pixels wide; it's scaled up to 1080 instead.
+pub fn AspectRatio.at_least(a: AspectRatio, least: u32) -> AspectRatio {
+    let w = std.num.max(a.w, 1)
+    let h = std.num.max(a.h, 1)
+    let short = std.num.min(w, h)
+    if short >= least { return AspectRatio { w, h } }
+    let k: f32 = 1080.0 / short.to_f32()
+    AspectRatio { w: (w.to_f32() * k).round().to_u32(), h: (h.to_f32() * k).round().to_u32() }
+}
+
+/// A labelled export size shown in the layout panel.
+pub struct AspectPreset {
+    pub group: str
+    pub label: str
+    pub w: u32
+    pub h: u32
+}
+
+pub const ASPECT_PRESETS: [AspectPreset; 15] = [
+    AspectPreset { group: "", label: "Wide", w: 1920, h: 1080 },
+    AspectPreset { group: "", label: "Vertical", w: 1080, h: 1920 },
+    AspectPreset { group: "", label: "Square", w: 1080, h: 1080 },
+    AspectPreset { group: "", label: "Classic", w: 1080, h: 1440 },
+    AspectPreset { group: "", label: "Portrait", w: 1080, h: 1350 },
+    AspectPreset { group: "", label: "Tall", w: 1080, h: 1620 },
+    AspectPreset { group: "Instagram", label: "Post", w: 1080, h: 1080 },
+    AspectPreset { group: "Instagram", label: "Portrait", w: 1080, h: 1350 },
+    AspectPreset { group: "Instagram", label: "Story", w: 1080, h: 1920 },
+    AspectPreset { group: "X (Twitter)", label: "Post", w: 1080, h: 1080 },
+    AspectPreset { group: "X (Twitter)", label: "Wide Post", w: 1200, h: 675 },
+    AspectPreset { group: "X (Twitter)", label: "Cover", w: 1500, h: 500 },
+    AspectPreset { group: "YouTube", label: "Banner", w: 2560, h: 1440 },
+    AspectPreset { group: "YouTube", label: "Thumbnail", w: 1280, h: 720 },
+    AspectPreset { group: "YouTube", label: "Video", w: 1920, h: 1080 },
+]
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct SceneShadow {
+    pub pattern: u8
+    pub opacity: f32
+    pub overlay: bool
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct CropRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// The Duo's hinge: its resting state, or a state an effect keyframe moves it to.
+@derive(std.Json, Copy, Eq, Show)
+pub enum DuoFold { Open, Folded }
+
+/// 0 open .. 1 folded.
+pub fn DuoFold.amount(f: DuoFold) -> f32 { if f is .Open { 0.0 } else { 1.0 } }
+
+/// The MacBook lid's resting state, or a state an effect keyframe moves it to.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Lid { Open, Closed }
+
+/// 0 open .. 1 closed.
+pub fn Lid.amount(l: Lid) -> f32 { if l is .Open { 0.0 } else { 1.0 } }
+
+/// A device mockup. The Duo's hinge and the MacBook's lid carry a resting state.
+@derive(Copy, Eq, Show)
+pub enum Device {
+    IPhone18ProMax
+    GalaxyS26Ultra
+    IPhoneDuo(DuoFold)
+    MacBookPro14M4(Lid)
+}
+
+impl std.Json for Device {
+    fn to_json(d: Self, mut out: [u8], mut at: u64) {
+        match d {
+            .IPhone18ProMax => std.json.put_str(mut out, mut at, "IPhone18ProMax"),
+            .GalaxyS26Ultra => std.json.put_str(mut out, mut at, "GalaxyS26Ultra"),
+            .IPhoneDuo(f) => {
+                cue.codec.put_tag(mut out, mut at, "IPhoneDuo")
+                std.Json.to_json(f, mut out, mut at)
+                std.json.put(mut out, mut at, "}")
+            }
+            .MacBookPro14M4(l) => {
+                cue.codec.put_tag(mut out, mut at, "MacBookPro14M4")
+                std.Json.to_json(l, mut out, mut at)
+                std.json.put(mut out, mut at, "}")
+            }
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let tag = cue.codec.open_tag(bytes, mut at, depth)?
+        if !tag.held {
+            if tag.name == "IPhone18ProMax" { return Device.IPhone18ProMax }
+            if tag.name == "GalaxyS26Ultra" { return Device.GalaxyS26Ultra }
+            // The first cut stored the MacBook bare. Keep reading that as open.
+            if tag.name == "MacBookPro14M4" { return Device.MacBookPro14M4(Lid.Open) }
+            fail cue.codec.bad(start, "a device")
+        }
+        let d: Device = if tag.name == "IPhoneDuo" {
+            Device.IPhoneDuo(std.Json.from_json_at<DuoFold>(bytes, mut at, depth + 1)?)
+        } else if tag.name == "MacBookPro14M4" {
+            Device.MacBookPro14M4(std.Json.from_json_at<Lid>(bytes, mut at, depth + 1)?)
+        } else {
+            fail cue.codec.bad(start, "a device")
+        }
+        cue.codec.close_tag(bytes, mut at)?
+        d
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "a device") }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Appearance {
+    pub background: Background
+    pub border: Border
+    pub shadow: Shadow
+    pub browser: Browser
+    pub aspect: AspectRatio
+    pub scene_shadow: Option<SceneShadow>
+    pub crop: Option<CropRect>
+    /// 3D device the recording plays inside. None draws the plain rounded frame.
+    pub device: Option<Device>
+}
+
+pub fn Appearance.standard() -> Appearance {
+    Appearance {
+        background: Background { fill: Fill.Wallpaper(0), padding: 10.0, blur: 0.0, noise: 0.0 },
+        border: Border { radius: 12.0, color: WHITE, thickness: 0.0 },
+        shadow: Shadow { opacity: 30.0, blur: 30.0, offset: V2 {} },
+        browser: Browser { chrome: .None, size: 1.0, url: "", tab: "" },
+        aspect: WIDE,
+        scene_shadow: .None,
+        crop: .None,
+        device: .None,
+    }
+}
+
+/// How a new capture first sits on the canvas.
+@derive(Copy, Eq, Show)
+pub enum Framing {
+    /// A whole display: edge to edge, no background, no padding, square corners.
+    Bare
+    /// A window or an area: on the default wallpaper with padding.
+    Framed
+    /// A phone screen: framed, inside the iPhone mockup.
+    Phone
+}
+
+/// Uploads carry no capture target, so a phone screen is told by its shape: portrait and as
+/// tall as a full-screen phone (about 19.5:9), or exactly an older 16:9 iPhone's screen. 16:9
+/// is otherwise left alone, since portrait camera clips share it.
+pub fn Framing.for_upload(w: u32, h: u32) -> Framing {
+    if w > 0 {
+        let k = h.to_f32() / w.to_f32()
+        if k >= 2.0 && k <= 2.4 { return .Phone }
+    }
+    if (w == 640 && h == 1136) || (w == 750 && h == 1334) || (w == 1242 && h == 2208) { return .Phone }
+    .Framed
+}
+
+pub fn Appearance.for_framing(framing: Framing) -> Appearance {
+    let a = Appearance.standard()
+    match framing {
+        .Framed => {}
+        .Phone => a.device = .Some(Device.IPhone18ProMax),
+        .Bare => {
+            a.background.fill = Fill.None
+            a.background.padding = 0.0
+            a.border.radius = 0.0
+        }
+    }
+    a
+}
+
+// ---------------------------------------------------------------- camera
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CameraLayout {
+    Default
+    Fullscreen
+    Presenter
+    ShortForm
+    SplitScreen
+}
+
+pub const CAMERA_LAYOUT_ALL: [CameraLayout; 5] = [CameraLayout.Default, CameraLayout.Fullscreen, CameraLayout.Presenter, CameraLayout.ShortForm, CameraLayout.SplitScreen]
+
+/// Names of the selectable variants shown under "Layout settings".
+pub fn CameraLayout.variants(l: CameraLayout) -> Vec<str> {
+    match l {
+        .Default => ["default", "perspective"],
+        .SplitScreen => ["default", "overlap", "perspective", "two thirds"],
+        .ShortForm => ["default", "one third", "two thirds"],
+        .Fullscreen | .Presenter => [],
+    }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CameraShape { Square, Wide, Tall }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct CameraBorder {
+    pub preset: u8
+    pub thickness: f32
+    pub color: Rgb
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CameraStyle {
+    /// Camera frame, optionally with its background replaced, blurred or popped out.
+    Background
+    /// Person only, with edge softness and inset controls.
+    Cutout
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BackgroundRemoval {
+    pub edge_softness: f32
+    pub edge_inset: f32
+    pub pop_out: f32
+    pub replacement: Fill
+    pub replacement_blur: f32
+}
+
+/// The parts of the camera's look a timeline layer can set for its own span. Background
+/// removal, border and silence handling stay video-wide.
+@derive(std.Json, Copy, Eq, Show)
+pub struct CameraLook {
+    pub visible: bool
+    pub mirror: bool
+    pub shape: CameraShape
+    pub roundness: f32
+    /// % of canvas short side
+    pub size: f32
+    pub padding: f32
+    pub anchor: Anchor
+}
+
+/// The same look with every value inside its valid range.
+pub fn CameraLook.clamped(l: CameraLook) -> CameraLook {
+    CameraLook {
+        size: l.size.clamp(10.0, 90.0),
+        padding: l.padding.clamp(0.0, 100.0),
+        roundness: l.roundness.clamp(0.0, 100.0),
+        anchor: l.anchor.clamped(),
+        ..l
+    }
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct CameraClip {
+    pub start: f64
+    pub end: f64
+    pub layout: CameraLayout
+    /// Index into `layout.variants()`.
+    pub variant: u8 = 0
+    /// How the camera looks during this layer. None: the same as the rest of the video.
+    pub look: Option<CameraLook>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Camera {
+    pub visible: bool
+    pub mirror: bool
+    pub hide_during_silence: bool
+    pub layout: CameraLayout
+    pub layout_variant: u8
+    pub shrink_during_zoom: Option<f32>
+    pub shape: CameraShape
+    pub roundness: f32
+    /// % of canvas short side
+    pub size: f32
+    pub padding: f32
+    pub anchor: Anchor
+    pub border: Option<CameraBorder>
+    pub style: CameraStyle
+    pub removal: BackgroundRemoval
+    /// Per-clip layout overrides from the timeline.
+    pub clips: Vec<CameraClip>
+}
+
+pub fn Camera.standard() -> Camera {
+    Camera {
+        visible: true,
+        mirror: false,
+        hide_during_silence: false,
+        layout: .Default,
+        layout_variant: 0,
+        shrink_during_zoom: .Some(70.0),
+        shape: .Square,
+        roundness: 40.0,
+        size: 40.0,
+        padding: 20.0,
+        anchor: Anchor { x: 1.0, y: 1.0 },
+        border: .None,
+        style: .Background,
+        removal: BackgroundRemoval { edge_softness: 40.0, edge_inset: 20.0, pop_out: 0.0, replacement: Fill.None, replacement_blur: 0.0 },
+        clips: [],
+    }
+}
+
+/// Whether the style draws from the person mask: a cut-out, a pop-out, or a replaced or
+/// blurred background.
+pub fn Camera.needs_person_mask(c: Camera) -> bool {
+    c.style is .Cutout || c.removal.pop_out > 0.0 || !(c.removal.replacement is .None) || c.removal.replacement_blur > 0.0
+}
+
+/// The video-wide look.
+pub fn Camera.look(c: Camera) -> CameraLook {
+    CameraLook { visible: c.visible, mirror: c.mirror, shape: c.shape, roundness: c.roundness, size: c.size, padding: c.padding, anchor: c.anchor }
+}
+
+priv fn Camera.set_look(mut c: Camera, l: CameraLook) {
+    c.visible = l.visible
+    c.mirror = l.mirror
+    c.shape = l.shape
+    c.roundness = l.roundness
+    c.size = l.size
+    c.padding = l.padding
+    c.anchor = l.anchor
+}
+
+/// The look in effect at output time `t`: the layer's own, else the video's.
+pub fn Camera.look_at(c: Camera, t: f64) -> CameraLook {
+    for clip in c.clips {
+        if t >= clip.start && t < clip.end { return clip.look ?? c.look() }
+    }
+    c.look()
+}
+
+/// Edit layer `clip`'s look (starting from the video's look the first time the layer gets its
+/// own), or the video's look when `clip` is None or out of range.
+pub fn Camera.edit_look(mut c: Camera, clip: Option<u64>, f: (mut CameraLook) -> ()) {
+    let l = c.look()
+    let i = clip ?? c.clips.len()
+    if i < c.clips.len() {
+        if c.clips[i].look is .Some(own) { l = own }
+        f(mut l)
+        c.clips[i].look = .Some(l.clamped())
+    } else {
+        f(mut l)
+        c.set_look(l.clamped())
+    }
+}

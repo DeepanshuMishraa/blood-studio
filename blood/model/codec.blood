@@ -1,0 +1,134 @@
+/// JSON shapes serde writes that `@derive(std.Json)` does not: tuples as arrays, and enum
+/// variants holding one bare value. Saved captures depend on them byte for byte.
+namespace cue.codec
+
+pub fn bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
+}
+
+pub fn eat(bytes: [u8], mut at: u64, c: u8, expected: str) fails { std.json.Bad } {
+    let p = std.json.skip_ws(bytes, at)
+    if p >= bytes.len() || bytes[p] != c { fail bad(p, expected) }
+    at = p + 1
+}
+
+/// Whether the next token starts with `c`.
+pub fn peeks(bytes: [u8], at: u64, c: u8) -> bool {
+    let p = std.json.skip_ws(bytes, at)
+    p < bytes.len() && bytes[p] == c
+}
+
+/// An externally tagged variant's name. `held` is true when a value follows it.
+pub struct Tag {
+    pub name: str
+    pub held: bool
+}
+
+pub fn open_tag(bytes: [u8], mut at: u64, depth: u64) -> Tag fails { std.json.Bad } {
+    if !peeks(bytes, at, '{') {
+        return Tag { name: std.Json.from_json_at<str>(bytes, mut at, depth)?, held: false }
+    }
+    if depth >= std.json.MAX_DEPTH { fail bad(at, "less nesting") }
+    eat(bytes, mut at, '{', "`{`")?
+    let name = std.Json.from_json_at<str>(bytes, mut at, depth + 1)?
+    eat(bytes, mut at, ':', "`:`")?
+    Tag { name, held: true }
+}
+
+pub fn close_tag(bytes: [u8], mut at: u64) fails { std.json.Bad } {
+    eat(bytes, mut at, '}', "`}`")?
+}
+
+pub fn put_tag(mut out: [u8], mut at: u64, name: str) {
+    std.json.put(mut out, mut at, "{")
+    std.json.put_str(mut out, mut at, name)
+    std.json.put(mut out, mut at, ":")
+}
+
+/// A pair of `f32`, saved as `[x, y]`.
+@derive(Copy, Eq, Show)
+pub struct cue.V2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+impl std.Json for cue.V2 {
+    fn to_json(v: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.json.put_f32(mut out, mut at, v.x)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f32(mut out, mut at, v.y)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        eat(bytes, mut at, '[', "a pair")?
+        let x = std.Json.from_json_at<f32>(bytes, mut at, depth + 1)?
+        eat(bytes, mut at, ',', "`,`")?
+        let y = std.Json.from_json_at<f32>(bytes, mut at, depth + 1)?
+        eat(bytes, mut at, ']', "`]`")?
+        cue.V2 { x, y }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail bad(0, "a pair") }
+}
+
+/// A time span in seconds, saved as `[start, end]`.
+@derive(Copy, Eq, Show)
+pub struct cue.Span {
+    pub start: f64
+    pub end: f64
+}
+
+impl std.Json for cue.Span {
+    fn to_json(v: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.json.put_f64(mut out, mut at, v.start)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f64(mut out, mut at, v.end)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        eat(bytes, mut at, '[', "a span")?
+        let start = std.Json.from_json_at<f64>(bytes, mut at, depth + 1)?
+        eat(bytes, mut at, ',', "`,`")?
+        let end = std.Json.from_json_at<f64>(bytes, mut at, depth + 1)?
+        eat(bytes, mut at, ']', "`]`")?
+        cue.Span { start, end }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail bad(0, "a span") }
+}
+
+/// Where the camera sits, as fractions of the free space. Captures saved before free
+/// positioning hold a 3x3 grid cell of integers 0..=2 instead.
+@derive(Copy, Eq, Show)
+pub struct cue.Anchor {
+    pub x: f32
+    pub y: f32
+}
+
+pub fn cue.Anchor.clamped(a: cue.Anchor) -> cue.Anchor {
+    cue.Anchor { x: a.x.clamp(0.0, 1.0), y: a.y.clamp(0.0, 1.0) }
+}
+
+priv fn number_text(bytes: [u8], from: u64, to: u64) -> bool {
+    for i in from..to {
+        let c = bytes[i]
+        if c == '.' || c == 'e' || c == 'E' || c == '-' { return false }
+    }
+    true
+}
+
+impl std.Json for cue.Anchor {
+    fn to_json(v: Self, mut out: [u8], mut at: u64) { std.Json.to_json(cue.V2 { x: v.x, y: v.y }, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let from = std.json.skip_ws(bytes, at)
+        let v = std.Json.from_json_at<cue.V2>(bytes, mut at, depth)?
+        if number_text(bytes, from, at) && v.x <= 255.0 && v.y <= 255.0 {
+            return cue.Anchor { x: v.x.min(2.0) / 2.0, y: v.y.min(2.0) / 2.0 }
+        }
+        cue.Anchor { x: v.x, y: v.y }.clamped()
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail bad(0, "an anchor") }
+}

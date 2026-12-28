@@ -1,0 +1,35 @@
+namespace cue.color_tests
+
+test "hex round trips" {
+    let c = cue.rgb(0xDE7774)
+    assert c.hex() == "#DE7774"
+    assert cue.Rgb.parse(c.hex()) == .Some(c)
+}
+
+test "hex rejects garbage" {
+    assert cue.Rgb.parse("#12") is .None
+    assert cue.Rgb.parse("zzzzzz") is .None
+    assert cue.Rgb.parse("ééé") is .None
+}
+
+test "fills keep serde's saved shapes" {
+    let c = cue.rgb(0x010203)
+    assert std.json.encode(cue.Fill.None) == "\"None\""
+    assert std.json.encode(cue.Fill.Color(c)) == "{\"Color\":[1,2,3]}"
+    assert std.json.encode(cue.Fill.Wallpaper(4)) == "{\"Wallpaper\":4}"
+    let grad = cue.Fill.Gradient { from: c, to: cue.WHITE }
+    assert std.json.encode(grad) == "{\"Gradient\":{\"from\":[1,2,3],\"to\":[255,255,255]}}"
+    for f in [cue.Fill.None, cue.Fill.Color(c), cue.Fill.Wallpaper(4), grad, cue.Fill.Image("/tmp/a b.png")] {
+        assert std.json.decode<cue.Fill>(std.json.encode(f))? == f
+    }
+}
+
+test "camera anchors read old grid cells and free fractions" {
+    assert std.json.decode<cue.Anchor>("[2, 1]")? == cue.Anchor { x: 1.0, y: 0.5 }
+    let free = std.json.decode<cue.Anchor>("[0.3, 0.75]")?
+    assert free == cue.Anchor { x: 0.3, y: 0.75 }
+    assert std.json.decode<cue.Anchor>(std.json.encode(free))? == free
+    assert std.json.decode<cue.Anchor>("[1.4, -0.2]")? == cue.Anchor { x: 1.0, y: 0.0 }
+    let corner = cue.Anchor { x: 1.0, y: 1.0 }
+    assert std.json.decode<cue.Anchor>(std.json.encode(corner))? == corner
+}

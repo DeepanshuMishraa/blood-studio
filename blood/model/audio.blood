@@ -1,0 +1,293 @@
+/// The soundtrack mix: recorded tracks, voice processing, music, and the master level.
+namespace cue
+
+/// One source's level in the mix: switched on or off, at `volume` percent.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Level {
+    pub on: bool
+    pub volume: f32
+}
+
+pub const FULL_LEVEL: Level = Level { on: true, volume: 100.0 }
+
+/// Loudest a recorded track or the master can go, in percent.
+pub const MAX_BOOST: f32 = 200.0
+
+/// Linear gain; 0 when switched off.
+pub fn Level.gain(l: Level) -> f32 { if l.on { (l.volume / 100.0).max(0.0) } else { 0.0 } }
+
+/// How the microphone track is processed before it is mixed.
+@derive(std.Json, Copy, Eq, Show)
+pub enum VoiceMode { Standard, Loud, NoiseReduction, Podcast, Warm, Off }
+
+pub const VOICE_MODE_ALL: [VoiceMode; 6] = [VoiceMode.Standard, VoiceMode.Loud, VoiceMode.NoiseReduction, VoiceMode.Podcast, VoiceMode.Warm, VoiceMode.Off]
+
+pub fn VoiceMode.label(x: VoiceMode) -> str {
+    match x {
+        .Standard => "Standard",
+        .Loud => "Loud",
+        .NoiseReduction => "Noise reduction",
+        .Podcast => "Podcast",
+        .Warm => "Warm",
+        .Off => "Off",
+    }
+}
+
+/// ffmpeg filter chain applied to the mic track; `None` leaves it untouched.
+pub fn VoiceMode.filter(v: VoiceMode) -> Option<str> {
+    match v {
+        .Standard => .Some("highpass=f=70"),
+        .Loud => .Some("highpass=f=70,acompressor=threshold=0.1:ratio=4:attack=5:release=120:makeup=3,alimiter=limit=0.95"),
+        .NoiseReduction => .Some("highpass=f=80,afftdn=nr=18:nf=-35:tn=1"),
+        .Podcast => .Some("highpass=f=80,afftdn=nr=12:nf=-35:tn=1,equalizer=f=180:t=q:w=1.2:g=2,equalizer=f=3500:t=q:w=1.4:g=3,acompressor=threshold=0.125:ratio=3:attack=8:release=150:makeup=2.5,alimiter=limit=0.95"),
+        .Warm => .Some("equalizer=f=220:t=q:w=1:g=4,equalizer=f=7000:t=q:w=1:g=-3"),
+        .Off => .None,
+    }
+}
+
+/// One line on what the mode does, for the inspector.
+pub fn VoiceMode.hint(v: VoiceMode) -> str {
+    match v {
+        .Standard => "Cuts low rumble; otherwise your voice as recorded.",
+        .Loud => "Compresses and lifts quiet speech so it carries.",
+        .NoiseReduction => "Suppresses steady fan, hum and hiss under your voice.",
+        .Podcast => "Denoised, levelled, with more presence: a broadcast voice.",
+        .Warm => "More body and a softer top end.",
+        .Off => "No processing: the microphone exactly as recorded.",
+    }
+}
+
+/// Rough response shape, low to high frequency, 0..1, for the inspector's tile glyph.
+pub fn VoiceMode.curve(v: VoiceMode) -> [f32; 7] {
+    match v {
+        .Standard => [0.35, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+        .Loud => [0.4, 0.62, 0.72, 0.78, 0.8, 0.8, 0.78],
+        .NoiseReduction => [0.2, 0.45, 0.55, 0.55, 0.48, 0.35, 0.25],
+        .Podcast => [0.25, 0.6, 0.58, 0.62, 0.75, 0.68, 0.5],
+        .Warm => [0.5, 0.72, 0.62, 0.52, 0.45, 0.38, 0.32],
+        .Off => [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    }
+}
+
+/// A stretch of a music file, in file seconds.
+@derive(std.Json, Copy, Eq, Show)
+pub struct SongRange {
+    pub start: f64
+    pub end: f64
+}
+
+/// Shortest part of a song that can be chosen, in seconds.
+pub const SONG_MIN_LEN: f64 = 1.0
+
+pub fn SongRange.len(r: SongRange) -> f64 { r.end - r.start }
+
+/// File second heard after `t` seconds, wrapping at the chosen range's end.
+pub fn SongRange.file_pos(r: SongRange, t: f64) -> f64 {
+    if r.len() <= 0.0 { r.start } else { r.start + t.rem_euclid(r.len()) }
+}
+
+/// The range clamped into a file `secs` long and at least `SONG_MIN_LEN` wide. `None` when it
+/// covers the whole file, which is the same as having no range.
+pub fn SongRange.fit(from: f64, to: f64, secs: f64) -> Option<SongRange> {
+    if secs <= SONG_MIN_LEN { return .None }
+    let start = from.min(to).clamp(0.0, secs - SONG_MIN_LEN)
+    let end = from.max(to).clamp(start + SONG_MIN_LEN, secs)
+    start = start.min(end - SONG_MIN_LEN)
+    if start < 0.05 && end > secs - 0.05 { return .None }
+    .Some(SongRange { start, end })
+}
+
+/// A stretch of the music track on the output timeline. A file shorter than the clip loops.
+@derive(std.Json, Copy, Eq, Show)
+pub struct MusicClip {
+    /// Output-timeline span, in seconds.
+    pub start: f64
+    pub end: f64
+    /// Seconds into the music file heard at `start`.
+    pub offset: f64
+    pub speed: f32
+}
+
+/// Shortest clip a trim or split leaves, in output seconds.
+pub const CLIP_MIN_LEN: f64 = 0.2
+
+/// A clip filling `0..len` from the top of the file at normal speed.
+pub fn MusicClip.whole(len: f64) -> MusicClip { MusicClip { start: 0.0, end: len, offset: 0.0, speed: 1.0 } }
+
+pub fn MusicClip.len(c: MusicClip) -> f64 { c.end - c.start }
+
+/// File seconds this clip plays through.
+pub fn MusicClip.file_len(c: MusicClip) -> f64 { c.len() * c.speed.to_f64() }
+
+/// A music bed laid along the output timeline as clips. `file` is a name inside the project
+/// folder.
+@derive(std.Json, Eq, Show)
+pub struct Music {
+    pub file: str
+    pub level: Level
+    /// Where the music plays. Empty only in projects saved before clips existed, which
+    /// `Project.sanitize` turns into one clip under the whole video.
+    pub clips: Vec<MusicClip> = []
+    /// The part of the file used, in file seconds. `None` uses the whole file. Clip offsets
+    /// count from its start, and it loops when a clip runs past its end.
+    pub range: Option<SongRange>
+}
+
+pub const MUSIC_VOLUME: f32 = 50.0
+/// Seconds the music fades out over at the end of the video.
+pub const MUSIC_FADE_OUT: f64 = 1.5
+
+/// A newly chosen file filling a video `len` seconds long.
+pub fn Music.new(file: str, level: Level, len: f64) -> Music {
+    Music { file: file.clone(), level, clips: [MusicClip.whole(len)], range: .None }
+}
+
+/// The range every clip loops over, independent of the clip list.
+pub fn Music.playback_range(m: Music, secs: f64) -> SongRange {
+    if m.range is .Some(r) { SongRange { start: r.start, end: r.end.min(secs) } } else { SongRange { start: 0.0, end: secs } }
+}
+
+/// The clips as heard in a video `total` seconds long: cut off at the end, those past it
+/// dropped. A project saved before clips existed plays under the whole video.
+pub fn Music.audible(m: Music, total: f64) -> Vec<MusicClip> {
+    if m.clips.is_empty() { return [MusicClip.whole(total)] }
+    let out: Vec<MusicClip> = []
+    for c in m.clips {
+        if c.start < total - 0.001 { out.push(MusicClip { end: c.end.min(total), ..c }) }
+    }
+    out
+}
+
+/// The clip a split at output time `t` would cut: one containing `t` away from its edges.
+pub fn Music.splittable_at(m: Music, t: f64) -> Option<u64> {
+    for i in 0..m.clips.len() {
+        let c = m.clips[i]
+        if t > c.start + CLIP_MIN_LEN && t < c.end - CLIP_MIN_LEN { return .Some(i) }
+    }
+    .None
+}
+
+/// Split the clip under output time `t` in two. False when `t` is not inside a clip or too
+/// near its edge.
+pub fn Music.split_at(mut m: Music, t: f64) -> bool {
+    let .Some(i) = m.splittable_at(t) else { return false }
+    let a = m.clips[i]
+    m.clips[i].end = t
+    (try m.clips.insert(i + 1, MusicClip { start: t, offset: a.offset + (t - a.start) * a.speed.to_f64(), ..a })).is_ok()
+}
+
+/// The output span clip `i` can occupy between its neighbours, 0 and `total`.
+priv fn Music.room(m: Music, i: u64, total: f64) -> Span {
+    Span {
+        start: if i > 0 { m.clips[i - 1].end } else { 0.0 },
+        end: if i + 1 < m.clips.len() { m.clips[i + 1].start } else { total },
+    }
+}
+
+/// Move clip `i`'s left (or right) edge to output time `t`, keeping the music under the other
+/// edge where it is. Stops at the neighbouring clips, 0 and `total`.
+pub fn Music.trim(mut m: Music, i: u64, left: bool, t: f64, total: f64) {
+    if i >= m.clips.len() { return }
+    let room = m.room(i, total)
+    let hi = room.end.max(room.start)
+    let c = m.clips[i]
+    if left {
+        let edge = t.clamp(room.start, (c.end - CLIP_MIN_LEN).max(room.start))
+        // The file can't be read from before its start.
+        let start = edge.max(c.start - c.offset / c.speed.to_f64())
+        c.offset += (start - c.start) * c.speed.to_f64()
+        c.start = start
+    } else {
+        c.end = t.clamp((c.start + CLIP_MIN_LEN).min(hi), hi)
+    }
+    m.clips[i] = c
+}
+
+/// Slide clip `i` so it starts at `start`, between its neighbours.
+pub fn Music.move_to(mut m: Music, i: u64, start: f64, total: f64) {
+    if i >= m.clips.len() { return }
+    let room = m.room(i, total)
+    let len = m.clips[i].len()
+    let at = start.clamp(room.start, (room.end - len).max(room.start))
+    m.clips[i].start = at
+    m.clips[i].end = at + len
+}
+
+/// Remove clip `i`. False when it was the last one: the music itself should go instead.
+pub fn Music.remove_clip(mut m: Music, i: u64) -> bool {
+    if m.clips.len() <= 1 || i >= m.clips.len() { return false }
+    (try m.clips.remove(i)).is_ok()
+}
+
+/// Order for finite seconds.
+pub fn by_time(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Clamp clips into order and apart, at sane speeds. Clips wholly past the end stay (a later
+/// trim of the video may bring them back) but are never inverted.
+pub fn Music.sanitize(mut m: Music, total: f64) {
+    if m.clips.is_empty() { m.clips.push(MusicClip.whole(total.max(CLIP_MIN_LEN))) }
+    m.clips.sort_by { a, b => by_time(a.start, b.start) }
+    let floor: f64 = 0.0
+    for c in mut m.clips {
+        c.speed = c.speed.clamp(SPEED_MIN, SPEED_MAX)
+        c.offset = c.offset.max(0.0)
+        c.start = c.start.max(floor)
+        c.end = c.end.max(c.start + CLIP_MIN_LEN)
+        floor = c.end
+    }
+}
+
+/// Slowest and fastest playback speed a video segment or music clip can have.
+pub const SPEED_MIN: f32 = 0.1
+pub const SPEED_MAX: f32 = 8.0
+
+/// Why typed text is not a playback speed.
+@derive(Eq, Show)
+pub enum SpeedError {
+    NotANumber(str)
+    OutOfRange(f32)
+}
+
+pub fn SpeedError.message(e: SpeedError) -> str {
+    match e {
+        .NotANumber(s) => if s.is_empty() { "Type a speed, like 1.5 or 2x." } else { "\"$s\" isn't a speed. Type a number, like 1.5 or 2x." },
+        .OutOfRange(v) => "${v}x is out of range. Choose a speed from ${SPEED_MIN}x to ${SPEED_MAX}x.",
+    }
+}
+
+/// Read a typed playback speed such as "1.5", "2x" or "x0.5".
+pub fn parse_speed(text: str) -> f32 fails { SpeedError } {
+    let t = text.trim()
+    let from: u64 = 0
+    let to = t.len()
+    if t.ends_with("x") || t.ends_with("X") { to -= 1 } else if t.ends_with("×") { to -= 2 } else if t.starts_with("x") || t.starts_with("X") { from = 1 } else if t.starts_with("×") { from = 2 }
+    let v = try { std.num.parse_f64(t[from..to].trim())?.to_f32() } catch { _ => fail .NotANumber(t.clone()) }
+    if !v.is_finite() { fail .NotANumber(t.clone()) }
+    if v < SPEED_MIN || v > SPEED_MAX { fail .OutOfRange(v) }
+    v
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Audio {
+    pub master: Level = Level { on: true, volume: 100.0 }
+    pub mic: Level = Level { on: true, volume: 100.0 }
+    pub voice: VoiceMode = VoiceMode.Standard
+    pub system: Level = Level { on: true, volume: 100.0 }
+    pub music: Option<Music> = .None
+}
+
+/// Whether a music bed is chosen and switched on.
+pub fn Audio.music_active(a: Audio) -> bool {
+    if a.music is .Some(m) { m.level.on && a.master.on } else { false }
+}
+
+/// Change the music bed in place, when there is one.
+pub fn Audio.edit_music(mut a: Audio, f: (mut Music) -> ()) {
+    match std.mem.replace(mut a.music, .None) {
+        .Some(m) => {
+            f(mut m)
+            a.music = .Some(move m)
+        }
+        .None => {}
+    }
+}
