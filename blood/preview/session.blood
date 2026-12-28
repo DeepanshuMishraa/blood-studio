@@ -198,6 +198,9 @@ pub fn Session.gather(mut s: Session, renderer: render.Renderer, snapshot: Snaps
         let scene = if p.mode is .Motion || s.export_fps != 0 { cue.timeline.scene_at(p, s.tracks, t).scene } else { still_scene(snapshot) }
         scene.camera_visible = false
         if s.still is .Some(pm) { return Gathered { scene, screen: pm.share(), screen_id: 1 } }
+        if std.sys.Fs.exists(path) ?? false {
+            fail PreviewError { message: "Could not decode $path. Check the image format and dimensions." }
+        }
         fail PreviewError { message: "The screenshot file $path is missing." }
     }
     let at = cue.timeline.scene_at(p, s.tracks, t)

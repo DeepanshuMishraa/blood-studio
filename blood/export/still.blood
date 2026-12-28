@@ -27,7 +27,7 @@ priv fn still_source(renderer: render.Renderer, dir: str, p: cue.Project, size: 
     if p.source.kind is .Screenshot {
         match move renderer.assets.load_abs(core.screenshot_file(dir)) {
             .Some(pm) => return move pm
-            .None => fail ExportError.Compose("screenshot file missing")
+            .None => fail ExportError.Compose("screenshot missing or unreadable")
         }
     }
     let start = if p.segments.is_empty() { 0.0f64 } else { p.segments[0].start }

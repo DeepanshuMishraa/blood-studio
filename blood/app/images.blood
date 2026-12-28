@@ -4,7 +4,7 @@ priv fn read_png(path: str, max_pixels: u64) -> Option<image.Image> needs { std.
     let .Ok(stat) = try std.sys.Fs.stat(path) else { return .None }
     if stat.len > 134217728 { return .None }
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
-    (try image.png_decode(bytes, image.Caps { max_pixels }, .Libpng)).ok()
+    (try image.png_decode(bytes, image.Caps { max_pixels, max_chunks: gfx.CAPTURE_CHUNKS }, .Libpng)).ok()
 }
 
 priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } {
@@ -90,7 +90,7 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
     }
 }
 
-priv fn load_tracks(mut d: Document) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn load_tracks(mut d: Document) needs { std.sys.Fs, std.sys.Process } {
     let src = d.model.project.source
     if src.kind is .Recording {
         let tracks: u64 = if src.has_mic && src.has_system_audio { 2 } else if src.has_mic || src.has_system_audio { 1 } else { 0 }

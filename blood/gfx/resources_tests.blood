@@ -68,3 +68,24 @@ test "all_wallpapers_exist" {
         for i in 0..WALLPAPER_COUNT { assert std.sys.Fs.exists(res.path(Resources.wallpaper_rel(i)))? }
     }
 }
+
+test "capture decoder accepts PNGs with more than 4096 IDAT chunks" {
+    let source = frame(8, 8)
+    source.fill(Color.WHITE)
+    let bytes = source.encode_png().get()?
+    // Add valid zero-length IDAT chunks immediately before image data.
+    let at = 8u64
+    while at + 12 <= bytes.len() && std.bytes.load_u32_be(bytes, at + 4) != 0x49444154 {
+        at += 12 + std.bytes.load_u32_be(bytes, at).to_u64()
+    }
+    assert at + 12 <= bytes.len()
+    let png = std.bytes.Bytes.new()
+    png.push_bytes(bytes[0..at])
+    for _ in 0..4200 {
+        png.push_u32_be(0)
+        png.push_str("IDAT")
+        png.push_u32_be(0x35af061e)
+    }
+    png.push_bytes(bytes[at..bytes.len()])
+    assert Pixmap.decode(png.view_of()) is .Some(pm) && pm == source
+}

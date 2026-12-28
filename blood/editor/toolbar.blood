@@ -117,6 +117,7 @@ fn marquee(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
+@derive(Copy)
 pub enum Popup { Shapes, Export }
 
 fn tool_menu(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, popup: Popup, left: f32) {

@@ -113,8 +113,13 @@ pub fn Pixmap.take_demultiplied(move pm: Pixmap) -> Vec<u8> {
     d
 }
 
+// FFmpeg writes 4 KiB IDAT chunks. A 6K screenshot can cross the image
+// library's 4096-chunk default while still fitting comfortably in memory.
+// Keep the decoder's hard pixel ceiling and allow its full 256 MiB budget.
+pub const CAPTURE_CHUNKS: u64 = 65536 + 1024
+
 priv fn decoded(bytes: [u8]) -> Option<(Pixmap, bool)> {
-    let img = (try image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })).ok()?
+    let img = (try image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: CAPTURE_CHUNKS })).ok()?
     let pm = Pixmap { w: img.w, h: img.h, px: img.pixels }
     let d = pm.px.view_of_mut()
     let opaque = premultiply_rgba(mut d)
