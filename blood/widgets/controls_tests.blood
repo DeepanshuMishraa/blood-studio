@@ -8,7 +8,7 @@ test "the grip travels inside a three point inset without overrunning the track"
 
 test "accent keys have medium corners, a lit rim, a blue face and lift" {
     let style = accent()
-    assert style.radius == 9.0 && style.border_w == 1.0 && style.shadow_dy > 0.0
-    assert style.gradient is .Some(g) && g.vertical && g.rim_alpha > 0.0 && g.from != g.to
+    assert style.radius == 9.0 && style.border_w == 0.0 && style.shadow_dy > 0.0
+    assert style.gradient is .Some(g) && g.vertical && g.rim_alpha == 0.0 && g.to == ui.Color.from_rgb(0x174db3, 1.0)
     assert DARK.signal == LIGHT.signal && DARK.on_signal == LIGHT.on_signal
 }

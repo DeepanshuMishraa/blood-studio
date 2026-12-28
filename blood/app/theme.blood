@@ -77,7 +77,7 @@ priv fn tabs(mut v: ui.View<Msg>, p: widgets.Palette, key: str, names: [str], se
         let l = v.spring("l", x, LEFT_EDGE)
         let r = v.spring("r", x + cell, RIGHT_EDGE)
         let pull = ((r - l - cell).abs() / cell).min(0.35)
-        at(mut v, "pill", l, pull * 5.0, r - l, 28.0 - pull * 10.0, v.style(widgets.accent())) { v => widgets.shine(mut v) }
+        at(mut v, "pill", l, pull * 5.0, r - l, 28.0 - pull * 10.0, v.style(widgets.accent())) { v => widgets.shine(mut v, 9.0, 28.0 - pull * 10.0) }
         v.row("cells", ui.Box { h: .Fill }) { v =>
             for i in 0..names.len() {
                 v.stack_ix(i, ui.Box { w: .Fixed(cell), h: .Fill }) { v =>

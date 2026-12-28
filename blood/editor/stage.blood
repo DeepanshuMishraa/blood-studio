@@ -30,7 +30,7 @@ priv fn dock(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
     v.stack("dock", ui.Box { w: .Fixed(cell * panels.len().to_f32() + 8.0), h: .Fixed(40.0), style: v.style(st) }) { v =>
         let pull = ((r - l - cell).abs() / cell).min(1.0)
         if s.drawer && selected < panels.len() {
-            at(mut v, "pill", l, pull * 5.0, r - l, 32.0 - pull * 10.0, v.style(widgets.accent())) { v => widgets.shine(mut v) }
+            at(mut v, "pill", l, pull * 5.0, r - l, 32.0 - pull * 10.0, v.style(widgets.accent())) { v => widgets.shine(mut v, 9.0, 32.0 - pull * 10.0) }
         }
         v.row("cells", ui.Box { w: .Fill, h: .Fill }) { v =>
             for i in 0..panels.len() {

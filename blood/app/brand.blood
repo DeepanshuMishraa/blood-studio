@@ -72,7 +72,7 @@ priv fn library_toolbar(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
             }
         }
         v.spacer("space", .Fixed(4.0), .Fixed(1.0))
-        v.stack("capture", ui.Box { w: .Fixed(94.0), h: .Fixed(32.0), style: v.style(widgets.accent()) }) { v =>
+        v.stack("capture", ui.Box { w: .Fixed(94.0), h: .Fixed(30.0), style: v.style(widgets.accent()) }) { v =>
             widgets.shine(mut v)
             v.row("content", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { v =>
                 lamp(mut v, "dot", p.danger, if v.hover_within(v.scope_id()) { 10.0 } else { 8.0 })

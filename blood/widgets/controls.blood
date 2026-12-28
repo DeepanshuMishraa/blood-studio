@@ -2,32 +2,59 @@ namespace widgets
 
 priv fn rgb(value: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(value, a) }
 
+// The outside is the bevel. It catches light above the face, falls to blue
+// along the sides and finishes with a navy lower edge. Never stroke it in white.
 pub fn accent(radius: f32 = 9.0) -> ui.Style {
-    ui.Style { radius, border_w: 1.0, bg: .Some(rgb(0x115ff5)),
-        gradient: .Some(ui.Gradient { from: rgb(0x306dff), to: rgb(0x0757e7), vertical: true, rim_alpha: 0.21 }),
-        color: .Some(rgb(0xffffff)), shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.34 }
+    ui.Style { radius, color: .Some(rgb(0xffffff)),
+        gradient: .Some(ui.Gradient { from: rgb(0x2875ff), to: rgb(0x174db3), vertical: true }),
+        shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.30 }
 }
 
-// A bright curved lip fades into the face over its first few points.
-pub fn shine<Msg>(mut v: ui.View<Msg>, r: f32 = 9.0) {
-    v.rect("shine", ui.Box { w: .Fill, h: .Fixed(r), style: v.style(ui.Style {
-        radii: .Some(ui.CornerRadii { tl: r, tr: r, br: 0.0, bl: 0.0 }),
-        gradient: .Some(ui.Gradient { from: rgb(0xffffff, 0.26), to: rgb(0xffffff, 0.0), vertical: true }) }) })
-    v.row("lip", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: r * 0.76, right: r * 0.76 } }) { v =>
-        v.rect("reflection", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style {
-            radius: 0.5, bg: .Some(rgb(0xffffff, 0.48)) }) })
+priv fn wash<Msg>(mut v: ui.View<Msg>, key: str, h: f32, start: u32, end: u32) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(h), style: v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: rgb(start), to: rgb(end), vertical: true }) }) })
+}
+
+// Clip the bands to the full button shape. A short rounded strip on its
+// own has a smaller corner radius and makes the top corners look square.
+pub fn shine<Msg>(mut v: ui.View<Msg>, r: f32 = 9.0, h: f32 = 30.0) {
+    let edge = (h / 30.0).min(1.0)
+    // Two faint blue penumbras over the neutral shadow fade at different rates.
+    for i in 0..2 {
+        let inset = if i == 0 { 0.0f32 } else { r * 0.42 }
+        let drop = if i == 0 { 6.0f32 } else { 3.5f32 }
+        let strength = if i == 0 { 0.035f32 } else { 0.054f32 }
+        v.col_ix(i, ui.Box { h: .Fixed(h + drop), w: .Fill,
+            pad: ui.Insets { top: h - 5.0, left: inset, right: inset } }) { v =>
+            v.rect("falloff", ui.Box { w: .Fill, h: .Fixed(drop + 5.0), style: v.style(ui.Style {
+                radius: 5.5, gradient: .Some(ui.Gradient { from: rgb(0x1561ff, strength), to: rgb(0x1561ff, 0.0), vertical: true }) }) })
+        }
+    }
+    v.stack("bevel", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: r, clip_children: true }) }) { v =>
+        wash(mut v, "rim", r, 0xb0c2ff, 0x206fff)
+        v.col("inset", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(edge) }) { v =>
+            v.stack("face", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: r - edge, clip_children: true,
+                gradient: .Some(ui.Gradient { from: rgb(0x0864ff), to: rgb(0x0957eb), vertical: true }) }) }) { v =>
+                v.col("base", ui.Box { h: .Fill, pad: ui.Insets { top: h * 0.4 } }) { v =>
+                    v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style {
+                        gradient: .Some(ui.Gradient { from: rgb(0x085fff), to: rgb(0x0957eb), vertical: true }) }) })
+                }
+                wash(mut v, "blue", h * 0.42, 0x2665ff, 0x085fff)
+                wash(mut v, "reflection", h * 0.15, 0x4e77ff, 0x1a62ff)
+            }
+        }
     }
 }
 
 pub fn key<Msg: std.Clone>(mut v: ui.View<Msg>, p: Palette, id: str, label: str, on: bool, move msg: Msg, compact: bool = false) {
-    let h = if compact { 29.0f32 } else { 32.0f32 }
+    let h = 30.0f32
     let size = if compact { 12.0f32 } else { 13.0f32 }
     let pad = ui.Insets.xy(if compact { 10.0 } else { 13.0 }, if compact { 6.0 } else { 7.0 })
     let ink = if on { p.on_signal } else { p.text }
     let face = ui.Style { radius: 9.0, pad, color: .Some(rgb(ink)), text_align: .Some(.Center),
         bg: .Some(if on { ui.Color.clear() } else { rgb(p.key) }),
-        hover_bg: .Some(if on { rgb(0xffffff, 0.10) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.09) }),
-        pressed_bg: .Some(if on { rgb(0, 0.14) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.17) }),
+        hover_bg: .Some(if on { rgb(0xffffff, 0.035) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.09) }),
+        pressed_bg: .Some(if on { rgb(0, 0.10) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.17) }),
         font: ui.Font.sized(size, typeface.SEMIBOLD), animate: true }
     let surface = if on { accent() } else { ui.Style { radius: 9.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.14 } }
     v.stack(id, ui.Box { w: .Hug, h: .Fixed(h), style: v.style(surface) }) { v =>
@@ -44,7 +71,7 @@ priv fn porcelain(r: f32) -> ui.Style {
 pub fn toggle<Msg>(mut v: ui.View<Msg>, p: Palette, on: bool) {
     let style = if on { accent(7.0) } else { ui.Style { radius: 7.0, border_w: 1.0, border: .Some(rgb(p.text, 0.07)), bg: .Some(rgb(p.well)) } }
     v.stack("switch", ui.Box { w: .Fixed(32.0), h: .Fixed(19.0), style: v.style(style) }) { v =>
-        if on { shine(mut v, 7.0) }
+        if on { shine(mut v, 7.0, 19.0) }
         let x = v.spring("glide", if on { 15.0 } else { 2.0 }, ui.motion.SNAP)
         v.col("offset", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 2.0 } }) { v =>
             v.rect("knob", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0), style: v.style(porcelain(5.5)) })
