@@ -41,7 +41,7 @@ fn segment_command(src: Source, opts: Options, dir: str, index: u32, mouse: bool
         let device = if src.windows { "video=$cam" } else { cam.clone() }
         args(mut cmd, ["-thread_queue_size", "16", "-f", driver, "-i", device])
     }
-    args(mut cmd, ["-progress", "pipe:1", "-stats_period", "86400", "-map", "0:v:0"])
+    args(mut cmd, ["-progress", "pipe:1", "-stats_period", "0.25", "-map", "0:v:0"])
     for i in 0..audio { args(mut cmd, ["-map", "${i + 1}:a:0"]) }
     if audio > 0 { args(mut cmd, ["-c:a", "aac", "-ar", "48000", "-b:a", "192k"]) }
     encoder(mut cmd)
@@ -119,13 +119,23 @@ fn capture_segments(src: Source, opts: Options, dir: str, bounds: pointer.Displa
     let elapsed = 0.0f64
     loop {
         let child = begin(segment_command(src, opts, dir, count, tracker is .None))?
+        // Some FFmpeg versions only publish the first progress block after
+        // stats_period. Drain subsequent blocks so long takes cannot fill the pipe.
+        let progress = std.bytes.Bytes.new()
         let start = std.sys.Clock.now()
+        let drain_at = start + 200000000
         let next = try {
             if count == 0 {
                 emit("{\"event\":\"started\",\"width\":${bounds.width.to_u32()},\"height\":${bounds.height.to_u32()}}")?
             } else { emit("{\"event\":\"resumed\"}")? }
             loop {
-                let t = elapsed + (std.sys.Clock.now() - start).to_f64() / 1e9
+                let now = std.sys.Clock.now()
+                if now >= drain_at {
+                    progress.clear()
+                    let _ = try child.read_stdout_within(mut progress, 0)
+                    drain_at = now + 200000000
+                }
+                let t = elapsed + (now - start).to_f64() / 1e9
                 pointer.sample(mut tracker, t)
                 if input.is_empty() && !pointer.stdin_ready(8) {
                     if (try child.try_wait()) is .Ok(.None) { continue }

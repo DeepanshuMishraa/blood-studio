@@ -47,6 +47,7 @@ test "audio mapping keeps system sound before mic and camera in its own file" {
     assert joined.contains("audio=virtual-audio-capturer|")
     assert joined.contains("audio=Microphone 1|")
     assert joined.contains("video=Web cam|")
+    assert joined.contains("-progress|pipe:1|-stats_period|0.25|")
     assert joined.contains("-map|0:v:0|-map|1:a:0|-map|2:a:0")
     assert joined.contains("file:out x/screen-1.mp4|-map|3:v:0")
     assert joined.ends_with("file:out x/camera-1.mp4")
