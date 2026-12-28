@@ -53,7 +53,7 @@ priv fn copy_transcript(mut d: Document, settings: core.Settings) needs { core.D
 priv fn host_action(mut d: Document, action: editorui.Request, settings: core.Settings, j: Jobs, mut busy: Option<u64>,
     mut audio: Playback) needs { std.sys.Host, ui.desktop.Host, core.Desktop } {
     match action {
-        .Export | .Copy | .Transcribe => {
+        .Export | .Copy | .Reveal | .Transcribe => {
             if busy.is_some() { d.model.toast("Wait for the current import, export or transcription to finish."); return }
             if action is .Transcribe {
                 if Jobs.start(j, .Transcribe { dir: d.dir.clone(), project: d.model.project.clone() }) {
@@ -64,9 +64,13 @@ priv fn host_action(mut d: Document, action: editorui.Request, settings: core.Se
             }
             let options = d.model.export_options
             options.clipboard = action is .Copy
-            let target = export_target(d, options) catch { e => { d.model.export_failed(e.message); return } }
+            let reveal = action is .Reveal
+            let target: Option<str> = if reveal {
+                let (pid, seed) = std.sys.Fs.temp_seed("share")
+                .Some(std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "Blood Studio-$pid-$seed.png"))
+            } else { export_target(d, options) catch { e => { d.model.export_failed(e.message); return } } }
             let .Some(path) = move target else { return }
-            if Jobs.start(j, .Export { dir: d.dir.clone(), project: d.model.project.clone(), options, path }) {
+            if Jobs.start(j, .Export { dir: d.dir.clone(), project: d.model.project.clone(), options, path, reveal }) {
                 busy = .Some(d.id)
                 d.model.export_progress(false, 0, 0, 0, 0.0)
             } else { d.model.export_failed("The export worker is unavailable.") }

@@ -236,3 +236,27 @@ test "the slider lights only its own track, releases and undoes a whole drag" {
     on(mut s, .Undo, mut cmds)
     assert s.param_value(.Padding) == before && !s.history.can_undo()
 }
+
+test "preview pixels account for the entire drawer, stage margins and changing deck" {
+    let s = recording()
+    s.project.appearance.aspect = cue.AspectRatio { w: 1920, h: 1080 }
+    let p = s.preview_size(1280.0, 860.0, 1.0)
+    assert p.w == 886 && p.h == 498
+    s.drawer = false
+    let larger = s.preview_size(1280.0, 860.0, 1.0)
+    assert larger.w > p.w && larger.h > p.h
+    s.tracks_open = false
+    assert s.preview_size(1280.0, 860.0, 1.0).w > larger.w
+}
+
+test "shape menu selection changes the remembered tool and closes the popover" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Popup(.Shapes), mut cmds)
+    assert s.popup is .Some(.Shapes)
+    on(mut s, .Tool(.Shape(.Arrow)), mut cmds)
+    assert s.popup.is_none() && s.last_shape is .Arrow
+    on(mut s, .Popup(.Export), mut cmds)
+    on(mut s, .Cancel, mut cmds)
+    assert s.popup.is_none()
+}

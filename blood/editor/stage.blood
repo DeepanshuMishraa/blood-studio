@@ -19,36 +19,6 @@ fn canvas_insets(bounds: Option<(f32, f32)>, deck_top: Option<f32>) -> (f32, f32
     (40.0, 32.0, 40.0, 32.0 + under)
 }
 
-priv fn dock(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
-    let panels = s.panels()
-    let selected: u64 = for i in 0..panels.len() { if panels[i] == s.panel { break i } } else { panels.len() }
-    let cell = ((width - 8.0) / panels.len().to_f32()).min(93.0)
-    let x = selected.to_f32() * cell
-    let l = v.spring("l", x, LEFT_EDGE)
-    let r = v.spring("r", x + cell, RIGHT_EDGE)
-    let st = ui.Style { bg: .Some(hue(skin.plate, 1.0)), radius: 12.0, border: .Some(hue(skin.text, 0.09)), border_w: 1.0, pad: ui.Insets.all(4.0) }
-    v.stack("dock", ui.Box { w: .Fixed(cell * panels.len().to_f32() + 8.0), h: .Fixed(40.0), style: v.style(st) }) { v =>
-        let pull = ((r - l - cell).abs() / cell).min(1.0)
-        if s.drawer && selected < panels.len() {
-            at(mut v, "pill", l, pull * 5.0, r - l, 32.0 - pull * 10.0, v.style(widgets.accent())) { v => widgets.shine(mut v, 9.0, 32.0 - pull * 10.0) }
-        }
-        v.row("cells", ui.Box { w: .Fill, h: .Fill }) { v =>
-            for i in 0..panels.len() {
-                let p = panels[i]
-                let title = p.title()
-                v.stack_ix(i, ui.Box { w: .Fixed(cell), h: .Fill }) { v =>
-                    v.col("label", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
-                        let near = v.spring("near", if s.panel == p && s.drawer { 1.0 } else { 0.0 }, ui.motion.SNAP)
-                        let size: f32 = if cell < 78.0 { 11.0 } else { 13.0 }
-                        v.text("t", title, type_of(mut v, ui.Color.mix_srgb(hue(skin.muted, 1.0), hue(0xffffff, 1.0), ui.clamp01(near)), size, typeface.SEMIBOLD))
-                    }
-                    hit(mut v, "b", title, 9.0, .Panel(p))
-                }
-            }
-        }
-    }
-}
-
 priv fn transport(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
     v.row("transport", ui.Box { w: .Fixed(width), h: .Fixed(40.0), gap: 6.0, align: .Center }) { v =>
         pill(skin, mut v, "play", if s.playing { "Pause" } else { "Play" }, true, .Play)
@@ -78,6 +48,7 @@ priv fn transport(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f
 }
 
 priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
+    if s.popup.is_some() { v.key(.Escape, ui.Mods {}, .Cancel); return }
     if s.picker is .Some(_) {
         v.key(.Escape, ui.Mods {}, .CloseColor)
         return
@@ -142,6 +113,22 @@ pub fn draw(s: Model, mut v: ui.View<Msg>, skin: widgets.Palette = widgets.DARK)
     }
 }
 
+priv fn deck_height(s: Model) -> f32 {
+    if !s.has_timeline() { 66.0 } else if s.tracks_open { s.track_height() + 48.0 } else { 46.0 }
+}
+
+priv fn stage_width(width: f32, slide: f32) -> f32 { (width - 20.0 - 294.0 * slide).max(1.0) }
+
+// Render for the settled drawer, never for intermediate spring positions.
+pub fn Model.preview_size(s: Model, width: f32, height: f32, scale: f32) -> cue.AspectRatio {
+    let a = s.project.canvas_aspect()
+    let w = stage_width(width, if s.drawer { 1.0 } else { 0.0 })
+    let h = height - 62.0 - deck_height(s)
+    let (left, top, right, bottom) = canvas_insets(.None, .None)
+    cue.preview_pixels((w - left - right).max(160.0), (h - top - bottom).max(90.0),
+        a.w.to_f32() / a.h.to_f32().max(1.0), scale)
+}
+
 priv fn workspace(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     let vp = v.vp()
     if s.confirm is .Some(c) { confirm_view(skin, s, mut v, c); return }
@@ -152,61 +139,47 @@ priv fn workspace(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
         return
     }
     if s.export_ui is .Closed { shortcuts(s, mut v) }
-    let w = (vp.w - 32.0).max(1.0)
-    let deck: f32 = if s.has_timeline() && s.tracks_open { s.track_height() + 48.0 } else { 46.0 }
-    let h = (vp.h - deck - 88.0).max(1.0)
-    let side = (w * 0.31).clamp(230.0, 304.0)
+    let side = 304.0f32
+    let body = (vp.h - 52.0).max(1.0)
+    let deck = deck_height(s)
+    let h = (body - 10.0 - deck).max(1.0)
     let open = ui.clamp01(v.spring("drawer", if s.drawer { 1.0 } else { 0.0 }, ui.motion.MORPH))
-    let available = (w - (side + 12.0) * open).max(1.0)
-    v.col("editor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(16.0, 12.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(hue(skin.desk, 1.0)), clip_children: true }) }) { v =>
-        v.row("header", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 10.0 }) { v =>
-            pill(skin, mut v, "back", "‹ Library", false, .Back)
-            dock(skin, s, mut v, (w - 265.0).max(180.0))
-            v.spacer("right", .Fill, .Fixed(1.0))
-            pill(skin, mut v, "copy", "Copy", false, .Copy)
-            pill(skin, mut v, "export", "Export", true, .Export)
-        }
-        v.stack("centre", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { v =>
-            v.stack("stage", ui.Box { w: .Fixed(available), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(hue(skin.stage, 1.0)), radius: 14.0, clip_children: true }) }) { v =>
-                let (left, top, right, bottom) = canvas_insets(.Some((0.0, h)), .Some(h))
-                let a = s.project.canvas_aspect()
-                let ratio = a.w.to_f32() / a.h.to_f32().max(1.0)
-                let ph = (h - top - bottom).min((available - left - right) / ratio).max(1.0)
-                let pw = ph * ratio
-                at(mut v, "picture", (available - pw) / 2.0, (h - ph) / 2.0, pw, ph, v.style(ui.Style { radius: 9.0, clip_children: true })) { v =>
-                    if !s.image.is_none() {
-                        v.image("preview", ui.Size { w: pw, h: ph }, s.image)
+    let slide = ease_sheet(open)
+    let available = stage_width(vp.w, slide)
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(hue(skin.desk, 1.0)), clip_children: true }) }) { v =>
+        marquee(skin, s, mut v, vp.w)
+        v.stack("centre", ui.Box { h: .Fixed(body), pad: ui.Insets { left: 10.0 } }) { v =>
+            v.col("work", ui.Box { w: .Fixed(available), h: .Fill }) { v =>
+                v.stack("stage", ui.Box { w: .Fixed(available), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(hue(skin.stage, 1.0)), radius: 14.0, clip_children: true }) }) { v =>
+                    let (left, top, right, bottom) = canvas_insets(.Some((0.0, h)), .Some(h))
+                    let a = s.project.canvas_aspect()
+                    let ratio = a.w.to_f32() / a.h.to_f32().max(1.0)
+                    let ph = (h - top - bottom).min((available - left - right) / ratio).max(1.0)
+                    let pw = ph * ratio
+                    at(mut v, "picture", (available - pw) / 2.0, (h - ph) / 2.0, pw, ph, v.style(ui.Style { radius: 9.0, clip_children: true })) { v =>
+                        if !s.image.is_none() {
+                            v.image("preview", ui.Size { w: pw, h: ph }, s.image)
+                        }
+                        annotation_surface(skin, s, mut v, pw, ph)
                     }
-                    annotation_surface(skin, s, mut v, pw, ph)
-                }
-                if !s.notice.is_empty() {
-                    at(mut v, "notice", 14.0, h - 52.0, available - 28.0, 38.0, v.style(ui.Style { bg: .Some(hue(skin.plate, 1.0)), radius: 9.0, pad: ui.Insets.xy(12.0, 10.0), animate: true, fade_enter: true, fade_exit: true })) { v =>
-                        note(skin, mut v, s.notice)
+                    if !s.notice.is_empty() {
+                        at(mut v, "notice", 14.0, h - 52.0, available - 28.0, 38.0, v.style(ui.Style { bg: .Some(hue(skin.plate, 1.0)), radius: 9.0, pad: ui.Insets.xy(12.0, 10.0), animate: true, fade_enter: true, fade_exit: true })) { v =>
+                            note(skin, mut v, s.notice)
+                        }
                     }
                 }
-                v.row("tools", ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 2.0), align: .Center, gap: 6.0 }) { v =>
-                    v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, hue(skin.text, 1.0), 13.0, typeface.SEMIBOLD))
-                    pill(skin, mut v, "crop", "Crop", false, .Crop)
-                    pill(skin, mut v, "remove", "Delete capture", false, .Confirm(.Delete))
-                    if s.project.source.kind is .Screenshot {
-                        pill(skin, mut v, "static", "Static", s.project.mode is .Static, .Mode(.Static))
-                        pill(skin, mut v, "motion", "Motion", s.project.mode is .Motion, .Mode(.Motion))
-                    }
-                    if s.history.can_undo() { pill(skin, mut v, "undo", "Undo", false, .Undo) }
-                    if s.history.can_redo() { pill(skin, mut v, "redo", "Redo", false, .Redo) }
-                }
+                if s.has_timeline() {
+                    transport(skin, s, mut v, available)
+                    if s.tracks_open { timeline(skin, s, mut v, available) }
+                } else { annotation_tools(skin, s, mut v, available) }
             }
             if open > 0.001 {
-                let slide = ease_sheet(open)
-                at(mut v, "sheet", w - side * slide, 0.0, side, h, v.style(ui.Style { opacity: open })) { v =>
-                    if s.editing is .Some(id) { text_controls(skin, s, mut v, id, side, h) }
-                    else { inspector(skin, s, mut v, side, h) }
+                at(mut v, "sheet", vp.w - 10.0 - side * slide, 0.0, side, body, v.style(ui.Style { opacity: open })) { v =>
+                    if s.editing is .Some(id) { text_controls(skin, s, mut v, id, side, body) }
+                    else { inspector(skin, s, mut v, side, body) }
                 }
             }
         }
-        if s.has_timeline() {
-            transport(skin, s, mut v, w)
-            if s.tracks_open { timeline(skin, s, mut v, w) }
-        } else { annotation_tools(skin, s, mut v) }
     }
+    if s.popup is .Some(popup) { tool_menu(skin, s, mut v, popup, available) }
 }

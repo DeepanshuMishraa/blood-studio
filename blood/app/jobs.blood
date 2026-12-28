@@ -5,11 +5,11 @@ namespace app
 priv enum Work {
     Import { base: str, path: str }
     Transcribe { dir: str, project: cue.Project }
-    Export { dir: str, project: cue.Project, options: editorui.ExportOptions, path: str }
+    Export { dir: str, project: cue.Project, options: editorui.ExportOptions, path: str, reveal: bool }
 }
 
 priv enum Finished {
-    Imported(str), Transcript(cue.Transcript), Image(Vec<u8>), Movie(str), Saved, Failed(str)
+    Imported(str), Transcript(cue.Transcript), Image(Vec<u8>), Movie(str), Reveal(str), Saved, Failed(str)
 }
 
 priv struct Jobs {
@@ -82,8 +82,9 @@ priv fn process_job(j: Jobs, renderer: render.Renderer, item: Work) -> Finished
             let transcript = core.transcribe(dir, project, { _ => () }) catch { e => return .Failed(e.message()) }
             .Transcript(move transcript)
         }
-        .Export { dir, project, options, path } => {
-            deliver(j, renderer, dir, project, options, path) catch { e => .Failed(e.message()) }
+        .Export { dir, project, options, path, reveal } => {
+            let result = deliver(j, renderer, dir, project, options, path) catch { e => return .Failed(e.message()) }
+            if reveal { .Reveal(path.clone()) } else { move result }
         }
     }
 }
@@ -133,6 +134,9 @@ priv fn finish_job(mut s: App, id: u64, move result: Finished) needs { std.sys.F
                 .Failed(message) => d.model.toast(message)
                 _ => ()
             }
+        } else if result is .Reveal(path) {
+            s.reveal = .Some(path.clone())
+            d.model.export_ui = .Closed
         } else if result is .Failed(message) {
             d.model.export_failed(message)
         } else if (try copy_result(result)) is .Err(e) {

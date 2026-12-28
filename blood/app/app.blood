@@ -36,6 +36,7 @@ pub struct App {
     priv rendering: Option<u64> = .None
     priv import_path: Option<str> = .None
     priv busy: Option<u64> = .None
+    priv reveal: Option<str> = .None
     priv pairing: Option<u64> = .None
     priv picker: Picker = Picker {}
     priv actions: Vec<actions.Event> = []
@@ -218,6 +219,9 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             if s.lib.cards.is_empty() && !s.lib.agents {
                 let t = (std.sys.Clock.now() % 2000000000).to_f32() / 1000000000.0
                 s.lib.pulse = 0.3 + 0.7 * (1.0 - (t - 1.0).abs())
+            }
+            if move std.mem.replace(mut s.reveal, .None) is .Some(path) {
+                cmds.send(.Reveal(if std.os.target() is .Linux { project_library(path) } else { path.clone() }))
             }
             for event in s.actions { cmds.send(.Action(event)) }
             s.actions.clear()

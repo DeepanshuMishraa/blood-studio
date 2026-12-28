@@ -9,12 +9,37 @@ priv struct Icons {
 priv fn add_icon(mut w: ui.Window, mut icons: Icons, file: str, name: str, color: u32) needs { std.sys.Fs, ui.WindowHost } {
     let .Ok(data) = try std.sys.Fs.read(file) else { return }
     let .Ok(pic) = try svg.render(data, 48, 48) else { return }
+    tint(mut pic, color)
+    icons.items.insert(name.clone(), w.upload_image(pic.pixels, 48, 48))
+}
+
+priv fn tint(mut pic: svg.Surface, color: u32) {
     for i in 0..pic.pixels.len() / 4 {
         pic.pixels[i * 4] = (color >> 16).to_u8()
         pic.pixels[i * 4 + 1] = ((color >> 8) & 255).to_u8()
         pic.pixels[i * 4 + 2] = (color & 255).to_u8()
     }
-    icons.items.insert(name.clone(), w.upload_image(pic.pixels, 48, 48))
+}
+
+priv fn editor_icons(mut runner: ui.app.Runner<Window, Msg>, mut d: Document, p: widgets.Palette, assets: gfx.Resources)
+    needs { std.sys.Fs, ui.WindowHost } {
+    if d.model.icon_color == p.muted { return }
+    let _ = runner.with_window(.Project(d.id)) { w =>
+        d.model.icons.for_each { _, id => w.release_image(id) }
+        d.model.icons.clear()
+        for name in editorui.ICONS {
+            let .Ok(data) = try std.sys.Fs.read(assets.path("icons/$name.svg")) else { continue }
+            let .Ok(pic) = try svg.render(data, 32, 32) else { continue }
+            tint(mut pic, p.muted)
+            d.model.icons.insert(name.clone(), w.upload_image(pic.pixels, 32, 32))
+            if !d.model.white_icons.contains(name) {
+                tint(mut pic, p.on_signal)
+                d.model.white_icons.insert(name.clone(), w.upload_image(pic.pixels, 32, 32))
+            }
+        }
+        d.model.icon_color = p.muted
+    }
+    runner.invalidate(.Project(d.id))
 }
 
 priv fn sync_icons(mut runner: ui.app.Runner<Window, Msg>, mut lib: Library, p: widgets.Palette, assets: gfx.Resources) needs { std.sys.Fs, ui.WindowHost } {

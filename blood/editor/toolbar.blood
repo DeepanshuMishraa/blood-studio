@@ -1,0 +1,150 @@
+namespace editorui
+
+pub const ICONS: [str; 31] = [
+    "magnifying-glass-plus-fill", "image-fill", "app-window-fill", "cursor-fill", "webcam-fill",
+    "speaker-fill", "captions-fill", "keyboard-fill", "pair-fill", "layout-fill", "crop-fill",
+    "sidebar-fold-fill", "trash-fill", "chevron-down", "mouse-pointer-2", "text-cursor-input",
+    "text-align-justify", "rectangle-horizontal", "pen-tool", "highlighter", "image-plus",
+    "undo-2", "redo-2", "zoom-in", "zoom-out", "square", "circle", "minus", "arrow-up-right",
+    "play", "pause"
+]
+
+fn pictogram(s: Model, mut v: ui.View<Msg>, name: str, lit: bool, side: f32 = 15.0) {
+    let icons = if lit { s.white_icons.lookup(name) } else { s.icons.lookup(name) }
+    if icons is .Some(id) && !id.is_none() {
+        v.image("icon", ui.Size { w: side, h: side }, id)
+    }
+}
+
+fn action_key(s: Model, mut v: ui.View<Msg>, name: str, label: str, lit: bool, move msg: Msg, size: f32 = 32.0, enabled: bool = true) {
+    let style = if lit { widgets.accent(8.0) } else { ui.Style { opacity: if enabled { 1.0 } else { 0.4 } } }
+    v.stack(name, ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(style) }) { v =>
+        if lit { widgets.shine(mut v, 8.0, size) }
+        v.row("body", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+            pictogram(s, mut v, name, lit, 16.0)
+        }
+        if enabled { hit(mut v, "press", label, 8.0, msg.clone()) }
+    }
+}
+
+fn Panel.icon(p: Panel) -> str {
+    match p {
+        .Zoom => "magnifying-glass-plus-fill", .Background => "image-fill", .Window => "app-window-fill",
+        .Cursor => "cursor-fill", .Camera => "webcam-fill", .Sound => "speaker-fill", .Captions => "captions-fill",
+        .Keys => "keyboard-fill", .Pair => "pair-fill", .Layout => "layout-fill"
+    }
+}
+
+priv fn dock(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
+    v.row("dock", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 2.0, pad: ui.Insets.all(3.0),
+        style: v.style(ui.Style { bg: .Some(hue(skin.well, 1.0)), radius: 12.0 }) }) { v =>
+        for panel in s.panels() {
+            let lit = panel == s.panel && s.drawer
+            let label = panel.title()
+            let face = ui.Font.sized(13.0, typeface.SEMIBOLD)
+            let width = if lit { 44.0 + v.measure_text(label, face).ceil() } else { 30.0 }
+            v.stack(label, ui.Box { w: .Fixed(width), h: .Fixed(30.0),
+                style: v.style(if lit { widgets.accent() } else { ui.Style { radius: 9.0, animate: true } }) }) { v =>
+                if lit { widgets.shine(mut v) }
+                v.row("label", ui.Box { h: .Fill, gap: 7.0, align: .Center, justify: .Center }) { v =>
+                    pictogram(s, mut v, panel.icon(), lit)
+                    if lit { v.text("title", label, v.style(ui.Style { color: .Some(hue(skin.on_signal, 1.0)), font: face, fade_enter: true })) }
+                }
+                hit(mut v, "button", label, 9.0, .Panel(panel))
+            }
+        }
+        v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(hue(skin.text, 0.1)) }) })
+        action_key(s, mut v, "crop-fill", "Crop", false, .Crop, 30.0)
+    }
+}
+
+priv fn mode_switch(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
+    v.row("mode", ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets.all(2.0),
+        style: v.style(ui.Style { radius: 10.0, bg: .Some(hue(skin.well, 1.0)) }) }) { v =>
+        for mode in [cue.Mode.Static, cue.Mode.Motion] {
+            let name = if mode is .Static { "Still" } else { "Motion" }
+            let on = s.project.mode == mode
+            v.stack(name, ui.Box { w: .Fixed(64.0), h: .Fixed(24.0),
+                style: v.style(if on { widgets.accent(8.0) } else { ui.Style {} }) }) { v =>
+                if on { widgets.shine(mut v, 8.0, 24.0) }
+                v.row("body", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+                    v.text("name", name, type_of(mut v, hue(if on { skin.on_signal } else { skin.muted }, 1.0), 11.5, typeface.SEMIBOLD))
+                }
+                hit(mut v, "pick", name, 8.0, .Mode(mode))
+            }
+        }
+    }
+}
+
+fn marquee(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
+    let still = s.project.source.kind is .Screenshot
+    let margin = if width >= 1150.0 { 84.0f32 } else { 14.0f32 }
+    v.stack("header", ui.Box { h: .Fixed(52.0) }) { v =>
+        v.row("content", ui.Box { h: .Fill, pad: ui.Insets { left: margin, right: 12.0 }, align: .Center, gap: 4.0 }) { v =>
+            let room = (width / 2.0 - margin - if still { 333.0 } else { 247.0 }).clamp(72.0, 260.0)
+            let title = v.measure_text(s.project.name, ui.Font.sized(13.5, typeface.SEMIBOLD))
+            v.col("project", ui.Box { w: .Fixed(room.min(title.ceil().max(85.0))), gap: 1.0 }) { v =>
+                v.text_box("name", s.project.name, .Fill, .Fixed(18.0), type_of(mut v, hue(skin.text, 1.0), 13.5, typeface.SEMIBOLD))
+                v.row("kind", ui.Box { align: .Center, gap: 5.0 }) { v =>
+                    if !still { v.rect("live", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(hue(skin.danger, 1.0)), radius: 2.5 }) }) }
+                    v.text("type", if still { "STILL" } else { "RECORDING" }, type_of(mut v, hue(skin.muted, 1.0), 10.5, typeface.MONO))
+                }
+            }
+            if still { mode_switch(skin, s, mut v) }
+            v.spacer("spring", .Fill, .Fixed(1.0))
+            action_key(s, mut v, "trash-fill", "Delete capture", false, .Confirm(.Delete))
+            if !s.drawer { action_key(s, mut v, "sidebar-fold-fill", "Show inspector", false, .Panel(s.panel)) }
+            widgets.key(mut v, skin, "done", "Done", false, .Back)
+            v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+            v.stack("export", ui.Box { w: .Fixed(99.0), h: .Fixed(30.0), style: v.style(widgets.accent()) }) { v =>
+                widgets.shine(mut v)
+                v.row("parts", ui.Box { h: .Fill, align: .Center }) { v =>
+                    v.stack("file", ui.Box { w: .Fill, h: .Fill }) { v =>
+                        v.row("body", ui.Box { h: .Fill, justify: .Center, align: .Center }) { v =>
+                            v.text("title", "Export", type_of(mut v, hue(0xffffff, 1.0), 13.0, typeface.SEMIBOLD))
+                        }
+                        hit(mut v, "save", "Export", 9.0, .Export)
+                    }
+                    v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(hue(0xffffff, 0.2)) }) })
+                    v.stack("options", ui.Box { w: .Fixed(30.0), h: .Fill }) { v =>
+                        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => pictogram(s, mut v, "chevron-down", true, 12.0) }
+                        hit(mut v, "more", "Export options", 8.0, .Popup(.Export))
+                    }
+                }
+            }
+        }
+        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => dock(skin, s, mut v) }
+    }
+}
+
+pub enum Popup { Shapes, Export }
+
+fn tool_menu(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, popup: Popup, left: f32) {
+    let shapes = popup is .Shapes
+    let vp = v.vp()
+    let x = if shapes { (left * 0.5 - 218.0).max(12.0) } else { vp.w - 200.0 }
+    let y = if shapes { vp.h - 212.0 } else { 46.0 }
+    v.stack("popups", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { v =>
+        bare(mut v, "close", "Dismiss menu", 0.0, .Cancel)
+        v.col("at", ui.Box { pad: ui.Insets { top: y, left: x } }) { v =>
+            v.col("menu", ui.Box { w: .Fixed(186.0), pad: ui.Insets.all(6.0), gap: 3.0,
+                style: v.style(ui.Style { bg: .Some(hue(skin.plate, 1.0)), radius: 12.0, shadow_alpha: 0.4, shadow_dy: 5.0, shadow_blur: 20.0 }) }) { v =>
+                if shapes {
+                    for shape in [cue.ShapeKind.Rect, cue.ShapeKind.Ellipse, cue.ShapeKind.Line, cue.ShapeKind.Arrow] {
+                        let name = match shape { .Rect => "Rectangle", .Ellipse => "Ellipse", .Line => "Line", .Arrow => "Arrow" }
+                        v.row(name, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                            v.on_click(.Tool(.Shape(shape)))
+                            pictogram(s, mut v, shape_icon(shape), false)
+                            v.text("name", name, type_of(mut v, hue(skin.text, 1.0), 13.0, typeface.MEDIUM))
+                        }
+                    }
+                } else {
+                    pill(skin, mut v, "copy", "Copy to clipboard", false, .Copy)
+                    if s.project.source.kind is .Screenshot {
+                        pill(skin, mut v, "show", if std.os.target() is .MacOs { "Show in Finder" } else { "Show in folder" }, false, .Host(.Reveal))
+                    }
+                }
+            }
+        }
+    }
+}

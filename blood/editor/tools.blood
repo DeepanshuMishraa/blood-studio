@@ -230,24 +230,42 @@ fn Model.canvas_event(mut s: Model, e: ui.DragEvent) {
     else { s.end_annotation(stroke, e.kind is .Cancel) }
 }
 
-fn annotation_tools(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
-    v.row("annotation-tools", ui.Box { gap: 5.0, align: .Center, justify: .Center }) { v =>
-        for tool in [Tool.Select, Tool.Shape(.Rect), Tool.Shape(.Ellipse), Tool.Shape(.Line), Tool.Shape(.Arrow), Tool.Text, Tool.Pixelate, Tool.Spotlight, Tool.Pen, Tool.Highlighter] {
-            let name = match tool {
-                .Select => "Select"
-                .Shape(.Rect) => "Rect"
-                .Shape(.Ellipse) => "Ellipse"
-                .Shape(.Line) => "Line"
-                .Shape(.Arrow) => "Arrow"
-                .Text => "Text"
-                .Pixelate => "Blur"
-                .Spotlight => "Spotlight"
-                .Pen => "Draw"
-                .Highlighter => "Highlighter"
+fn shape_icon(kind: cue.ShapeKind) -> str {
+    match kind { .Rect => "square", .Ellipse => "circle", .Line => "minus", .Arrow => "arrow-up-right" }
+}
+
+fn annotation_tools(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, width: f32) {
+    let name = match s.tool {
+        .Select => "Select", .Shape(.Rect) => "Box", .Shape(.Ellipse) => "Ellipse",
+        .Shape(.Line) => "Line", .Shape(.Arrow) => "Arrow", .Text => "Text",
+        .Pixelate => "Blur", .Spotlight => "Spotlight", .Pen => "Pen", .Highlighter => "Marker"
+    }
+    let shapes = s.tool is .Shape(_)
+    v.row("annotation-tools", ui.Box { h: .Fixed(66.0), align: .Center, justify: .Center,
+        pad: ui.Insets { top: 2.0, bottom: 14.0 } }) { v =>
+        v.row("tray", ui.Box { w: .Hug, pad: ui.Insets.all(6.0), gap: 4.0, align: .Center,
+            style: v.style(ui.Style { radius: 14.0, bg: .Some(hue(skin.plate, 1.0)), border_w: 1.0,
+                border: .Some(hue(skin.text, 0.06)), shadow_blur: 10.0, shadow_alpha: 0.24, shadow_dy: 3.0 }) }) { v =>
+            v.row("tools", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), gap: 2.0,
+                style: v.style(ui.Style { bg: .Some(hue(skin.well, 1.0)), radius: 11.0 }) }) { v =>
+                action_key(s, mut v, "mouse-pointer-2", "Select", s.tool is .Select, .Tool(.Select))
+                action_key(s, mut v, shape_icon(s.last_shape), "Shapes", shapes, if shapes { .Popup(.Shapes) } else { .Tool(.Shape(s.last_shape)) })
+                action_key(s, mut v, "text-cursor-input", "Text", s.tool is .Text, .Tool(.Text))
+                action_key(s, mut v, "text-align-justify", "Blur", s.tool is .Pixelate, .Tool(.Pixelate))
+                action_key(s, mut v, "rectangle-horizontal", "Spotlight", s.tool is .Spotlight, .Tool(.Spotlight))
+                action_key(s, mut v, "pen-tool", "Draw", s.tool is .Pen, .Tool(.Pen))
+                action_key(s, mut v, "highlighter", "Highlighter", s.tool is .Highlighter, .Tool(.Highlighter))
             }
-            pill(skin, mut v, name, name, s.tool == tool, .Tool(tool))
+            if width > 540.0 { v.text_box("tool", name, .Fixed(64.0), .Fixed(16.0), type_of(mut v, hue(skin.muted, 1.0), 11.5, typeface.SEMIBOLD)) }
+            action_key(s, mut v, "image-plus", "Copy screenshot", false, .Copy)
+            v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
+            action_key(s, mut v, "undo-2", "Undo", false, .Undo, 32.0, s.history.can_undo())
+            action_key(s, mut v, "redo-2", "Redo", false, .Redo, 32.0, s.history.can_redo())
+            v.spacer("gap2", .Fixed(10.0), .Fixed(1.0))
+            action_key(s, mut v, "zoom-out", "Zoom out", false, .ZoomStep(-0.25))
+            action_key(s, mut v, "zoom-in", "Zoom in", false, .ZoomStep(0.25))
+            if s.sel is .Some(.Text(_)) { action_key(s, mut v, "trash-fill", "Delete annotation", false, .Delete) }
         }
-        if s.sel is .Some(.Text(_)) { pill(skin, mut v, "delete", "Delete", false, .Delete) }
     }
 }
 
