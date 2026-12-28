@@ -1,0 +1,211 @@
+/// Keystrokes: reading the keys pressed during a recording, and how they group into what shows
+/// on screen along the output timeline.
+namespace cue
+
+/// Held modifiers as cap labels, in the order macOS menus list them.
+pub fn Mods.labels(m: Mods) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.ctrl { out.push("⌃") }
+    if m.alt { out.push("⌥") }
+    if m.shift { out.push("⇧") }
+    if m.cmd { out.push("⌘") }
+    out
+}
+
+/// A modifier that makes a press a command rather than typing.
+pub fn Mods.commanding(m: Mods) -> bool { m.ctrl || m.alt || m.cmd }
+
+/// The cap label: a symbol for special keys, the character upper-cased otherwise.
+pub fn KeyPress.label(k: KeyPress) -> str {
+    match k.key {
+        "return" | "enter" => "⏎",
+        "tab" => "⇥",
+        "space" => "space",
+        "delete" => "⌫",
+        "fwd-delete" => "⌦",
+        "esc" => "esc",
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "home" => "↖",
+        "end" => "↘",
+        "pageup" => "⇞",
+        "pagedown" => "⇟",
+        _ => cue.text.upper(k.key),
+    }
+}
+
+/// A key that types a character (letters, digits, punctuation, space).
+priv fn types(k: KeyPress) -> bool { k.key == "space" || std.text.char_count(k.key) == 1 }
+
+/// Function keys and Escape count as shortcuts even on their own.
+priv fn standalone_shortcut(k: KeyPress) -> bool { k.key == "esc" || (k.key.starts_with("F") && k.key.len() > 1) }
+
+/// One key event as the recorder logs it.
+@derive(std.Json, Eq, Show)
+pub struct RawKey {
+    pub t: f64
+    pub k: str
+    pub code: u16
+    pub key: Option<str>
+    pub mods: Vec<str> = []
+}
+
+/// The keyboard half of `cursor.json`.
+@derive(std.Json, Eq, Show)
+pub struct KeyLog {
+    pub keys: Option<Vec<RawKey>>
+    pub keys_access: Option<bool>
+}
+
+/// What came of recording keys, and the presses.
+@derive(Eq, Show)
+pub struct KeyTrack {
+    pub capture: KeyCapture
+    pub presses: Vec<KeyPress>
+}
+
+/// Read the presses the recorder logged in `cursor.json`. A press still down when recording
+/// stopped ends at `duration`.
+pub fn cue.keys.load(path: str, duration: f64) -> KeyTrack needs { std.sys.Fs } {
+    let none = KeyTrack { capture: .Off, presses: [] }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return none }
+    let .Ok(log) = try std.json.decode_bytes<KeyLog>(bytes) else { return none }
+    log.into_presses(duration)
+}
+
+pub fn KeyLog.into_presses(log: KeyLog, duration: f64) -> KeyTrack {
+    if log.keys_access == .Some(false) { return KeyTrack { capture: .Denied, presses: [] } }
+    if log.keys is .Some(raw) { return KeyTrack { capture: .Recorded, presses: pair_presses(raw, duration) } }
+    KeyTrack { capture: .Off, presses: [] }
+}
+
+priv struct OpenPress {
+    code: u16
+    press: KeyPress
+}
+
+priv fn pair_presses(raw: Vec<RawKey>, duration: f64) -> Vec<KeyPress> {
+    let open: Vec<OpenPress> = []
+    let out: Vec<KeyPress> = []
+    for e in raw {
+        if e.k == "down" {
+            let key = (e.key ?? "").clone()
+            if key.is_empty() { continue }
+            let mods = Mods { ctrl: e.mods.contains("ctrl"), alt: e.mods.contains("alt"), shift: e.mods.contains("shift"), cmd: e.mods.contains("cmd") }
+            open.push(OpenPress { code: e.code, press: KeyPress { start: e.t, end: duration.max(e.t), key, mods } })
+        } else if e.k == "up" {
+            for i in 0..open.len() {
+                if open[i].code != e.code { continue }
+                if open.try_remove(i) is .Some(o) {
+                    out.push(KeyPress { start: o.press.start, end: e.t.max(o.press.start), key: o.press.key.clone(), mods: o.press.mods })
+                }
+                break
+            }
+        }
+    }
+    for o in open { out.push(o.press.clone()) }
+    out.sort_by { a, b => by_time(a.start, b.start) }
+    out
+}
+
+// ---------------------------------------------------------------- on screen
+
+/// What is on screen for a stretch of the output timeline.
+@derive(Eq, Show)
+pub struct Shown {
+    /// Cap labels, left to right.
+    pub caps: Vec<str>
+    /// Output seconds this shows from and until.
+    pub start: f64
+    pub end: f64
+    /// When the group it belongs to first appeared; enter motion runs from here, so a word
+    /// growing as it is typed doesn't pop on every letter.
+    pub enter: f64
+    /// Until when the keys are held down (the caps sink while held).
+    pub held: f64
+}
+
+/// Typing this long after the last key starts a new word cap.
+priv const TYPING_GAP: f64 = 1.2
+/// Most characters a typing cap holds; older ones scroll off the left.
+priv const TYPING_CHARS: u64 = 18
+/// Shortest time a press stays down on screen, so a quick tap still reads as a press.
+priv const MIN_HELD: f64 = 0.12
+
+/// Where the last `n` characters of `s` start.
+priv fn tail_from(s: str, n: u64) -> u64 {
+    let at = s.len()
+    for _ in 0..n {
+        if at == 0 { break }
+        at = s.floor_char_boundary(at - 1)
+    }
+    at
+}
+
+/// Everything that shows, in order, along the output timeline. Presses in cut-out spans are
+/// dropped; speed changes move the rest.
+pub fn cue.keys.shown(p: Project) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    if p.keys.presses.is_empty() { return out }
+    let times = p.out_times()
+    let style = p.keys.style
+    let linger = style.linger.to_f64()
+    let all = style.filter is .All
+    // The word being typed, kept whole for backspace, and when it started.
+    let typing = false
+    let word = ""
+    let word_start: f64 = 0.0
+    for k in p.keys.presses {
+        let .Some(start) = times.at(p, k.start) else { continue }
+        let held = (times.at(p, k.end) ?? start).max(start + MIN_HELD)
+        let commanding = k.mods.commanding()
+        if !all && !commanding && !standalone_shortcut(k) { continue }
+        let is_edit = k.key == "delete" && !commanding
+        let continues = typing && !out.is_empty() && start - out[out.len() - 1].held < TYPING_GAP
+        let caps: Vec<str> = []
+        let enter = start
+        if all && ((types(k) && !commanding) || (is_edit && continues)) {
+            if continues {
+                enter = word_start
+            } else {
+                word = ""
+                word_start = start
+            }
+            typing = true
+            if is_edit {
+                word = word[0..tail_from(word, 1)].clone()
+            } else if k.key == "space" {
+                word.push(" ")
+            } else if k.mods.shift {
+                word.push(cue.text.upper(k.key))
+            } else {
+                word.push(k.key)
+            }
+            let tail = word[tail_from(word, TYPING_CHARS)..word.len()].clone()
+            caps.push(if cue.text.trim(tail).is_empty() { "␣" } else { tail })
+        } else {
+            typing = false
+            caps = k.mods.labels()
+            caps.push(k.label())
+            if style.layout is .Joined { caps = [std.text.join(caps, " ")] }
+        }
+        // A new group replaces what's showing.
+        if !out.is_empty() {
+            let last = out.len() - 1
+            out[last].end = out[last].end.min(start)
+        }
+        out.push(Shown { caps, start, end: held + linger, enter, held })
+    }
+    out
+}
+
+/// What shows at output time `t`.
+pub fn cue.keys.shown_at(list: Vec<Shown>, t: f64) -> Option<view Shown> {
+    for back in 1..=list.len() {
+        let i = list.len() - back
+        if t >= list[i].start && t < list[i].end { return list.get_view(i) }
+    }
+    .None
+}

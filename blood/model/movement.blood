@@ -1,0 +1,72 @@
+namespace cue
+
+priv const FLICK: f64 = 0.25
+priv const HOLD: f64 = 1.05
+priv const RATE: f64 = 120.0
+pub const MOVEMENT_PERIOD: f64 = 2.0 * (HOLD + FLICK)
+
+@derive(Copy, Eq, Show)
+pub struct MovementFrame {
+    pub x: f32
+    pub angle: f32
+}
+
+@derive(Copy, Eq)
+priv struct MovementKey { motion: CursorMotion, rotate: f32 }
+
+pub struct MovementPreview {
+    priv key: Option<MovementKey>
+    priv frames: Vec<MovementFrame>
+    priv shutter: f64
+}
+
+pub fn MovementPreview.new() -> MovementPreview {
+    MovementPreview { key: .None, frames: [], shutter: 0.0 }
+}
+
+pub fn MovementPreview.sync(mut p: MovementPreview, cursor: Cursor) {
+    p.shutter = cursor.shutter_secs()
+    let key = MovementKey { motion: cursor.motion, rotate: cursor.rotate }
+    if p.key == .Some(key) { return }
+    let src = Source {
+        kind: .Recording, width: 1, height: 1, points_w: 1.0, points_h: 1.0,
+        fps: 60.0, duration: 4.0 * HOLD + 3.0 * FLICK, has_camera: false,
+        camera_offset: 0.0, has_system_audio: false, has_mic: false
+    }
+    let events: Vec<RawEvent> = []
+    for i in 0..4 {
+        let t = i.to_f64() * (HOLD + FLICK)
+        let x: f32 = if i % 2 == 0 { 0.0 } else { 1.0 }
+        events.push(RawEvent { t, x, y: 0.5, k: .Move })
+        events.push(RawEvent { t: t + HOLD, x, y: 0.5, k: .Move })
+    }
+    let track = CursorTrack.from_events(events, src)
+    track.rebuild(key.motion)
+    p.frames.clear()
+    for i in 0..(MOVEMENT_PERIOD * RATE).to_u64() {
+        let sample = track.at(HOLD + i.to_f64() / RATE) ?? CursorSample { x: 0.0, y: 0.5, vx: 0.0, vy: 0.0 }
+        let lean = (sample.vx * 6.0).clamp(-25.0, 25.0) * key.motion.tilt / 100.0
+        p.frames.push(MovementFrame { x: sample.x, angle: key.rotate + lean })
+    }
+    p.key = .Some(key)
+}
+
+priv fn movement_index(seconds: f64, n: u64) -> u64 {
+    if !seconds.is_finite() { return 0 }
+    (seconds.rem_euclid(MOVEMENT_PERIOD) * RATE).to_u64() % n
+}
+
+pub fn MovementPreview.at(p: MovementPreview, seconds: f64) -> MovementFrame {
+    if p.frames.is_empty() { return MovementFrame { x: 0.0, angle: 0.0 } }
+    p.frames[movement_index(seconds, p.frames.len())]
+}
+
+pub fn MovementPreview.ghost(p: MovementPreview, seconds: f64, k: u32) -> Option<MovementFrame> {
+    let span = p.shutter * RATE
+    let n = p.frames.len()
+    if n == 0 || k < 1 || k > 6 || !span.is_finite() || span < 1.0 { return .None }
+    let i = movement_index(seconds, n)
+    let back = (span * k.to_f64() / 6.0).round().to_u64() % n
+    let g = p.frames[(i + n - back) % n]
+    if (g.x - p.frames[i].x).abs() > 0.002 { .Some(g) } else { .None }
+}

@@ -1,0 +1,111 @@
+/// Text handling where the standard library is ASCII-only or maps one character to one.
+namespace cue.text
+
+/// The words of `s`, split on any Unicode white space.
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if std.text.is_whitespace(d.c) {
+            if at > from { out.push(s[from..at].clone()) }
+            from = at + d.len
+        }
+        at += d.len
+    }
+    if at > from { out.push(s[from..at].clone()) }
+    out
+}
+
+/// `s` without Unicode white space at either end.
+pub fn trim(s: str) -> view str {
+    let from: u64 = 0
+    while from < s.len() {
+        let d = std.text.decode_char(s, from)
+        if !std.text.is_whitespace(d.c) { break }
+        from += d.len
+    }
+    let to = s.len()
+    while to > from {
+        let prev = s.floor_char_boundary(to - 1)
+        if !std.text.is_whitespace(std.text.decode_char(s, prev).c) { break }
+        to = prev
+    }
+    s[from..to]
+}
+
+/// Alternating inclusive start and exclusive end boundaries.
+priv fn contains_char(edges: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = edges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if edges[mid] <= c { lo = mid + 1 } else { hi = mid }
+    }
+    lo % 2 == 1
+}
+
+pub fn alphanumeric(c: std.text.Char) -> bool {
+    std.text.is_alphanumeric(c) && (c < NEW_ALNUM[0] || !contains_char(NEW_ALNUM, c))
+}
+
+priv fn unchanged(c: u32) -> bool {
+    c == 0x277 || c == 0x27c || c == 0xa7dd || c == 0xa7e2 || c == 0xab4b || c == 0xab4c ||
+        c == 0xab6c || c == 0xab6d || (c >= 0x1df40 && c <= 0x1df7f)
+}
+
+pub fn push_lower(mut out: str, c: std.text.Char) {
+    if c == 0x130 { out.push("i\u{307}") } else if unchanged(c) { out.push_char(c) } else { out.push_char(std.text.lower_char(c)) }
+}
+
+priv fn push_upper(mut out: str, c: std.text.Char) {
+    if c >= 0xdf && c <= 0xfb17 {
+        let full = expansion(c)
+        if !full.is_empty() {
+            out.push(full)
+            return
+        }
+    }
+    out.push_char(if unchanged(c) { c } else { std.text.upper_char(c) })
+}
+
+priv fn cased_neighbour(s: str, pos: u64, before: bool) -> bool {
+    let i = pos
+    while if before { i > 0 } else { i < s.len() } {
+        if before { i = s.floor_char_boundary(i - 1) }
+        let d = std.text.decode_char(s, i)
+        if !contains_char(IGNORABLE, d.c) { return contains_char(CASED, d.c) }
+        if !before { i += d.len }
+    }
+    false
+}
+
+pub fn lower(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if d.c == 0x3a3 && cased_neighbour(s, at, true) && !cased_neighbour(s, at + d.len, false) {
+            out.push("ς")
+        } else {
+            push_lower(mut out, d.c)
+        }
+        at += d.len
+    }
+    out
+}
+
+pub fn upper(s: str) -> str {
+    let out = ""
+    for c in s.chars() { push_upper(mut out, c) }
+    out
+}
+
+pub fn title(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if out.is_empty() { push_upper(mut out, c) } else { push_lower(mut out, c) }
+    }
+    out
+}

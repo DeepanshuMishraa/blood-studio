@@ -1,0 +1,166 @@
+/// What the timeline hands the compositor for one frame.
+namespace cue
+
+/// A single-channel person mask (0..255), as written by `cue-helper segment`.
+@derive(Eq)
+pub struct Mask8 {
+    pub w: u32
+    pub h: u32
+    pub data: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Ripple {
+    pub x: f32
+    pub y: f32
+    /// 0..1 progress of the ring animation.
+    pub age: f32
+}
+
+/// Where the cursor is, and how it leans, at one instant inside the shutter.
+@derive(Copy, Eq, Show)
+pub struct CursorPose {
+    pub x: f32
+    pub y: f32
+    pub angle: f32
+}
+
+@derive(Eq, Show)
+pub struct CursorDraw {
+    /// Source-normalised position.
+    pub x: f32
+    pub y: f32
+    /// Lean in degrees from motion.
+    pub angle: f32
+    pub pressed: bool
+    pub ripples: Vec<Ripple>
+    /// Poses across the shutter, oldest first, for motion blur. Empty draws a sharp cursor.
+    pub blur: Vec<CursorPose>
+    /// 0..1: below 1 while a resting cursor fades out or back in.
+    pub opacity: f32
+}
+
+/// How a zoom frames its focus point.
+@derive(Copy, Eq, Show)
+pub enum Aim {
+    /// Put the point in the middle of the canvas, as far as the frame's edges allow. For a
+    /// moving point (the cursor), so it stays in the middle of the shot.
+    Centre
+    /// Put the point where it sits on the frame, proportionally: a point at the frame's
+    /// top-left corner lands in the canvas's top-left corner, its centre in the centre. For a
+    /// point someone placed, so every spot on the picker reaches the matching spot on screen.
+    Place
+}
+
+/// Words and presses grouped once per project revision, not once per output frame.
+@derive(Eq, Show)
+pub struct TextTracks {
+    pub captions: Vec<Line> = []
+    pub keys: Vec<Shown> = []
+    priv captions_ordered: bool = true
+    priv keys_ordered: bool = true
+}
+
+pub fn TextTracks.new(p: Project) -> TextTracks {
+    let captions = cue.captions.lines(p)
+    let keys = cue.keys.shown(p)
+    let captions_ordered = true
+    for i in 1..captions.len() {
+        let next = captions[i].start
+        if captions[i - 1].start > next || captions[i - 1].end > next { captions_ordered = false }
+    }
+    let keys_ordered = true
+    for i in 1..keys.len() {
+        let next = keys[i].start
+        if keys[i - 1].start > next || keys[i - 1].end > next { keys_ordered = false }
+    }
+    TextTracks { captions, keys, captions_ordered, keys_ordered }
+}
+
+pub fn TextTracks.caption_at(x: TextTracks, t: f64) -> Option<view Line> {
+    if !x.captions_ordered { return cue.captions.line_at(x.captions, t) }
+    let lo: u64 = 0
+    let hi = x.captions.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if x.captions[mid].start <= t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || t >= x.captions[lo - 1].end { return .None }
+    x.captions.get_view(lo - 1)
+}
+
+pub fn TextTracks.keys_at(x: TextTracks, t: f64) -> Option<view Shown> {
+    if !x.keys_ordered { return cue.keys.shown_at(x.keys, t) }
+    let lo: u64 = 0
+    let hi = x.keys.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if x.keys[mid].start <= t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || t >= x.keys[lo - 1].end { return .None }
+    x.keys.get_view(lo - 1)
+}
+
+/// The text up at one instant. A scene crosses threads, so it carries its own line and caps
+/// rather than sharing the project's whole tracks.
+@derive(Eq, Show)
+pub struct SceneText {
+    pub caption: Option<Line> = .None
+    pub keys: Option<Shown> = .None
+    /// Whether the project has any caption lines, or any keys, at any time.
+    pub any_captions: bool = false
+    pub any_keys: bool = false
+}
+
+pub fn TextTracks.at(x: TextTracks, t: f64) -> SceneText {
+    let out = SceneText { any_captions: !x.captions.is_empty(), any_keys: !x.keys.is_empty() }
+    if x.caption_at(t) is .Some(l) { out.caption = .Some(l.to_owned()) }
+    if x.keys_at(t) is .Some(k) { out.keys = .Some(k.to_owned()) }
+    out
+}
+
+/// Per-frame dynamic state computed by the timeline.
+@derive(Eq, Show)
+pub struct Scene {
+    pub time: f64
+    pub text: SceneText
+    pub zoom: f32
+    /// Source-normalised point the zoom looks at (None: canvas centre).
+    pub focus: Option<V2>
+    /// How the zoom frames `focus`. Ignored without a focus.
+    pub aim: Aim
+    /// Extra translation in reference pixels (static/manual position).
+    pub offset: V2
+    /// 0..1: how far into a zoom we are, drives camera shrink.
+    pub zoom_amount: f32
+    /// 3D tilt for this frame; None uses the project's base rotation.
+    pub rotation: Option<Rotation3d>
+    pub cursor: Option<CursorDraw>
+    pub camera_visible: bool
+    /// The camera's look this frame: a timeline layer's own, or the video's.
+    pub camera_look: CameraLook
+    pub camera_layout: CameraLayout
+    /// Index into `camera_layout.variants()`.
+    pub camera_variant: u8
+    /// Duo hinge or MacBook lid (0 open .. 1 shut) from effects; None uses the resting state.
+    pub fold: Option<f32>
+}
+
+pub fn Scene.still() -> Scene {
+    Scene {
+        time: 0.0,
+        text: SceneText {},
+        zoom: 1.0,
+        focus: .None,
+        aim: .Centre,
+        offset: V2 {},
+        zoom_amount: 0.0,
+        rotation: .None,
+        cursor: .None,
+        camera_visible: true,
+        camera_look: Camera.standard().look(),
+        camera_layout: .Default,
+        camera_variant: 0,
+        fold: .None,
+    }
+}

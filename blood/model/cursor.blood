@@ -1,0 +1,360 @@
+/// Recorded pointer track: spring smoothing, click detection, auto-zoom blocks.
+namespace cue
+
+@derive(Copy, Eq, Show)
+pub enum EventKind { Down, Up, Scroll, Move }
+
+pub fn EventKind.named(name: str) -> EventKind {
+    if name == "down" { return .Down }
+    if name == "up" { return .Up }
+    if name == "scroll" { return .Scroll }
+    .Move
+}
+
+impl std.Json for EventKind {
+    fn to_json(k: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, match k {
+            .Down => "down",
+            .Up => "up",
+            .Scroll => "scroll",
+            .Move => "move",
+        })
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        EventKind.named(std.Json.from_json_at<str>(bytes, mut at, depth)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail cue.codec.bad(0, "an event kind") }
+}
+
+/// One pointer event as the recorder logs it, in capture points.
+@derive(std.Json, Copy, Eq, Show)
+pub struct RawEvent {
+    pub t: f64
+    pub x: f32
+    pub y: f32
+    pub k: EventKind
+}
+
+/// The pointer half of `cursor.json`.
+@derive(std.Json, Eq, Show)
+pub struct CursorLog {
+    pub events: Vec<RawEvent>
+}
+
+/// A pointer position, as fractions of the source.
+@derive(Copy, Eq, Show)
+pub struct Pt {
+    pub t: f64
+    pub x: f32
+    pub y: f32
+}
+
+/// The smoothed cursor: position (source-normalised) and velocity (per second).
+@derive(Copy, Eq, Show)
+pub struct CursorSample {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+}
+
+@derive(Copy, Eq)
+priv struct Buttons {
+    down: u64
+    up: u64
+}
+
+priv const HZ: f64 = 240.0
+/// Time constant of the pre-filter on the raw pointer path, in seconds.
+priv const PRE_TAU: f32 = 0.025
+/// Time constant of each camera-follow stage, in seconds. Two stages of 0.25 s lag about as
+/// much as the old single 0.45 s stage, but start and stop gently.
+priv const FOLLOW_TAU: f32 = 0.25
+
+/// Seconds a hidden cursor fades in over, ending as the pointer starts to move.
+pub const IDLE_FADE_IN: f64 = 0.15
+/// Seconds a resting cursor stays after the pointer stops, while the spring settles.
+pub const IDLE_HOLD: f64 = 0.6
+/// Seconds a resting cursor then fades out over.
+pub const IDLE_FADE_OUT: f64 = 0.35
+/// Pauses shorter than this don't split a movement span.
+priv const IDLE_GAP: f64 = 0.4
+/// Smallest step, in source-normalised units, that counts as moving (filters sensor jitter).
+priv const MOVE_EPS: f32 = 0.0015
+/// Seconds a click ripple lives.
+priv const RIPPLE_LIFE: f64 = 0.55
+
+/// Smoothstep of `x` clamped to 0..1.
+priv fn smoothstep(x: f32) -> f32 {
+    let u = x.clamp(0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Spans of `raw` (sorted by time) in which the pointer moved, merged across short pauses.
+priv fn movement_spans(raw: Vec<Pt>) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    for i in 1..raw.len() {
+        let a = raw[i - 1]
+        let b = raw[i]
+        if (b.x - a.x).abs().max((b.y - a.y).abs()) < MOVE_EPS { continue }
+        // Events only arrive while the pointer moves, so a long gap before `b` was rest: the
+        // move happened just before `b`.
+        let start = a.t.max(b.t - 1.0 / 60.0)
+        let n = spans.len()
+        if n > 0 && start - spans[n - 1].end < IDLE_GAP { spans[n - 1].end = b.t } else { spans.push(Span { start, end: b.t }) }
+    }
+    spans
+}
+
+pub struct CursorTrack {
+    pub raw: Vec<Pt>
+    pub clicks: Vec<Pt>
+    pub releases: Vec<Pt>
+    /// Counts of downs and ups strictly before each second, for direct seeks.
+    priv button_offsets: Vec<Buttons>
+    /// Source-time spans in which the pointer was moving, merged across short pauses.
+    priv moves: Vec<Span>
+    priv smooth: Vec<CursorSample>
+    priv follow: Vec<V2>
+    priv motion: Option<CursorMotion>
+    priv duration: f64
+}
+
+/// The pointer track in a recording's `cursor.json`; `.None` when it can't be read.
+pub fn CursorTrack.load(path: str, src: Source) -> Option<CursorTrack> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let .Ok(log) = try std.json.decode_bytes<CursorLog>(bytes) else { return .None }
+    .Some(CursorTrack.from_events(log.events, src))
+}
+
+pub fn CursorTrack.from_events(events: Vec<RawEvent>, src: Source) -> CursorTrack {
+    let pw = src.points_w.max(1.0)
+    let ph = src.points_h.max(1.0)
+    let raw: Vec<Pt> = Vec.with_capacity(events.len())
+    let clicks: Vec<Pt> = []
+    let releases: Vec<Pt> = []
+    for e in events {
+        let p = Pt { t: e.t, x: (e.x / pw).clamp(0.0, 1.0), y: (e.y / ph).clamp(0.0, 1.0) }
+        match e.k {
+            .Down => clicks.push(p),
+            .Up => releases.push(p),
+            .Scroll => continue,
+            .Move => {}
+        }
+        raw.push(p)
+    }
+    raw.sort_by { a, b => by_time(a.t, b.t) }
+    clicks.sort_by { a, b => by_time(a.t, b.t) }
+    releases.sort_by { a, b => by_time(a.t, b.t) }
+    let button_offsets = offsets(clicks, releases)
+    let moves = movement_spans(raw)
+    CursorTrack { raw, clicks, releases, button_offsets, moves, smooth: [], follow: [], motion: .None, duration: src.duration }
+}
+
+/// Bounded by the number of events, even for a corrupt timestamp or hours of silence. The
+/// final bucket covers the remaining time.
+priv fn offsets(clicks: Vec<Pt>, releases: Vec<Pt>) -> Vec<Buttons> {
+    let out: Vec<Buttons> = [Buttons { down: 0, up: 0 }]
+    let down: u64 = 0
+    let up: u64 = 0
+    for second in 1..=std.num.max(clicks.len(), releases.len()) {
+        let edge = second.to_f64()
+        while down < clicks.len() && clicks[down].t < edge { down += 1 }
+        while up < releases.len() && releases[up].t < edge { up += 1 }
+        out.push(Buttons { down, up })
+        if down == clicks.len() && up == releases.len() { break }
+    }
+    out
+}
+
+/// The raw pointer at `t`. Spring samples visit increasing times, so `next` walks the input
+/// only once.
+priv fn raw_at(raw: Vec<Pt>, t: f64, mut next: u64) -> V2 {
+    if raw.is_empty() { return V2 { x: 0.5, y: 0.5 } }
+    while next < raw.len() && raw[next].t <= t { next += 1 }
+    if next == 0 { return V2 { x: raw[0].x, y: raw[0].y } }
+    let a = raw[next - 1]
+    if next >= raw.len() { return V2 { x: a.x, y: a.y } }
+    let b = raw[next]
+    let f = ((t - a.t) / (b.t - a.t).max(0.000001)).to_f32()
+    V2 { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+}
+
+/// Run the spring (and the slower camera-follow filter) over the whole recording.
+pub fn CursorTrack.rebuild(mut c: CursorTrack, m: CursorMotion) {
+    if c.motion == .Some(m) && !c.smooth.is_empty() { return }
+    let n = (c.duration * HZ).ceil().to_u64() + 1
+    let dt = (1.0 / HZ).to_f32()
+    let stiffness = m.snappiness.max(1.0)
+    let drag = m.drag.max(0.0)
+    let mass = m.weight.max(0.05)
+    let next: u64 = 0
+    let aim = raw_at(c.raw, 0.0, mut next)
+    let s = CursorSample { x: aim.x, y: aim.y, vx: 0.0, vy: 0.0 }
+    let f = aim
+    let g = aim
+    // Pointer events arrive at the mouse's report rate and jitter by a point or two; a short
+    // low-pass turns the stepped path into a continuous one before the spring sees it.
+    let pre: f32 = 1.0 - ((0.0 - dt) / PRE_TAU).exp()
+    // Camera follow: two low-pass stages in a row (critically damped), so a pan gathers pace
+    // and settles instead of leaving at full speed.
+    let cam: f32 = 1.0 - ((0.0 - dt) / FOLLOW_TAU).exp()
+    let h = dt / 2.0
+    c.smooth.clear()
+    c.follow.clear()
+    c.smooth.reserve(n)
+    c.follow.reserve(n)
+    for i in 0..n {
+        let r = raw_at(c.raw, i.to_f64() / HZ, mut next)
+        aim.x += (r.x - aim.x) * pre
+        aim.y += (r.y - aim.y) * pre
+        // Sub-step for stability at high stiffness.
+        for _ in 0..2 {
+            let ax = (stiffness * (aim.x - s.x) - drag * s.vx) / mass
+            let ay = (stiffness * (aim.y - s.y) - drag * s.vy) / mass
+            s.vx += ax * h
+            s.vy += ay * h
+            s.x += s.vx * h
+            s.y += s.vy * h
+        }
+        g.x += (s.x - g.x) * cam
+        g.y += (s.y - g.y) * cam
+        f.x += (g.x - f.x) * cam
+        f.y += (g.y - f.y) * cam
+        c.smooth.push(s)
+        c.follow.push(f)
+    }
+    c.motion = .Some(m)
+}
+
+/// Where `t` falls among the smoothed samples.
+@derive(Copy)
+priv struct Slot {
+    i: u64
+    j: u64
+    f: f32
+}
+
+priv fn slot(count: u64, t: f64) -> Slot {
+    let last = count - 1
+    let p = (t.max(0.0) * HZ).min(last.to_f64())
+    let i = p.floor().to_u64()
+    Slot { i, j: std.num.min(i + 1, last), f: (p - i.to_f64()).to_f32() }
+}
+
+/// Smoothed position and velocity; `.None` before `rebuild`.
+pub fn CursorTrack.at(c: CursorTrack, t: f64) -> Option<CursorSample> {
+    if c.smooth.is_empty() { return .None }
+    let s = slot(c.smooth.len(), t)
+    let a = c.smooth[s.i]
+    let b = c.smooth[s.j]
+    .Some(CursorSample {
+        x: a.x + (b.x - a.x) * s.f,
+        y: a.y + (b.y - a.y) * s.f,
+        vx: a.vx + (b.vx - a.vx) * s.f,
+        vy: a.vy + (b.vy - a.vy) * s.f,
+    })
+}
+
+/// Where the camera looks when it follows the cursor; `.None` before `rebuild`.
+pub fn CursorTrack.follow_at(c: CursorTrack, t: f64) -> Option<V2> {
+    if c.follow.is_empty() { return .None }
+    let s = slot(c.follow.len(), t)
+    .Some(c.follow[s.i].toward(c.follow[s.j], s.f))
+}
+
+/// 0..1 visibility at source time `t` for a cursor that hides while it rests: it fades in just
+/// before the pointer starts moving, stays while it moves (and the spring settles), then fades
+/// out.
+pub fn CursorTrack.idle_visibility(c: CursorTrack, t: f64) -> f32 {
+    let lo: u64 = 0
+    let hi = c.moves.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if c.moves[mid].end < t { lo = mid + 1 } else { hi = mid }
+    }
+    let best: f32 = 0.0
+    // Only the spans on either side of `t` can reach it.
+    for i in (if lo > 0 { lo - 1 } else { 0 })..std.num.min(lo + 1, c.moves.len()) {
+        let m = c.moves[i]
+        let v: f32 = if t < m.start {
+            1.0 - smoothstep(((m.start - t) / IDLE_FADE_IN).to_f32())
+        } else if t <= m.end + IDLE_HOLD {
+            1.0
+        } else {
+            1.0 - smoothstep(((t - m.end - IDLE_HOLD) / IDLE_FADE_OUT).to_f32())
+        }
+        best = best.max(v)
+    }
+    best
+}
+
+/// How many of `pts[from..to]` happened by `t`, counted on top of `from`.
+priv fn count_by(pts: Vec<Pt>, from: u64, to: u64, t: f64) -> u64 {
+    let lo = from
+    let hi = to
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if pts[mid].t <= t { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn button_counts(c: CursorTrack, t: f64) -> Buttons {
+    let second = std.num.min(t.to_u64(), c.button_offsets.len() - 1)
+    let from = c.button_offsets[second]
+    let to = if second + 1 < c.button_offsets.len() { c.button_offsets[second + 1] } else { Buttons { down: c.clicks.len(), up: c.releases.len() } }
+    Buttons { down: count_by(c.clicks, from.down, to.down, t), up: count_by(c.releases, from.up, to.up, t) }
+}
+
+pub fn CursorTrack.pressed(c: CursorTrack, t: f64) -> bool {
+    let n = button_counts(c, t)
+    if n.down == 0 { return false }
+    n.up == 0 || c.releases[n.up - 1].t <= c.clicks[n.down - 1].t
+}
+
+/// Click ripples alive at `t`.
+pub fn CursorTrack.ripples(c: CursorTrack, t: f64) -> Vec<Ripple> {
+    let end = button_counts(c, t).down
+    let first = end
+    while first > 0 && t - c.clicks[first - 1].t < RIPPLE_LIFE { first -= 1 }
+    let out: Vec<Ripple> = []
+    for i in first..end {
+        let p = c.clicks[i]
+        out.push(Ripple { x: p.x, y: p.y, age: ((t - p.t) / RIPPLE_LIFE).to_f32() })
+    }
+    out
+}
+
+pub fn CursorTrack.auto_blocks(c: CursorTrack, duration: f64, scale: f32) -> Vec<ZoomBlock> {
+    cue.cursor.auto_blocks(c.clicks.map { p => p.t }, duration, scale)
+}
+
+/// The first zooms of an import. Only button times matter, so nothing is normalised or
+/// smoothed.
+pub fn cue.cursor.recorded_blocks(events: Vec<RawEvent>, duration: f64, scale: f32) -> Vec<ZoomBlock> {
+    let times: Vec<f64> = []
+    for e in events {
+        if e.k is .Down { times.push(e.t) }
+    }
+    times.sort_by { a, b => by_time(a, b) }
+    cue.cursor.auto_blocks(times, duration, scale)
+}
+
+/// Zoom regions around click activity: nearby clicks share one block.
+pub fn cue.cursor.auto_blocks(times: Vec<f64>, duration: f64, scale: f32) -> Vec<ZoomBlock> {
+    let blocks: Vec<ZoomBlock> = []
+    for t in times {
+        let start = (t - 0.7).max(0.0)
+        let end = (t + 1.6).min(duration)
+        if end - start < 0.3 { continue }
+        let n = blocks.len()
+        if n > 0 && start <= blocks[n - 1].end + 1.0 {
+            blocks[n - 1].end = end.max(blocks[n - 1].end)
+        } else {
+            blocks.push(ZoomBlock.new(start, end, scale, .None))
+        }
+    }
+    blocks
+}

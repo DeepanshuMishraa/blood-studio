@@ -1,0 +1,47 @@
+namespace cue.movement_tests
+
+test "cursor movement crosses the track and wraps at rest" {
+    let p = cue.MovementPreview.new()
+    assert p.ghost(0.0, 1) is .None
+    p.sync(cue.Cursor.standard())
+    assert p.at(0.0).x.abs() < 0.01
+    assert p.at(-1.0 / 120.0).x.abs() < 0.02
+    assert p.at(1.2).x > 0.98
+    assert p.at(cue.MOVEMENT_PERIOD) == p.at(0.0)
+}
+
+test "loose springs overshoot and the cursor leans with its velocity" {
+    let p = cue.MovementPreview.new()
+    let cursor = cue.Cursor.standard()
+    p.sync(cursor)
+    let lean: f32 = 0.0
+    for i in 0..312 { lean = lean.max(p.at(i.to_f64() / 120.0).angle.abs()) }
+    assert lean > 5.0
+    cursor.motion.drag = 8.0
+    cursor.motion.tilt = 0.0
+    cursor.rotate = 17.0
+    p.sync(cursor)
+    let peak: f32 = 0.0
+    for i in 0..312 {
+        let frame = p.at(i.to_f64() / 120.0)
+        peak = peak.max(frame.x)
+        assert frame.angle == 17.0
+    }
+    assert peak > 1.02
+}
+
+test "scrubbing and changing shutter length reuse the movement loop" {
+    let p = cue.MovementPreview.new()
+    let cursor = cue.Cursor.standard()
+    cursor.motion_blur = true
+    cursor.motion_blur_amount = 100.0
+    p.sync(cursor)
+    assert p.ghost(0.24, 6) is .Some
+    assert p.ghost(0.24, 7) is .None
+    let start = std.perf.heap_allocs()
+    cursor.motion_blur = false
+    p.sync(cursor)
+    assert p.ghost(0.24, 6) is .None
+    assert p.at(0.24).x > 0.0
+    assert std.perf.heap_allocs() == start
+}
