@@ -1,0 +1,25 @@
+namespace render
+
+test "renderer shares parsed rigs and the folded screen drives focus" {
+    provide { std.sys.Host } {
+        let r = Renderer.new(gfx.Resources.new())
+        defer Renderer.release(move r)
+        let shared = r.share()
+        defer Renderer.release(move shared)
+        let model = cue.Device.IPhoneDuo(.Folded)
+        let .Some(first) = rig_for(r, .Some(model)) else { fail NotFound {} }
+        defer Shared.release(move first)
+        let .Some(second) = rig_for(shared, .Some(model)) else { fail NotFound {} }
+        defer Shared.release(move second)
+        assert first.strong_count() == 3
+        let screen = solid(100, 200, 0x234567)?
+        let scene = cue.Scene.still()
+        scene.focus = .Some(cue.V2 { x: 0.5, y: 0.5 })
+        scene.zoom = 1.5
+        let frame = first.with { rig =>
+            mockup_frame(cue.Appearance.standard(), scene, model, rig, screen, gfx.R.new(0.0, 0.0, 640.0, 360.0), 360.0)
+        }
+        assert frame.fold == 1.0 && frame.cam.z == 1.5
+        assert frame.dev.w > 0.0 && frame.dev.h > 0.0
+    }
+}

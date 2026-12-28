@@ -1,0 +1,38 @@
+namespace render
+
+test "camera placement honors all layout variants and visibility" {
+    let p = demo_project()
+    let s = cue.Scene.still()
+    for layout in cue.CAMERA_LAYOUT_ALL {
+        s.camera_layout = layout
+        for i in 0..std.num.max(1, layout.variants().len()) {
+            s.camera_variant = i.to_u8()
+            let pos = placement(p, s, 1920.0, 1080.0)
+            let .Some(cam) = pos.camera else { fail NotFound {} }
+            assert cam.rect.w > 0.0 && cam.rect.h > 0.0
+            assert pos.screen_area.is_none() == (layout is .Fullscreen)
+            assert pos.camera_below == (layout is .Presenter)
+            assert pos.perspective == ((layout is .Default && i == 1) || (layout is .SplitScreen && i == 2))
+        }
+    }
+    s.camera_visible = false
+    assert placement(p, s, 1920.0, 1080.0).camera.is_none()
+}
+
+test "surround copying excludes exactly the hidden interior" {
+    let screen = solid(100, 100, 0x102030)?
+    let canvas = solid(160, 100, 0xff0000)?
+    let out = gfx.Pixmap.new(160, 100)
+    let .Some(layer) = out else { fail NotFound {} }
+    let p = demo_project()
+    let s = cue.Scene.still()
+    let area = gfx.R.new(0.0, 0.0, 160.0, 100.0)
+    let flat = flat_frame(p.appearance, s, screen, area, 100.0)
+    let hidden = hidden_rect(flat.dev, flat.radius, 160.0, 100.0)
+    let ring = surround(.Some(hidden), 160.0, 100.0)
+    assert ring.len() == 4
+    copy_ring(mut layer, canvas, ring)
+    assert layer.px[0] == 255 && layer.px[(50 * 160 + 80) * 4] == 0
+    assert opaque_bounds(layer) == .Some(area)
+    assert background_transform(flat.cam, area) == gfx.Transform.identity()
+}

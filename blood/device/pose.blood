@@ -1,0 +1,221 @@
+namespace device
+
+@derive(Copy, Eq)
+pub enum Surface { Body(u16), Screen(u8) }
+
+pub struct Posed {
+    pub pos: Vec<math.Vec3>
+    pub nrm: Vec<math.Vec3>
+    pub uv: Vec<math.Vec2>
+    pub st: Vec<math.Vec2>
+    pub tris: Vec<[u32; 3]>
+    pub tri_surface: Vec<Surface>
+}
+
+priv fn rotate(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let b = math.Vec3.new(q.x, q.y, q.z)
+    v.scale(q.w * q.w - b.dot(b)).add(b.scale(v.dot(b) * 2.0)).add(b.cross(v).scale(q.w * 2.0))
+}
+
+priv fn axis_angle(axis: math.Vec3, angle: f32) -> math.Quat {
+    let (s, c) = (angle.to_f64() * 0.5).sin_cos()
+    let v = axis.scale(s.to_f32())
+    math.Quat.from_xyzw(v.x, v.y, v.z, c.to_f32())
+}
+
+priv fn spin_about(pivot: math.Vec3, axis: math.Vec3, angle: f32) -> math.Mat4 {
+    let trs = device.glb.Trs { t: pivot, r: axis_angle(axis, angle), s: math.Vec3.ONE }
+    trs.matrix().mul(math.Mat4.from_translation(pivot.neg()))
+}
+
+// The short-arc slerp below uses glam's minimax polynomials on [0, pi/2].
+priv fn arc_angle(x: f32) -> f32 {
+    let p = -0.0012624911 * x + 0.00667009
+    p = (p * x - 0.017088126) * x + 0.03089188
+    p = (p * x - 0.050174303) * x + 0.08897899
+    ((p * x - 0.2145988) * x + 1.5707963) * (1.0 - x).sqrt()
+}
+
+priv fn arc_sin(x: f32) -> f32 {
+    let z = x * x
+    let p = -2.3889859e-8 * z + 2.7525562e-6
+    p = (p * z - 0.00019840874) * z + 0.008333331
+    ((p * z - 0.16666667) * z + 1.0) * x
+}
+
+priv fn slerp(a: math.Quat, b: math.Quat, k: f32) -> math.Quat {
+    let dot = (a.x * b.x + a.z * b.z) + (a.y * b.y + a.w * b.w)
+    let end = if dot < 0.0 { b.neg() } else { b }
+    let v = math.Vec4.new(a.x, a.y, a.z, a.w)
+    let w = math.Vec4.new(end.x, end.y, end.z, end.w)
+    if dot.abs() > 0.9999998807907104 { return device.glb.unit_quat(v.scale(1.0 - k).add(w.scale(k))) }
+    let theta = arc_angle(dot.abs())
+    let d = arc_sin(theta)
+    let q = v.scale(arc_sin(theta * (1.0 - k))).add(w.scale(arc_sin(theta * k)))
+    math.Quat.from_xyzw(q.x / d, q.y / d, q.z / d, q.w / d)
+}
+
+priv fn key_at(times: [f32], t: f32) -> (u64, f32) {
+    if times.len() < 2 || t <= times[0] { return (0, 0.0) }
+    let i: u64 = 0
+    let hi = times.len() - 1
+    while i + 1 < hi {
+        let mid = (i + hi) / 2
+        if times[mid] <= t { i = mid } else { hi = mid }
+    }
+    let span = (times[i + 1] - times[i]).max(1e-6)
+    (i, ((t - times[i]) / span).clamp(0.0, 1.0))
+}
+
+priv fn locals(m: device.glb.Model, t: f32) -> Vec<device.glb.Trs> {
+    let l = m.nodes.map { n => n.local }
+    if m.animation is .Some(a) {
+        for c in a.channels {
+            if c.node >= l.len() { continue }
+            let (i, k) = key_at(c.times, t)
+            let j = std.num.min(i + 1, c.times.len() - 1)
+            match c.track {
+                .Translation(v) => l[c.node].t = v[i].scale(1.0 - k).add(v[j].scale(k)),
+                .Scale(v) => l[c.node].s = v[i].scale(1.0 - k).add(v[j].scale(k)),
+                .Rotation(v) => l[c.node].r = slerp(v[i], v[j], k),
+            }
+        }
+    }
+    l
+}
+
+priv fn worlds(r: Rig, t: f32, fold: f32) -> Vec<math.Mat4> {
+    let l = locals(r.model, t)
+    let world = Vec.filled(l.len(), math.Mat4.IDENTITY)
+    for visit in r.order {
+        let i = visit.node
+        let parent = if visit.parent < world.len() { world[visit.parent] } else { math.Mat4.IDENTITY }
+        let w = parent.mul(l[i].matrix())
+        if r.hinge is .Some(h) && i == h.root {
+            w = spin_about(h.pivot, h.axis, h.closed * fold.clamp(0.0, 1.0)).mul(w)
+        }
+        world[i] = w
+    }
+    world
+}
+
+priv fn normal_matrix(m: math.Mat4) -> math.Mat3 {
+    let x = m.x_axis.truncate()
+    let y = m.y_axis.truncate()
+    let z = m.z_axis.truncate()
+    let a = y.cross(z)
+    let inv = 1.0 / x.dot(a)
+    math.Mat3.from_cols(a.scale(inv), z.cross(x).scale(inv), x.cross(y).scale(inv))
+}
+
+priv fn weighted(joints: [math.Mat4], weights: [(u16, f32); 4]) -> math.Mat4 {
+    let m = math.Mat4.ZERO
+    for w in weights {
+        if w.1 <= 0.0 { continue }
+        let j = if w.0 < joints.len() { joints[w.0.to_u64()] } else { math.Mat4.IDENTITY }
+        m.x_axis = m.x_axis.add(j.x_axis.scale(w.1))
+        m.y_axis = m.y_axis.add(j.y_axis.scale(w.1))
+        m.z_axis = m.z_axis.add(j.z_axis.scale(w.1))
+        m.w_axis = m.w_axis.add(j.w_axis.scale(w.1))
+    }
+    m
+}
+
+priv struct WorldPrim {
+    mesh: u64
+    prim: u64
+    pos: Vec<math.Vec3>
+    nrm: Vec<math.Vec3>
+}
+
+priv fn posed_prims(r: Rig, t: f32, fold: f32, screens_only: bool) -> Vec<WorldPrim> {
+    let world = worlds(r, t, fold)
+    let out: Vec<WorldPrim> = []
+    for visit in r.order {
+        let node = r.model.nodes[visit.node]
+        let .Some(mi) = node.mesh else { continue }
+        let .Some(mesh) = r.model.meshes.get_view(mi) else { continue }
+        let joints: Vec<math.Mat4> = []
+        if node.skin is .Some(si) && si < r.model.skins.len() {
+            let skin = r.model.skins[si]
+            for i in 0..skin.joints.len() {
+                let j = skin.joints[i]
+                let w = if j < world.len() { world[j] } else { math.Mat4.IDENTITY }
+                joints.push(w.mul(skin.inverse_bind[i]))
+            }
+        }
+        let matrix = world[visit.node]
+        let nm = normal_matrix(matrix)
+        for pi in 0..mesh.prims.len() {
+            if screens_only && r.screens[mi][pi].is_none() { continue }
+            let p = mesh.prims[pi]
+            let pos = Vec.with_capacity<math.Vec3>(p.pos.len())
+            let nrm = Vec.with_capacity<math.Vec3>(p.pos.len())
+            if !joints.is_empty() && !p.skin.is_empty() {
+                for i in 0..p.pos.len() {
+                    let m = weighted(joints, p.skin[i])
+                    pos.push(m.transform_point3(p.pos[i]))
+                    nrm.push(device.glb.normal(m.transform_vector3(p.nrm[i])))
+                }
+            } else {
+                for i in 0..p.pos.len() {
+                    pos.push(matrix.transform_point3(p.pos[i]))
+                    nrm.push(device.glb.normal(nm.mul_vec3(p.nrm[i])))
+                }
+            }
+            out.push(WorldPrim { mesh: mi, prim: pi, pos, nrm })
+        }
+    }
+    out
+}
+
+pub fn Rig.pose(r: Rig, fold: f32) -> Posed {
+    let k = fold.clamp(0.0, 1.0)
+    let t = r.open_t + (r.folded_t - r.open_t) * k
+    let prims = posed_prims(r, t, fold, false)
+    let turn = slerp(math.Quat.IDENTITY, r.folded_turn, k)
+    let count: u64 = 0
+    let tri_count: u64 = 0
+    for q in prims {
+        count += q.pos.len()
+        tri_count += r.model.meshes[q.mesh].prims[q.prim].idx.len() / 3
+    }
+    let g = Posed {
+        pos: Vec.with_capacity(count), nrm: Vec.with_capacity(count), uv: Vec.with_capacity(count),
+        st: Vec.with_capacity(count), tris: Vec.with_capacity(tri_count), tri_surface: Vec.with_capacity(tri_count),
+    }
+    let cursor = Vec.filled<u64>(r.screen_st.len(), 0)
+    for q in prims {
+        let p = r.model.meshes[q.mesh].prims[q.prim]
+        let base = g.pos.len().to_u32()
+        let screen = r.screens[q.mesh][q.prim]
+        let surface: Surface = if screen is .Some(slot) { .Screen(slot.to_u8()) }
+        else { .Body(std.num.min(p.material ?? 65535, 65535).to_u16()) }
+        if surface is .Body(m) && m < r.model.materials.len() && r.model.materials[m.to_u64()].base.w < 0.5 { continue }
+        if screen is .Some(slot) {
+            let st = r.screen_st[slot]
+            let c = cursor[slot]
+            if c + q.pos.len() <= st.len() {
+                for i in 0..q.pos.len() { g.st.push(st[c + i]) }
+            }
+            cursor[slot] += q.pos.len()
+        }
+        while g.st.len() < g.pos.len() + q.pos.len() { g.st.push(math.Vec2.ZERO) }
+        for v in q.pos { g.pos.push(rotate(turn, v)) }
+        for v in q.nrm { g.nrm.push(rotate(turn, v)) }
+        g.uv.append_copy(p.uv)
+        for i in 0..(p.idx.len() / 3) {
+            let a = p.idx[i * 3]
+            let b = p.idx[i * 3 + 1]
+            let c = p.idx[i * 3 + 2]
+            // A shut lid must not let the recording glow through the seam.
+            if screen.is_some() && r.hinge.is_some() {
+                let n = q.nrm[a.to_u64()].add(q.nrm[b.to_u64()]).add(q.nrm[c.to_u64()])
+                if n.y < -0.45 && n.z < 0.25 { continue }
+            }
+            g.tris.push([base + a, base + b, base + c])
+            g.tri_surface.push(surface)
+        }
+    }
+    g
+}

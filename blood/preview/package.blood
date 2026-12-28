@@ -1,0 +1,10 @@
+Package {
+    name: "preview"
+    deps: [
+        Dep { name: "cue" }
+        Dep { name: "core" }
+        Dep { name: "gfx" }
+        Dep { name: "render" }
+        Dep { name: "media" }
+    ]
+}

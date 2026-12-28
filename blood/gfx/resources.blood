@@ -1,0 +1,172 @@
+namespace gfx
+
+pub const WALLPAPER_COUNT: u64 = 55
+pub const SHADOW_COUNT: u64 = 14
+priv const CACHE_BYTES: u64 = 192 * 1024 * 1024
+
+priv linear struct CachedImage {
+    path: str
+    pixels: Shared<Pixmap>
+    opaque: bool
+    bytes: u64
+}
+
+pub linear struct Resources {
+    priv root: str
+    priv cache: Shared<Mutex<Vec<CachedImage>>>
+}
+
+pub linear struct CursorImage { pub pm: Shared<Pixmap>, pub hot: (f32, f32) }
+pub fn CursorImage.release(move img: CursorImage) {
+    let CursorImage { pm, .. } = img
+    Shared.release(move pm)
+}
+
+priv fn evict(move entry: CachedImage) {
+    let CachedImage { pixels, .. } = entry
+    Shared.release(move pixels)
+}
+
+priv fn asset_root(start: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = start.clone()
+    for _ in 0..4 {
+        for rel in ["Resources/assets", "assets"] {
+            let root = std.path.join(dir, rel)
+            if (try std.sys.Fs.stat(std.path.join(root, "ui"))) is .Ok(st) && st.kind is .Dir {
+                return .Some(root)
+            }
+        }
+        let .Ok(parent) = try std.path.parent(dir) else { break }
+        if parent == dir { break }
+        dir = parent
+    }
+    .None
+}
+
+pub fn Resources.dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOOD_STUDIO_ASSETS") is .Some(dir) { return dir }
+    if std.sys.Env.var("CUE_ASSETS") is .Some(dir) { return dir }
+    if std.sys.Env.arg0_bytes() is .Some(arg) {
+        let exe = std.text.from_utf8_lossy(arg)
+        if (try std.path.parent(exe)) is .Ok(bin) {
+            if asset_root(bin) is .Some(root) { return root }
+        }
+    }
+    asset_root(std.path.resolve(".") ?? ".") ?? "assets"
+}
+
+pub fn Resources.new() -> Resources needs { std.sys.Env, std.sys.Fs } { Resources.at(Resources.dir()) }
+pub fn Resources.at(move root: str) -> Resources {
+    Resources { root, cache: Shared.new_mutex(Vec.new_linear<CachedImage>()) }
+}
+pub fn Resources.share(res: Resources) -> Resources {
+    Resources { root: res.root.clone(), cache: res.cache.share() }
+}
+pub fn Resources.release(move res: Resources) {
+    let Resources { cache, .. } = res
+    Shared.release_mutex_with(move cache) { move entries => Vec.drain_with(move entries, evict) }
+}
+pub fn Resources.path(res: Resources, rel: str) -> str { std.path.join(res.root, rel) }
+
+pub fn Resources.wallpaper_rel(i: u64) -> str {
+    let n = std.num.min(i, WALLPAPER_COUNT - 1) + 1
+    if n < 10 { "ui/wallpaper-00$n.jpg" } else { "ui/wallpaper-0$n.jpg" }
+}
+
+pub fn Resources.shadow_rel(i: u64) -> str {
+    let n = std.num.min(i, SHADOW_COUNT - 1) + 1
+    if n < 10 { "ui/Shadow-0$n.png" } else { "ui/Shadow-$n.png" }
+}
+
+priv fn cached(mut cache: Vec<CachedImage>, path: str) -> Option<Shared<Pixmap>> {
+    let i = cache.len()
+    while i > 0 {
+        i -= 1
+        if cache[i].path == path {
+            let .Ok(entry) = try cache.remove(i) else { return .None }
+            let pm = entry.pixels.share()
+            cache.push_linear(move entry)
+            return .Some(pm)
+        }
+    }
+    .None
+}
+
+priv fn remember(mut cache: Vec<CachedImage>, path: str, pm: Shared<Pixmap>, opaque: bool, bytes: u64) {
+    let total = bytes
+    let i = cache.len()
+    while i > 0 {
+        i -= 1
+        if cache[i].path == path || cache.len() - i > 63 || total + cache[i].bytes > CACHE_BYTES {
+            if cache[i].path != path { total = CACHE_BYTES }
+            if (try cache.remove(i)) is .Ok(entry) { evict(move entry) }
+        } else {
+            total += cache[i].bytes
+        }
+    }
+    cache.push_linear(CachedImage { path: path.clone(), pixels: pm.share(), opaque, bytes })
+}
+
+pub fn Resources.load_abs(res: Resources, path: str) -> Option<Shared<Pixmap>> needs { std.sys.Fs } {
+    if (Shared.with_mutex(res.cache) { mut cache => cached(mut cache, path) }) is .Some(hit) { return .Some(hit) }
+    let data = (try std.sys.Fs.read(path)).ok()?
+    let (pixels, opaque) = decoded(data)?
+    let bytes = pixels.px.len()
+    let pm = Shared.new(move pixels)
+    if bytes <= CACHE_BYTES {
+        Shared.with_mutex(res.cache) { mut cache => remember(mut cache, path, pm, opaque, bytes) }
+    }
+    .Some(pm)
+}
+
+pub fn Resources.load(res: Resources, rel: str) -> Option<Shared<Pixmap>> needs { std.sys.Fs } {
+    res.load_abs(res.path(rel))
+}
+
+pub fn Resources.known_opaque(res: Resources, pixels: Pixmap) -> bool {
+    Shared.with_mutex(res.cache) { mut cache =>
+        for i in 0..cache.len() {
+            if cache[i].opaque && cache[i].bytes == pixels.px.len() {
+                if cache[i].pixels.with({ p => p.w == pixels.w && p.h == pixels.h && p.px == pixels.px }) { return true }
+            }
+        }
+        false
+    }
+}
+
+/// Picker thumbnails must not evict full-size captures from the cache.
+pub fn Resources.thumb(res: Resources, rel: str, w: u32) -> Option<Pixmap> needs { std.sys.Fs } {
+    let src = Pixmap.open(res.path(rel))?
+    let h = (w.to_f32() * src.h.to_f32() / src.w.to_f32()).round().to_u32()
+    scaled(src, w, std.num.max(1, h))
+}
+
+pub fn Resources.cursor(res: Resources, style: cue.CursorShape) -> Option<CursorImage> needs { std.sys.Fs } {
+    let rel = match style {
+        .Pointer => "ui/Arrow.png"
+        .Circle => "ui/CircleCursor.png"
+        .Wedge => "ui/WedgeCursor.png"
+    }
+    let pm = res.load(rel)?
+    let hot: (f32, f32) = if style is .Circle { (0.5, 0.5) } else { pm.with(tip) }
+    .Some(CursorImage { pm, hot })
+}
+
+priv fn tip(pm: Pixmap) -> (f32, f32) {
+    let best = std.u64.MAX
+    let bx: u64 = 0
+    let by: u64 = 0
+    let w = pm.w.to_u64()
+    for y in 0..pm.h.to_u64() {
+        for x in 0..w {
+            if pm.px[(y * w + x) * 4 + 3] > 200 && x + y < best {
+                best = x + y
+                bx = x
+                by = y
+            }
+        }
+    }
+    if best == std.u64.MAX { return (0.2, 0.2) }
+    let inset = (w.to_f32() * 0.035).round()
+    ((bx.to_f32() + inset) / w.to_f32(), (by.to_f32() + inset) / pm.h.to_f32())
+}

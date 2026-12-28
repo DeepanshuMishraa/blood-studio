@@ -1,0 +1,96 @@
+namespace device
+
+@derive(Copy)
+priv struct Light { dir: math.Vec3, power: f32 }
+
+priv fn studio() -> [Light; 4] {
+    [
+        Light { dir: device.glb.normal(math.Vec3.new(-0.45, 0.75, 0.55)), power: 2.4 },
+        Light { dir: device.glb.normal(math.Vec3.new(0.7, 0.15, 0.7)), power: 0.7 },
+        Light { dir: device.glb.normal(math.Vec3.new(0.95, 0.35, -0.2)), power: 1.6 },
+        Light { dir: device.glb.normal(math.Vec3.new(-0.95, 0.1, -0.25)), power: 1.1 },
+    ]
+}
+
+priv fn spec(lights: [Light; 4], r: math.Vec3, rough: f32) -> f32 {
+    let sharp = (2.0 / (rough * rough + 0.03)).min(70.0)
+    let soft = 1.0 - 0.55 * rough
+    let s = 0.04 + 0.1 * (r.y * 0.5 + 0.5)
+    for l in lights { s += l.power * soft * ((r.dot(l.dir) - 1.0) * sharp).exp() }
+    s
+}
+
+priv fn diffuse(lights: [Light; 4], n: math.Vec3) -> f32 {
+    let d = 0.12 + 0.1 * (n.y * 0.5 + 0.5)
+    for l in lights { d += l.power * 0.35 * n.dot(l.dir).max(0.0) }
+    d
+}
+
+priv fn display(value: f32) -> f32 {
+    let x = (value * 1.1 / (value + 0.85)).clamp(0.0, 1.0)
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }
+}
+
+priv fn srgb_table() -> [f32; 256] {
+    let table: [f32; 256] = [0.0; 256]
+    for i in 0..table.len() {
+        let x = i.to_f32() / 255.0
+        table[i] = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+    }
+    table
+}
+
+priv fn texel(t: device.glb.Texture, x: u64, y: u64, lut: [f32]) -> [f32; 4] {
+    let i = (y * t.w.to_u64() + x) * 4
+    [lut[t.rgba[i].to_u64()], lut[t.rgba[i + 1].to_u64()], lut[t.rgba[i + 2].to_u64()], t.rgba[i + 3].to_f32() / 255.0]
+}
+
+priv fn tex_sample(t: device.glb.Texture, uv: math.Vec2, lut: [f32]) -> [f32; 4] {
+    if t.w == 0 || t.h == 0 { return [1.0; 4] }
+    let fx = uv.x.rem_euclid(1.0) * t.w.to_f32() - 0.5
+    let fy = uv.y.rem_euclid(1.0) * t.h.to_f32() - 0.5
+    let tx = fx - fx.floor()
+    let ty = fy - fy.floor()
+    let x = (fx.floor().to_i64() + t.w.to_i64()).to_u64() % t.w.to_u64()
+    let y = (fy.floor().to_i64() + t.h.to_i64()).to_u64() % t.h.to_u64()
+    let x1 = (x + 1) % t.w.to_u64()
+    let y1 = (y + 1) % t.h.to_u64()
+    let a = texel(t, x, y, lut)
+    let b = texel(t, x1, y, lut)
+    let c = texel(t, x, y1, lut)
+    let d = texel(t, x1, y1, lut)
+    let result: [f32; 4] = [0.0; 4]
+    for i in 0u64..4 {
+        let top = a[i] + (b[i] - a[i]) * tx
+        let bot = c[i] + (d[i] - c[i]) * tx
+        result[i] = top + (bot - top) * ty
+    }
+    result
+}
+
+priv fn shade(ctx: Raster, material: u16, normal: math.Vec3, uv: math.Vec2) -> math.Vec3 {
+    if material >= ctx.mats.len() { return math.Vec3.splat(0.02) }
+    let m = ctx.mats[material.to_u64()]
+    let albedo = m.base.truncate()
+    if m.texture is .Some(i) && i < ctx.texs.len() {
+        let s = tex_sample(ctx.texs[i], uv, ctx.lut)
+        albedo = albedo.mul(math.Vec3.new(s[0], s[1], s[2]))
+    }
+    let n = device.glb.normal(normal)
+    if n.z < 0.0 { n = n.neg() }
+    let nv = n.z.clamp(0.0, 1.0)
+    let r = n.scale(2.0 * nv).sub(math.Vec3.Z)
+    let rough = m.roughness.clamp(0.03, 1.0)
+    let metal = m.metallic.clamp(0.0, 1.0)
+    let f0 = math.Vec3.splat(0.04).scale(1.0 - metal).add(albedo.scale(metal))
+    let x = 1.0 - nv
+    let x2 = x * x
+    let x5 = x2 * x2 * x
+    let fres = f0.add(math.Vec3.ONE.sub(f0).scale(x5).scale(1.0 - rough * 0.7))
+    let c = albedo.scale(1.0 - metal).scale(diffuse(ctx.lights, n)).add(fres.scale(spec(ctx.lights, r, rough)))
+    if m.clearcoat > 0.0 {
+        let fc = 0.04 + 0.96 * x5
+        c = c.add(math.Vec3.splat(m.clearcoat * fc * spec(ctx.lights, r, 0.06)))
+    }
+    math.Vec3.new(display(c.x), display(c.y), display(c.z))
+}

@@ -1,0 +1,244 @@
+namespace gfx
+
+@derive(Copy, Eq)
+pub enum FillRule { Winding, EvenOdd }
+
+@derive(Copy)
+pub struct GradientStop { pub position: f32, pub color: Color }
+
+pub fn GradientStop.new(position: f32, color: Color) -> GradientStop {
+    GradientStop { position: position.clamp(0.0, 1.0), color }
+}
+
+pub enum Shader { SolidColor(Color), Linear(Point, Point, Vec<GradientStop>) }
+pub struct Paint { pub shader: Shader = Shader.SolidColor(Color.BLACK), pub anti_alias: bool = true }
+
+pub fn paint_color(c: Color) -> Paint { Paint { shader: .SolidColor(c) } }
+
+pub fn linear_gradient(start: Point, end: Point, move stops: Vec<GradientStop>) -> Option<Shader> {
+    if stops.is_empty() { return .None }
+    if stops.len() == 1 || start == end { return .Some(Shader.SolidColor(stops[stops.len() - 1].color)) }
+    let prev: f32 = 0.0
+    for stop in mut stops {
+        stop.position = stop.position.clamp(prev, 1.0)
+        prev = stop.position
+    }
+    .Some(Shader.Linear(start, end, stops))
+}
+
+@derive(Copy)
+priv struct Edge { top: i64, bottom: i64, x: i64, step: i64, winding: i32 }
+
+priv fn edge(mut edges: Vec<Edge>, a: Point, b: Point, scale: i64, height: i64) {
+    let k = (scale * 64).to_f32()
+    let sign: i32 = if a.y < b.y { 1 } else { -1 }
+    let p = if sign == 1 { a } else { b }
+    let q = if sign == 1 { b } else { a }
+    let y0 = (p.y * k).to_i32().to_i64()
+    let y1 = (q.y * k).to_i32().to_i64()
+    let first = (y0 + 32) >> 6
+    let top = std.num.max(first, 0)
+    let bottom = std.num.min((y1 + 32) >> 6, height)
+    if top >= bottom { return }
+    let x0 = (p.x * k).to_i32().to_i64()
+    let x1 = (q.x * k).to_i32().to_i64()
+    let step = ((x1 - x0) << 16) / (y1 - y0)
+    let dy = (first << 6) + 32 - y0
+    let x = ((x0 + ((step * dy) >> 16)) << 10) + (top - first) * step
+    edges.push(Edge { top, bottom, x, step, winding: sign })
+}
+
+priv fn build_edges(path: Path, t: Transform, scale: i64, height: i64) -> Vec<Edge> {
+    let edges: Vec<Edge> = []
+    for contour in path.contours {
+        let last = contour.points[contour.points.len() - 1]
+        let prev = t.map(last.x, last.y)
+        for p in contour.points {
+            let next = t.map(p.x, p.y)
+            edge(mut edges, prev, next, scale, height * scale)
+            prev = next
+        }
+    }
+    edges.sort_by { a, b => a.top.cmp(b.top) }
+    edges
+}
+
+@derive(Copy)
+priv struct Change { x: u64, delta: i32 }
+
+priv fn add_span(mut changes: Vec<Change>, x0: u64, x1: u64, y: i64, aa: bool) {
+    if x1 <= x0 { return }
+    if !aa {
+        changes.push(Change { x: x0, delta: 255 })
+        changes.push(Change { x: x1, delta: -255 })
+        return
+    }
+    let a = x0 >> 2
+    let b = x1 >> 2
+    if a == b {
+        let c = (x1 - x0).to_i32() * 16
+        changes.push(Change { x: a, delta: c })
+        changes.push(Change { x: a + 1, delta: -c })
+        return
+    }
+    let full: i32 = if (y & 3) == 3 { 63 } else { 64 }
+    if (x0 & 3) != 0 {
+        let left = (4 - (x0 & 3)).to_i32() * 16
+        changes.push(Change { x: a, delta: left })
+        changes.push(Change { x: a + 1, delta: full - left })
+    } else { changes.push(Change { x: a, delta: full }) }
+    let right = (x1 & 3).to_i32() * 16
+    changes.push(Change { x: b, delta: right - full })
+    if right != 0 { changes.push(Change { x: b + 1, delta: -right }) }
+}
+
+priv fn scan_row(mut active_edges: Vec<Edge>, mut changes: Vec<Change>, y: i64, width: i64, rule: FillRule, aa: bool) {
+    for i in 1..active_edges.len() {
+        let j = i
+        while j > 0 && active_edges[j - 1].x > active_edges[j].x {
+            active_edges.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    let winding: i32 = 0
+    let left: u64 = 0
+    for e in mut active_edges {
+        let x = std.num.clamp((e.x + 32768) >> 16, 0, width).to_u64()
+        if winding == 0 { left = x }
+        winding += e.winding
+        if rule is .EvenOdd { winding &= 1 }
+        if winding == 0 { add_span(mut changes, left, x, y, aa) }
+        e.x += e.step
+    }
+}
+
+@inline
+priv fn raster(path: Path, t: Transform, w: u32, h: u32, rule: FillRule, aa: bool,
+    draw: (u64, u64, u64, u8) -> ()) {
+    let scale: i64 = if aa { 4 } else { 1 }
+    let edges = build_edges(path, t, scale, h.to_i64())
+    if edges.is_empty() { return }
+    let active_edges: Vec<Edge> = []
+    let changes: Vec<Change> = []
+    let i: u64 = 0
+    let y = (edges[0].top / scale) * scale
+    while i < edges.len() || !active_edges.is_empty() {
+        for _ in 0..scale.to_u64() {
+            active_edges.retain { e => e.bottom > y }
+            while i < edges.len() && edges[i].top == y { active_edges.push(edges[i]); i += 1 }
+            scan_row(mut active_edges, mut changes, y, w.to_i64() * scale, rule, aa)
+            y += 1
+        }
+        let mut_x: u64 = 0
+        let alpha: i32 = 0
+        changes.sort_by { a, b => a.x.cmp(b.x) }
+        for event in changes {
+            if event.x > mut_x && alpha > 0 {
+                draw((y / scale - 1).to_u64(), mut_x, event.x, std.num.min(alpha, 255).to_u8())
+            }
+            alpha += event.delta
+            mut_x = event.x
+        }
+        changes.clear()
+    }
+}
+
+pub fn Mask.fill_path(mut mask: Mask, path: Path, rule: FillRule, anti_alias: bool, transform: Transform) {
+    let w = mask.w
+    let h = mask.h
+    raster(path, transform, w, h, rule, anti_alias) { y, start, end, alpha =>
+        let base = y * w.to_u64()
+        let row = mask.px.slice_mut(base + start, base + end)
+        if alpha == 255 { std.slice.fill(mut row, 255) }
+        else {
+            for old in mut row {
+                old = alpha + ((old.to_u32() * (255 - alpha.to_u32()) + 255) >> 8).to_u8()
+            }
+        }
+    }
+}
+
+pub fn rounded_mask(w: u32, h: u32, r: R, radius: f32) -> Option<Mask> {
+    let m = Mask.new(w, h)?
+    let path = rounded_rect_path(r, radius)?
+    m.fill_path(path, .Winding, true, Transform.identity())
+    .Some(m)
+}
+
+priv fn rgba(c: Color) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([c.r.to_f32(), c.g.to_f32(), c.b.to_f32(), c.a.to_f32()])
+}
+
+priv fn shade(shader: Shader, p: Point) -> simd<f32, 4> {
+    match shader {
+        .SolidColor(c) => rgba(c.premultiply())
+        .Linear(a, b, stops) => {
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)
+            let c = rgba(stops[0].color)
+            for i in 1..stops.len() {
+                let lo = stops[i - 1]
+                let hi = stops[i]
+                if t < hi.position && hi.position > lo.position {
+                    c = lerp4(rgba(lo.color), rgba(hi.color), ((t - lo.position) / (hi.position - lo.position)).clamp(0.0, 1.0))
+                    break
+                }
+                c = rgba(hi.color)
+            }
+            let alpha = c.lane(3) / 255.0
+            c * std.simd.f32x4.from_array([alpha, alpha, alpha, 1.0])
+        }
+    }
+}
+
+priv fn paint_span(mut pm: Pixmap, paint: Paint, inv: Transform, mask: Option<view Mask>,
+    y: u64, start: u64, end: u64, opacity: f32) {
+    let base = y * pm.w.to_u64()
+    if paint.shader is .SolidColor(c) && c.a == 255 && opacity == 1.0 && mask is .None {
+        let row = pm.px.slice_mut((base + start) * 4, (base + end) * 4)
+        fill_pixels(mut row, c)
+        return
+    }
+    let d = pm.px.view_of_mut()
+    for x in start..end {
+        let at = base + x
+        let m = if mask is .Some(clip) { clip.px[at].to_f32() / 255.0 } else { 1.0 }
+        if m == 0.0 { continue }
+        let p = inv.map(x.to_f32() + 0.5, y.to_f32() + 0.5)
+        over_float(mut d, at * 4, shade(paint.shader, p), opacity * m)
+    }
+}
+
+pub fn Pixmap.fill_path(mut pm: Pixmap, path: Path, paint: Paint, rule: FillRule, transform: Transform, mask: Option<view Mask>) {
+    let w = pm.w
+    let h = pm.h
+    if mask is .Some(m) && (m.w != w || m.h != h) { return }
+    let .Some(inv) = transform.invert() else { return }
+    raster(path, transform, w, h, rule, paint.anti_alias) { y, start, end, alpha =>
+        paint_span(mut pm, paint, inv, mask, y, start, end, alpha.to_f32() / 255.0)
+    }
+}
+
+pub fn Pixmap.fill_rect(mut pm: Pixmap, r: R, paint: Paint, transform: Transform, mask: Option<view Mask>) {
+    if transform != Transform.identity() || !paint.anti_alias {
+        pm.fill_path(PathBuilder.from_rect(r), paint, .Winding, transform, mask)
+        return
+    }
+    if mask is .Some(m) && (m.w != pm.w || m.h != pm.h) { return }
+    let (x0, x1) = span(r.x, r.w, pm.w)
+    let (y0, y1) = span(r.y, r.h, pm.h)
+    if x0 >= x1 { return }
+    for y in y0..y1 {
+        let a = coverage(y, r.y, r.y + r.h)
+        paint_span(mut pm, paint, transform, mask, y, x0, x0 + 1, a * coverage(x0, r.x, r.x + r.w))
+        if x1 > x0 + 2 { paint_span(mut pm, paint, transform, mask, y, x0 + 1, x1 - 1, a) }
+        if x1 > x0 + 1 { paint_span(mut pm, paint, transform, mask, y, x1 - 1, x1, a * coverage(x1 - 1, r.x, r.x + r.w)) }
+    }
+}
+
+pub fn fill_rounded(mut pm: Pixmap, r: R, radius: f32, paint: Paint, mask: Option<view Mask>) {
+    if rounded_rect_path(r, radius) is .Some(path) {
+        pm.fill_path(path, paint, .Winding, Transform.identity(), mask)
+    }
+}

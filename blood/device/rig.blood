@@ -1,0 +1,162 @@
+namespace device
+
+@derive(Copy, Eq)
+pub struct Bounds { pub lo: math.Vec2, pub hi: math.Vec2 }
+
+@derive(Copy)
+priv struct Visit { node: u64, parent: u64 }
+
+@derive(Copy)
+priv struct Hinge { root: u64, pivot: math.Vec3, axis: math.Vec3, closed: f32 }
+
+pub struct Rig {
+    priv model: device.glb.Model
+    priv order: Vec<Visit>
+    priv screens: Vec<Vec<Option<u64>>>
+    priv screen_st: Vec<Vec<math.Vec2>>
+    pub screen_aspect: Vec<f32>
+    priv screen_rect: Vec<Bounds>
+    priv open_box: Bounds
+    priv folded_box: Bounds
+    priv open_t: f32
+    priv folded_t: f32
+    priv folded_turn: math.Quat
+    priv hinge: Option<Hinge>
+}
+
+priv fn traversal(m: device.glb.Model) -> Vec<Visit> fails { device.glb.GlbError } {
+    let seen = Vec.filled(m.nodes.len(), false)
+    let stack = m.roots.map { n => Visit { node: n, parent: std.u64.MAX } }
+    let order: Vec<Visit> = []
+    while (try stack.pop()).ok() is .Some(v) {
+        if v.node >= seen.len() || seen[v.node] { fail device.glb.GlbError.Corrupt("node hierarchy") }
+        seen[v.node] = true
+        order.push(v)
+        let children = m.nodes[v.node].children
+        for i in 0..children.len() { stack.push(Visit { node: children[children.len() - i - 1], parent: v.node }) }
+    }
+    order
+}
+
+priv fn screen_facing(r: Rig, t: f32, slot: u64) -> f32 {
+    let sum: f32 = 0.0
+    let n: u64 = 0
+    let prims = posed_prims(r, t, 0.0, true)
+    for p in prims {
+        if r.screens[p.mesh][p.prim] == .Some(slot) {
+            for v in p.nrm { sum += v.z }
+            n += p.nrm.len()
+        }
+    }
+    if n == 0 { 0.0 } else { sum / n.to_f32() }
+}
+
+priv fn pose_bounds(r: Rig, fold: f32) -> Bounds {
+    let g = r.pose(fold)
+    let lo = math.Vec2.splat(std.f32.MAX)
+    let hi = math.Vec2.splat(std.f32.MIN)
+    for p in g.pos {
+        lo = lo.min(p.truncate())
+        hi = hi.max(p.truncate())
+    }
+    Bounds { lo, hi }
+}
+
+priv fn setup_screen(mut r: Rig, slot: u64) fails { device.glb.GlbError } {
+    let time = if slot == 0 { r.open_t } else { r.folded_t }
+    let turn = if slot == 0 { math.Quat.IDENTITY } else { r.folded_turn }
+    let prims = posed_prims(r, time, 0.0, true)
+    let st: Vec<math.Vec2> = []
+    let lo = math.Vec2.splat(std.f32.MAX)
+    let hi = math.Vec2.splat(std.f32.MIN)
+    for p in prims {
+        if r.screens[p.mesh][p.prim] != .Some(slot) { continue }
+        for v in p.pos {
+            let q = rotate(turn, v).truncate()
+            lo = lo.min(q)
+            hi = hi.max(q)
+            st.push(q)
+        }
+    }
+    if st.is_empty() { fail device.glb.GlbError.Corrupt("no screen surface for slot $slot") }
+    let size = hi.sub(lo).max(math.Vec2.splat(1e-6))
+    for q in mut st {
+        q.x = (q.x - lo.x) / size.x
+        q.y = (hi.y - q.y) / size.y
+    }
+    r.screen_aspect.push(size.x / size.y)
+    r.screen_rect.push(Bounds { lo, hi })
+    r.screen_st.push(move st)
+}
+
+pub fn Rig.new(kind: Kind, move model: device.glb.Model) -> Rig fails { device.glb.GlbError } {
+    let names = kind.screen_materials()
+    let screens: Vec<Vec<Option<u64>>> = []
+    for mesh in model.meshes {
+        let slots: Vec<Option<u64>> = []
+        for p in mesh.prims {
+            let slot: Option<u64> = .None
+            if p.material is .Some(i) && i < model.materials.len() {
+                for j in 0..names.len() { if names[j] == model.materials[i].name { slot = .Some(j) } }
+            }
+            slots.push(slot)
+        }
+        screens.push(move slots)
+    }
+    let order = traversal(model)?
+    let initial = Bounds { lo: math.Vec2.ZERO, hi: math.Vec2.ONE }
+    let duration: f32 = if model.animation is .Some(a) { a.duration } else { 0.0 }
+    let r = Rig {
+        model, order, screens, screen_st: [], screen_aspect: [], screen_rect: [],
+        open_box: initial, folded_box: initial, open_t: 0.0, folded_t: duration,
+        folded_turn: math.Quat.IDENTITY, hinge: .None,
+    }
+    if r.model.animation.is_some() {
+        if screen_facing(r, duration, 0) > screen_facing(r, 0.0, 0) {
+            r.open_t = duration
+            r.folded_t = 0.0
+        }
+        if names.len() > 1 && screen_facing(r, r.folded_t, 1) < 0.0 {
+            r.folded_turn = axis_angle(math.Vec3.Y, std.f32.PI)
+        }
+    }
+    // Each screen gets its own front-facing reference pose so the picture stays upright.
+    for slot in 0..names.len() { setup_screen(mut r, slot)? }
+    r.hinge = detect_hinge(r)
+    r.open_box = pose_bounds(r, 0.0)
+    r.folded_box = if r.hinge.is_none() && r.model.animation.is_none() { r.open_box } else { pose_bounds(r, 1.0) }
+    r
+}
+
+pub fn Rig.load(assets: str, kind: Kind) -> Rig needs { std.sys.Fs } fails { std.sys.IoError, device.glb.GlbError } {
+    let bytes = std.sys.Fs.read(std.path.join(assets, kind.file()))?
+    Rig.new(kind, device.glb.parse(bytes)?)?
+}
+
+priv fn mix2(a: math.Vec2, b: math.Vec2, k: f32) -> math.Vec2 { a.scale(1.0 - k).add(b.scale(k)) }
+
+/// Keep the phone's open size throughout a fold. The laptop frame follows its closing lid.
+pub fn Rig.frame(r: Rig, fold: f32) -> Bounds {
+    let k = fold.clamp(0.0, 1.0)
+    let a = r.open_box
+    let b = r.folded_box
+    if r.hinge.is_some() { return Bounds { lo: mix2(a.lo, b.lo, k), hi: mix2(a.hi, b.hi, k) } }
+    let centre = mix2(a.lo.add(a.hi).scale(0.5), b.lo.add(b.hi).scale(0.5), k)
+    let half = a.hi.sub(a.lo).scale(0.5)
+    Bounds { lo: centre.sub(half), hi: centre.add(half) }
+}
+
+pub fn Rig.active_screen(r: Rig, fold: f32) -> u8 {
+    if fold > 0.5 && r.screen_rect.len() > 1 { 1 } else { 0 }
+}
+
+pub fn Rig.screen_in_frame(r: Rig, fold: f32, slot: u8, st: math.Vec2) -> math.Vec2 {
+    let f = r.frame(fold)
+    let b = r.screen_rect.get(slot.to_u64()) ?? f
+    let p = math.Vec2.new(b.lo.x + st.x * (b.hi.x - b.lo.x), b.hi.y - st.y * (b.hi.y - b.lo.y))
+    let size = f.hi.sub(f.lo).max(math.Vec2.splat(1e-6))
+    math.Vec2.new((p.x - f.lo.x) / size.x, (f.hi.y - p.y) / size.y)
+}
+
+pub fn Rig.materials(r: Rig) -> [device.glb.Material] { r.model.materials.view_of() }
+pub fn Rig.textures(r: Rig) -> [device.glb.Texture] { r.model.textures.view_of() }

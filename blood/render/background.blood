@@ -1,0 +1,111 @@
+namespace render
+
+priv linear struct Background {
+    fill: cue.Fill
+    size: (u32, u32)
+    blur: f32
+    noise: f32
+    pm: Shared<gfx.Pixmap>
+}
+
+priv fn release_background(move entry: Background) {
+    let Background { pm, .. } = entry
+    Shared.release(move pm)
+}
+
+priv fn cover_draw(mut pm: gfx.Pixmap, img: gfx.Pixmap) {
+    let canvas = gfx.R.new(0.0, 0.0, pm.w.to_f32(), pm.h.to_f32())
+    let r = canvas.cover(img.w.to_f32() / img.h.to_f32())
+    // Outset by one pixel so bilinear filtering never reveals the layer underneath.
+    let xf = gfx.Transform {
+        sx: (r.w + 2.0) / img.w.to_f32(), sy: (r.h + 2.0) / img.h.to_f32(),
+        tx: r.x - 1.0, ty: r.y - 1.0,
+    }
+    pm.draw_pixmap(0, 0, img, gfx.PixmapPaint { quality: .Bilinear }, xf, .None)
+}
+
+pub fn Renderer.fill_pixmap(r: Renderer, fill: cue.Fill, w: u32, h: u32, opaque_fallback: bool) -> Option<gfx.Pixmap> needs { std.sys.Fs } {
+    if fill is .Gradient { from, to } { return gfx.linear(from, to, w, h) }
+    let pm = gfx.Pixmap.new(w, h)?
+    let dark = gfx.color(cue.rgb(0x1c1c1f), 1.0)
+    match fill {
+        .None => { if opaque_fallback { pm.fill(dark) } }
+        .Color(c) => pm.fill(gfx.color(c, 1.0)),
+        .Wallpaper(i) => {
+            let .Some(img) = r.assets.load(gfx.Resources.wallpaper_rel(i)) else {
+                return gfx.linear(cue.rgb(0x1d6fdc), cue.rgb(0x0b2a9a), w, h)
+            }
+            defer Shared.release(move img)
+            img.with { pixels => cover_draw(mut pm, pixels) }
+        }
+        .Image(path) => {
+            if r.assets.load_abs(path) is .Some(img) {
+                defer Shared.release(move img)
+                img.with { pixels => cover_draw(mut pm, pixels) }
+            } else { pm.fill(dark) }
+        }
+        .Gradient { .. } => {}
+    }
+    .Some(pm)
+}
+
+priv fn get_fill(mut cache: Vec<Background>, r: Renderer, fill: cue.Fill, size: (u32, u32),
+    radius: f32, noise: f32) -> Option<Shared<gfx.Pixmap>> needs { std.sys.Fs } {
+    let blur = radius.round()
+    for i in 0..cache.len() {
+        if cache[i].size == size && cache[i].blur == blur && cache[i].noise == noise && cache[i].fill == fill {
+            let .Ok(hit) = try cache.remove(i) else { return .None }
+            let pm = hit.pm.share()
+            cache.push_linear(move hit)
+            return .Some(pm)
+        }
+    }
+    let pm = r.fill_pixmap(fill, size.0, size.1, true)?
+    if radius > 0.0 { gfx.blur(mut pm, radius) }
+    gfx.add_noise(mut pm, noise)
+    let pixels = Shared.new(move pm)
+    if cache.len() == 4 {
+        if (try cache.remove(0)) is .Ok(old) { release_background(move old) }
+    }
+    cache.push_linear(Background { fill: fill.clone(), size, blur, noise, pm: pixels.share() })
+    .Some(pixels)
+}
+
+priv fn cached_fill(r: Renderer, fill: cue.Fill, size: (u32, u32), radius: f32, noise: f32) -> Option<Shared<gfx.Pixmap>> needs { std.sys.Fs } {
+    // Fill a missing entry under the lock. The first export workers can all request
+    // the same 6K image, but only one should ever decode, blur and grain it.
+    Shared.with_mutex(r.backgrounds) { mut cache => get_fill(mut cache, r, fill, size, radius, noise) }
+}
+
+priv fn background(r: Renderer, app: cue.Appearance, size: (u32, u32)) -> Option<Shared<gfx.Pixmap>> needs { std.sys.Fs } {
+    let bg = app.background
+    cached_fill(r, bg.fill, size, bg.blur / 100.0 * std.num.min(size.0, size.1).to_f32() * 0.05, bg.noise)
+}
+
+priv fn backdrop(r: Renderer, app: cue.Appearance, size: (u32, u32)) -> Option<gfx.Pixmap> needs { std.sys.Fs } {
+    let .Some(bg) = background(r, app, size) else { return .None }
+    defer Shared.release(move bg)
+    .Some(bg.with { pm => pm.clone() })
+}
+
+priv fn draw_scene_shadow(mut canvas: gfx.Pixmap, res: gfx.Resources, ss: cue.SceneShadow) needs { std.sys.Fs } {
+    let .Some(tex) = res.load(gfx.Resources.shadow_rel(ss.pattern.to_u64())) else { return }
+    defer Shared.release(move tex)
+    tex.with { pm =>
+        let xf = stretch(canvas, pm)
+        canvas.draw_pixmap(0, 0, pm, gfx.PixmapPaint { opacity: ss.opacity / 100.0, quality: .Bilinear }, xf, .None)
+    }
+}
+
+pub fn scene_shadow_preview(res: gfx.Resources, i: u64) -> Option<gfx.Pixmap> needs { std.sys.Fs } {
+    let pm = gfx.linear(cue.rgb(0x145c9e), cue.rgb(0x9ad0ee), 168, 126)?
+    let card = gfx.R.new(168.0 * 0.30, 126.0 * 0.08, 168.0 * 0.40, 126.0 * 0.84)
+    gfx.fill_rounded(mut pm, card, 10.0, gfx.paint_color(gfx.Color.WHITE), .None)
+    let .Some(mask) = res.load(gfx.Resources.shadow_rel(i)) else { return .None }
+    defer Shared.release(move mask)
+    mask.with { img =>
+        let xf = stretch(pm, img)
+        pm.draw_pixmap(0, 0, img, gfx.PixmapPaint { opacity: 0.92, quality: .Bilinear }, xf, .None)
+    }
+    .Some(pm)
+}

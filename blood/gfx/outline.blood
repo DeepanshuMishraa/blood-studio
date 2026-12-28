@@ -1,0 +1,215 @@
+namespace gfx
+
+@derive(Copy)
+priv struct Segment { a: Point, b: Point }
+
+priv struct Glyph {
+    vertical: Vec<Segment> = []
+    lines: Vec<Segment> = []
+    left: f32 = 0.0
+    bottom: f32 = 0.0
+    right: f32 = 0.0
+    top: f32 = 0.0
+    area: f32 = 0.0
+    tolerance: f32
+    budget: u64 = 262144
+}
+
+priv fn segment(mut g: Glyph, a: Point, b: Point) {
+    if a.y == b.y || g.budget == 0 { return }
+    g.budget -= 1
+    if g.lines.is_empty() && g.vertical.is_empty() {
+        g.left = a.x
+        g.right = a.x
+        g.bottom = a.y
+        g.top = a.y
+    }
+    g.area += (b.y - a.y) * (b.x + a.x)
+    g.left = g.left.min(a.x).min(b.x)
+    g.right = g.right.max(a.x).max(b.x)
+    g.bottom = g.bottom.min(a.y).min(b.y)
+    g.top = g.top.max(a.y).max(b.y)
+    if a.x == b.x { g.vertical.push(Segment { a, b }) } else { g.lines.push(Segment { a, b }) }
+}
+
+priv fn mid_point(a: Point, b: Point) -> Point {
+    Point.from_xy(a.x + (b.x - a.x) * 0.5, a.y + (b.y - a.y) * 0.5)
+}
+
+priv fn subdivide(mut g: Glyph, a: Point, b: Point, c: Point, lo: f32, hi: f32, start: Point, end: Point) {
+    if g.budget == 0 { return }
+    let t = (lo + hi) * 0.5
+    let u = 1.0 - t
+    let middle = Point.from_xy(u * u * a.x + 2.0 * u * t * b.x + t * t * c.x,
+        u * u * a.y + 2.0 * u * t * b.y + t * t * c.y)
+    let area = (middle.x - start.x) * (end.y - start.y) - (end.x - start.x) * (middle.y - start.y)
+    if area.abs() > g.tolerance && hi - lo > 0.0000152587890625 {
+        subdivide(mut g, a, b, c, t, hi, middle, end)
+        subdivide(mut g, a, b, c, lo, t, start, middle)
+    } else {
+        segment(mut g, start, end)
+    }
+}
+
+@derive(Copy)
+priv struct Knot { point: Point, flags: u8 }
+
+priv fn contour(mut g: Glyph, knots: [Knot]) {
+    if knots.len() < 2 { return }
+    let n = knots.len()
+    let first = knots[0]
+    let second = knots[1]
+    let start = if (first.flags & 1) != 0 { first.point }
+        else if (second.flags & 1) != 0 { second.point }
+        else { mid_point(first.point, second.point) }
+    let pos: u64 = if (first.flags & 1) == 0 && (second.flags & 1) != 0 { 2 } else { 1 }
+    let stop = if (first.flags & 1) != 0 { n } else { n + 1 }
+    let prev = start
+    let control: Option<Point> = .None
+    for i in pos..=stop {
+        let next = if i == stop { Knot { point: start, flags: 1 } } else { knots[i % n] }
+        let on = (next.flags & 1) != 0
+        if control is .Some(b) {
+            let end = if on { next.point } else { mid_point(b, next.point) }
+            subdivide(mut g, prev, b, end, 0.0, 1.0, prev, end)
+            prev = end
+        } else if on {
+            segment(mut g, prev, next.point)
+            prev = next.point
+        }
+        if on { control = .None } else { control = .Some(next.point) }
+    }
+}
+
+priv fn coordinates(d: [u8], mut pos: u64, mut knots: Vec<Knot>, horizontal: bool) -> bool {
+    let short: u8 = if horizontal { 2 } else { 4 }
+    let plus: u8 = if horizontal { 16 } else { 32 }
+    let value: i32 = 0
+    for knot in mut knots {
+        if (knot.flags & short) != 0 {
+            if pos >= d.len() { return false }
+            let delta = d[pos].to_i32()
+            value += if (knot.flags & plus) != 0 { delta } else { -delta }
+            pos += 1
+        } else if (knot.flags & plus) == 0 {
+            if pos + 2 > d.len() { return false }
+            value += i16be(d, pos)
+            pos += 2
+        }
+        value = value.to_i16().to_i32()
+        if horizontal { knot.point.x = value.to_f32() } else { knot.point.y = value.to_f32() }
+    }
+    true
+}
+
+priv fn simple_glyph(mut g: Glyph, d: [u8], count: u64, t: Transform) {
+    let header = 10 + 2 * count
+    if header + 2 > d.len() { return }
+    let total = u16be(d, header - 2) + 1
+    if total > g.budget || total < 2 { return }
+    g.budget -= total
+    let pos = header + 2 + u16be(d, header)
+    let knots = Vec.with_capacity<Knot>(total)
+    while knots.len() < total {
+        if pos >= d.len() { return }
+        let flags = d[pos]
+        pos += 1
+        let n: u64 = 1
+        if (flags & 8) != 0 {
+            if pos >= d.len() { return }
+            n += d[pos].to_u64()
+            pos += 1
+        }
+        if knots.len() + n > total { return }
+        for _ in 0..n { knots.push(Knot { point: Point.from_xy(0.0, 0.0), flags }) }
+    }
+    if !coordinates(d, mut pos, mut knots, true) || !coordinates(d, mut pos, mut knots, false) { return }
+    for knot in mut knots { knot.point = t.map(knot.point.x, knot.point.y) }
+    let start: u64 = 0
+    for i in 0..count {
+        let end = u16be(d, 10 + i * 2) + 1
+        if end < start || end > total { return }
+        contour(mut g, knots[start..end])
+        start = end
+    }
+}
+
+priv fn glyph_pos(font: Font, index: u64) -> u64 {
+    if font.long_loca { u32be(font.data, font.loca.start + 4 * index) }
+    else { 2 * u16be(font.data, font.loca.start + 2 * index) }
+}
+
+priv fn f2dot14(d: [u8], pos: u64) -> f32 { i16be(d, pos).to_f32() / 16384.0 }
+
+priv fn outline(mut g: Glyph, font: Font, index: u64, t: Transform, depth: u64) {
+    if depth >= 32 || index >= font.count || g.budget == 0 { return }
+    g.budget -= 1
+    let start = glyph_pos(font, index)
+    let end = glyph_pos(font, index + 1)
+    if start + 10 > end || end > font.glyf.len { return }
+    let d = font.data[font.glyf.start + start..font.glyf.start + end]
+    let count = i16be(d, 0)
+    if count >= 0 {
+        if count > 0 { simple_glyph(mut g, d, count.to_u64(), t) }
+        return
+    }
+    let pos: u64 = 10
+    while pos + 6 <= d.len() && g.budget > 0 {
+        let flags = u16be(d, pos)
+        let child = u16be(d, pos + 2)
+        pos += 4
+        let tf = Transform.identity()
+        let words = (flags & 1) != 0
+        if words && pos + 4 > d.len() { return }
+        if (flags & 2) != 0 {
+            tf.tx = if words { i16be(d, pos).to_f32() } else { d[pos].to_i8().to_f32() }
+            tf.ty = if words { i16be(d, pos + 2).to_f32() } else { d[pos + 1].to_i8().to_f32() }
+        }
+        pos += if words { 4 } else { 2 }
+        if (flags & 128) != 0 {
+            if pos + 8 > d.len() { return }
+            tf.sx = f2dot14(d, pos)
+            tf.ky = f2dot14(d, pos + 2)
+            tf.kx = f2dot14(d, pos + 4)
+            tf.sy = f2dot14(d, pos + 6)
+            pos += 8
+        } else if (flags & 64) != 0 {
+            if pos + 4 > d.len() { return }
+            tf.sx = f2dot14(d, pos)
+            tf.sy = f2dot14(d, pos + 2)
+            pos += 4
+        } else if (flags & 8) != 0 {
+            if pos + 2 > d.len() { return }
+            tf.sx = f2dot14(d, pos)
+            tf.sy = tf.sx
+            pos += 2
+        }
+        outline(mut g, font, child, t.pre_concat(tf), depth + 1)
+        if (flags & 32) == 0 { break }
+    }
+}
+
+priv fn glyph(font: Font, index: u16) -> Glyph {
+    let g = Glyph { tolerance: 6.0 * (font.em / 40.0) }
+    outline(mut g, font, index.to_u64(), Transform.identity(), 0)
+    g
+}
+
+priv fn layout(g: Glyph, scale: f32, width: f32) -> (Metrics, f32, f32) {
+    let xmin = g.left * scale
+    let ymin = g.bottom * scale
+    let w = (g.right - g.left) * scale
+    let h = (g.top - g.bottom) * scale
+    let x = xmin.fract()
+    let y = (1.0 - h.fract() - ymin.fract()).fract()
+    if x < 0.0 { x += 1.0 }
+    if y < 0.0 { y += 1.0 }
+    let metrics = Metrics { xmin: xmin.floor().to_i32(), ymin: ymin.floor().to_i32(),
+        width: (w + x).ceil().to_u64(), height: (h + y).ceil().to_u64(), advance_width: width }
+    (metrics, x, y)
+}
+
+pub fn Font.metrics(font: Font, ch: u32, px: f32) -> Metrics {
+    let index = font.lookup_glyph_index(ch)
+    layout(glyph(font, index), px / font.em, advance(font, index, px)).0
+}

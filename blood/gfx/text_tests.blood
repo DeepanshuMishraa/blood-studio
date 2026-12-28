@@ -1,0 +1,52 @@
+namespace gfx
+
+priv fn check_glyph(font: Font, ch: u32, w: u64, h: u64, xmin: i32, ymin: i32, advance_width: f32, expected: u64) {
+    let (m, bitmap) = font.rasterize(ch, 32.0)
+    assert m.width == w && m.height == h && m.xmin == xmin && m.ymin == ymin
+    assert (m.advance_width - advance_width).abs() < 0.00001
+    assert bitmap.len() == w * h
+    let sum: u64 = 0
+    for v in bitmap { sum += v.to_u64() }
+    assert sum == expected
+}
+
+test "Geist metrics and coverage match fontdue including composite glyphs" {
+    provide { std.sys.Host } {
+        let fonts = Fonts.load()
+        let .Some(font) = fonts.regular else { assert false; return }
+        check_glyph(font, 'H', 19, 23, 2, 0, 22.912, 48402)
+        check_glyph(font, 232, 17, 25, 1, -1, 18.432001, 42678)
+        check_glyph(font, 'g', 17, 24, 1, -6, 19.424002, 50171)
+        check_glyph(font, 'B', 19, 23, 2, 0, 22.016, 59580)
+        check_glyph(font, 'A', 22, 23, 0, 0, 22.048, 46294)
+        check_glyph(font, 'y', 18, 23, 0, -5, 17.696, 34132)
+        check_glyph(font, ' ', 0, 0, 0, 0, 7.776, 0)
+        check_glyph(font, 'W', 29, 23, 1, 0, 30.976, 72401)
+    }
+}
+
+test "text box padding follows its backdrop and shadow leaves dark text alone" {
+    provide { std.sys.Host } {
+        let fonts = Fonts.load()
+        let .Some(font) = fonts.regular else { assert false; return }
+        let pill = TextBox.measure(font, "Hello", 32.0, .Pill)
+        assert pill.pad_x == 16.0 && pill.radius(.Pill) == pill.h / 2.0
+        assert pill.w == text_width(font, "Hello", 32.0) + 32.0
+        let a = frame(160, 48)
+        a.fill(Color.WHITE)
+        let b = a.clone()
+        draw_text_shadowed(mut a, font, "Hello", 5.0, 34.0, 32.0, cue.BLACK)
+        assert a != b
+        draw_text(mut b, font, "Hello", 5.0, 34.0, 32.0, cue.BLACK, 1.0)
+        assert a == b
+    }
+}
+
+test "truncated fonts and invalid collection indices are rejected" {
+    assert Font.from_bytes([], 0) is .None
+    assert Font.from_bytes(b"ttcf\x00\x01\x00\x00\x00\x00\x00\x02", 1) is .None
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read(std.path.join(Resources.dir(), "fonts/Geist-Medium.ttf"))?
+        assert Font.from_bytes(move data, 1) is .None
+    }
+}

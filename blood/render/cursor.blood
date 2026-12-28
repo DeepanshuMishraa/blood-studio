@@ -1,0 +1,101 @@
+namespace render
+
+@derive(Copy)
+priv struct Sprite {
+    hot: (f32, f32)
+    scale: f32
+    rotate: f32
+    tilt: f32
+}
+
+priv fn sprite_transform(sprite: Sprite, x: f32, y: f32, lean: f32) -> gfx.Transform {
+    let angle = sprite.rotate + lean * sprite.tilt / 100.0
+    gfx.Transform.from_translate(x, y).pre_concat(gfx.Transform.from_rotate(angle))
+        .pre_scale(sprite.scale, sprite.scale).pre_translate(-sprite.hot.0, -sprite.hot.1)
+}
+
+priv fn cursor_position(rect: gfx.R, crop: cue.CropRect, x: f32, y: f32) -> (f32, f32) {
+    (rect.x + (x - crop.x) / crop.w * rect.w, rect.y + (y - crop.y) / crop.h * rect.h)
+}
+
+priv fn draw_pointer(mut layer: gfx.Pixmap, res: gfx.Resources, cur: cue.Cursor, c: cue.CursorDraw,
+    rect: gfx.R, mask: Option<view gfx.Mask>, k: f32, crop: cue.CropRect) needs { std.sys.Fs } {
+    let style: cue.CursorShape = if cur.always_pointer { .Pointer } else { cur.style }
+    let .Some(img) = res.cursor(style) else { return }
+    defer gfx.CursorImage.release(move img)
+    let opacity = c.opacity.clamp(0.0, 1.0)
+    let target = 52.0 * k * cur.size * (if c.pressed { 0.9 } else { 1.0 }) * (0.85 + 0.15 * opacity)
+    let path = Vec.with_capacity<(f32, f32, f32)>(c.blur.len())
+    for pose in c.blur {
+        let (x, y) = cursor_position(rect, crop, pose.x, pose.y)
+        path.push((x, y, pose.angle))
+    }
+    let poses = blur_samples(path, target)
+    img.pm.with { pm =>
+        let sprite = Sprite {
+            hot: (img.hot.0 * pm.w.to_f32(), img.hot.1 * pm.h.to_f32()),
+            scale: target / pm.h.to_f32() * (if style is .Circle { 1.6 } else { 1.0 }),
+            rotate: cur.rotate, tilt: cur.motion.tilt,
+        }
+        if poses.len() < 2 {
+            let (x, y) = cursor_position(rect, crop, c.x, c.y)
+            layer.draw_pixmap(0, 0, pm, gfx.PixmapPaint { quality: .Bilinear, opacity }, sprite_transform(sprite, x, y, c.angle), mask)
+        } else {
+            draw_streak(mut layer, pm, sprite, poses, target, opacity, mask)
+        }
+    }
+}
+
+priv fn draw_streak(mut layer: gfx.Pixmap, pm: gfx.Pixmap, sprite: Sprite, poses: [(f32, f32, f32)],
+    target: f32, opacity: f32, mask: Option<view gfx.Mask>) {
+    let reach = target * 1.6 + 2.0
+    let x0 = std.f32.MAX
+    let y0 = std.f32.MAX
+    let x1 = std.f32.MIN
+    let y1 = std.f32.MIN
+    for p in poses {
+        x0 = x0.min(p.0 - reach)
+        y0 = y0.min(p.1 - reach)
+        x1 = x1.max(p.0 + reach)
+        y1 = y1.max(p.1 + reach)
+    }
+    let bx = x0.floor().to_i32()
+    let by = y0.floor().to_i32()
+    let bw = (x1 - bx.to_f32()).ceil().to_u32()
+    let bh = (y1 - by.to_f32()).ceil().to_u32()
+    let .Some(out) = gfx.Pixmap.new(bw, bh) else { return }
+    let acc = Vec.filled<u32>(out.px.len(), 0)
+    let shift = gfx.Transform.from_translate(-bx.to_f32(), -by.to_f32())
+    for p in poses {
+        let t = shift.pre_concat(sprite_transform(sprite, p.0, p.1, p.2))
+        accumulate(mut acc, bw, bh, pm, t)
+    }
+    let n = poses.len().to_u32()
+    for i in 0..out.px.len() { out.px[i] = std.num.min((acc[i] + n / 2) / n, 255).to_u8() }
+    stamp(mut layer, out, bx, by, opacity, mask)
+}
+
+/// Visit only the footprint of each pose instead of clearing the entire streak box
+/// up to 96 times. Integer sums avoid the banding of 8-bit additive blending.
+priv fn accumulate(mut acc: Vec<u32>, bw: u32, bh: u32, pm: gfx.Pixmap, t: gfx.Transform) {
+    let .Some(inv) = t.invert() else { return }
+    let iw = pm.w.to_f32()
+    let ih = pm.h.to_f32()
+    let a = t.map(0.0, 0.0)
+    let b = t.map(iw, 0.0)
+    let c = t.map(0.0, ih)
+    let d = t.map(iw, ih)
+    let xa = a.x.min(b.x).min(c.x).min(d.x).floor().min(bw.to_f32()).to_u64()
+    let ya = a.y.min(b.y).min(c.y).min(d.y).floor().min(bh.to_f32()).to_u64()
+    let xb = std.num.min(a.x.max(b.x).max(c.x).max(d.x).ceil().to_u32().to_u64() + 1, bw.to_u64())
+    let yb = std.num.min(a.y.max(b.y).max(c.y).max(d.y).ceil().to_u32().to_u64() + 1, bh.to_u64())
+    for y in ya..yb {
+        for x in xa..xb {
+            let q = inv.map(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            if q.x <= -1.0 || q.y <= -1.0 || q.x >= iw + 1.0 || q.y >= ih + 1.0 { continue }
+            let px = gfx.sample(pm, q.x, q.y)
+            let i = (y * bw.to_u64() + x) * 4
+            for channel in 0..4 { acc[i + channel] += px[channel].round().clamp(0.0, 255.0).to_u32() }
+        }
+    }
+}

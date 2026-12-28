@@ -1,0 +1,258 @@
+namespace device
+
+/// Find the highest screen ancestor whose parent also carries body geometry.
+priv fn lid_root(r: Rig) -> Option<u64> {
+    let nodes = r.model.nodes
+    let parent = Vec.filled(nodes.len(), std.u64.MAX)
+    let marked = Vec.filled(nodes.len(), false)
+    for i in 0..nodes.len() {
+        for c in nodes[i].children { if c < parent.len() { parent[c] = i } }
+    }
+    for i in 0..nodes.len() {
+        let .Some(mi) = nodes[i].mesh else { continue }
+        if mi >= r.screens.len() { continue }
+        for slot in r.screens[mi] {
+            if slot.is_none() { continue }
+            let n = i
+            while n < nodes.len() && !marked[n] {
+                marked[n] = true
+                n = parent[n]
+            }
+        }
+    }
+    let best: Option<u64> = .None
+    for i in 0..marked.len() {
+        let p = parent[i]
+        if !marked[i] || p >= nodes.len() { continue }
+        let splits = false
+        for c in nodes[p].children { if c < marked.len() && !marked[c] { splits = true } }
+        if !splits { continue }
+        let ancestor = false
+        if best is .Some(b) {
+            let n = p
+            for _ in 0..nodes.len() {
+                if n >= nodes.len() { break }
+                if n == b { ancestor = true; break }
+                n = parent[n]
+            }
+        }
+        if !ancestor { best = .Some(i) }
+    }
+    best
+}
+
+priv fn subtree(model: device.glb.Model, root: u64) -> Vec<bool> {
+    let mark = Vec.filled(model.nodes.len(), false)
+    let stack: Vec<u64> = [root]
+    while (try stack.pop()).ok() is .Some(n) {
+        if n >= mark.len() || mark[n] { continue }
+        mark[n] = true
+        stack.append_copy(model.nodes[n].children)
+    }
+    mark
+}
+
+priv fn samples(m: device.glb.Model, world: [math.Mat4], lid: [bool], target: u64) -> (Vec<math.Vec3>, Vec<math.Vec3>) {
+    let upper: Vec<math.Vec3> = []
+    let base: Vec<math.Vec3> = []
+    for i in 0..m.nodes.len() {
+        let .Some(mi) = m.nodes[i].mesh else { continue }
+        let .Some(mesh) = m.meshes.get_view(mi) else { continue }
+        for p in mesh.prims {
+            let step = std.num.max(p.pos.len() / target, 1)
+            let k: u64 = 0
+            while k < p.pos.len() {
+                let pt = world[i].transform_point3(p.pos[k])
+                if lid[i] { upper.push(pt) } else { base.push(pt) }
+                k += step
+            }
+        }
+    }
+    (upper, base)
+}
+
+priv fn centroid(pts: [math.Vec3]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for p in pts { sum = sum.add(p) }
+    sum.div(math.Vec3.splat(pts.len().to_f32()))
+}
+
+priv fn extents(pts: [math.Vec3]) -> (math.Vec3, math.Vec3) {
+    let lo = math.Vec3.splat(std.f32.MAX)
+    let hi = math.Vec3.splat(std.f32.MIN)
+    for p in pts {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+
+priv fn principal_axis(pts: [math.Vec3], origin: math.Vec3) -> math.Vec3 {
+    let x = math.Vec3.ZERO
+    let y = math.Vec3.ZERO
+    let z = math.Vec3.ZERO
+    for p in pts {
+        let d = p.sub(origin)
+        x = x.add(d.scale(d.x))
+        y = y.add(d.scale(d.y))
+        z = z.add(d.scale(d.z))
+    }
+    let v = math.Vec3.X
+    for _ in 0u64..24 {
+        let n = math.Vec3.new(x.dot(v), y.dot(v), z.dot(v))
+        if n.length_sq() < 1e-16 { return math.Vec3.X }
+        v = device.glb.normal(n)
+    }
+    if v.x < 0.0 { v.neg() } else { v }
+}
+
+priv fn float_order(x: f32, y: f32) -> Ordering {
+    if x < y { .Less } else if x > y { .Greater } else { .Equal }
+}
+
+priv fn deck(lid: [math.Vec3], body: [math.Vec3]) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = extents(body)
+    let ext = hi.sub(lo)
+    let center = centroid(body)
+    let delta = centroid(lid).sub(center)
+    let thin = if ext.x <= ext.y && ext.x <= ext.z { math.Vec3.X }
+        else if ext.y <= ext.z { math.Vec3.Y } else { math.Vec3.Z }
+    let up = if thin.dot(delta) >= 0.0 { thin } else { thin.neg() }
+    (up, center.add(up.scale(ext.dot(thin) * 0.5)))
+}
+
+priv fn closing_angle(lid: [math.Vec3], axle: math.Vec3, axis: math.Vec3, flat: math.Vec3,
+    plane: math.Vec3, up: math.Vec3) -> Option<f32> {
+    let rel = math.Vec3.ZERO
+    for p in lid {
+        let d = p.sub(axle)
+        let perp = d.sub(axis.scale(d.dot(axis)))
+        if perp.length_sq() >= rel.length_sq() { rel = perp }
+    }
+    if rel.length_sq() < 1e-10 { return .None }
+    let target = flat.scale(rel.length())
+    let initial = axis.dot(rel.cross(target)).atan2(rel.dot(target))
+    if initial.abs() < 0.2 { return .None }
+    let closed = initial
+    let best = std.f32.MAX
+    for i in 0u64..49 {
+        let angle = initial + (i.to_f32() - 24.0) * (std.f32.PI / 720.0)
+        let spin = spin_about(axle, axis, angle)
+        let lo = std.f32.MAX
+        let hi = std.f32.MIN
+        for p in lid {
+            let q = spin.transform_point3(p)
+            if q.sub(axle).dot(flat) <= 0.025 { continue }
+            let h = q.sub(plane).dot(up)
+            lo = lo.min(h)
+            hi = hi.max(h)
+        }
+        if hi > lo && hi - lo < best {
+            best = hi - lo
+            closed = angle
+        }
+    }
+    .Some(closed)
+}
+
+priv fn rim_heights(pts: [math.Vec3], spin: math.Mat4, axle: math.Vec3, flat: math.Vec3,
+    up: math.Vec3, front: f32, width: f32) -> Vec<f32> {
+    let heights: Vec<f32> = []
+    for p in pts {
+        let q = spin.transform_point3(p)
+        if q.sub(axle).dot(flat) > front - 0.014 || (q.x - axle.x).abs() > width - 0.01 {
+            heights.push(q.dot(up))
+        }
+    }
+    heights.sort_by { a, b => float_order(a, b) }
+    heights
+}
+
+// Seat the shell against the rim, not the keycaps, or the seam is too wide.
+priv fn seat(lid: [math.Vec3], body: [math.Vec3], axle: math.Vec3, axis: math.Vec3,
+    flat: math.Vec3, up: math.Vec3, closed: f32) -> math.Vec3 {
+    let width: f32 = 0.0
+    let front = std.f32.MIN
+    for p in body {
+        width = width.max((p.x - axle.x).abs())
+        front = front.max(p.sub(axle).dot(flat))
+    }
+    let base = rim_heights(body, math.Mat4.IDENTITY, axle, flat, up, front, width)
+    let lo: f32 = -0.012
+    let hi: f32 = 0.02
+    for _ in 0u64..22 {
+        let mid = (lo + hi) * 0.5
+        let spin = spin_about(axle.add(up.scale(mid)), axis, closed)
+        let top = rim_heights(lid, spin, axle, flat, up, front, width)
+        if base.len() >= 12 && top.len() >= 12 && top[top.len() / 12] - base[base.len() * 9 / 10] > -0.0002 {
+            hi = mid
+        } else { lo = mid }
+    }
+    axle.add(up.scale(lo))
+}
+
+priv fn span_sum(pts: [math.Vec3], spin: math.Mat4, pivot: math.Vec3, flat: math.Vec3) -> f32 {
+    let lo = std.f32.MAX
+    let hi = std.f32.MIN
+    for p in pts {
+        let t = spin.transform_point3(p).sub(pivot).dot(flat)
+        lo = lo.min(t)
+        hi = hi.max(t)
+    }
+    lo + hi
+}
+
+// Raising the axle also slides the closed lid back. Solve (I - R) d in the plane normal
+// to the axis to align the lip without changing the seat height.
+priv fn align_lip(lid: [math.Vec3], body: [math.Vec3], pivot: math.Vec3, axis: math.Vec3,
+    flat: math.Vec3, up: math.Vec3, closed: f32) -> math.Vec3 {
+    let spin = spin_about(pivot, axis, closed)
+    let slide = (span_sum(body, math.Mat4.IDENTITY, pivot, flat) - span_sum(lid, spin, pivot, flat)) * 0.5
+    if slide.abs() <= 1e-4 || slide.abs() >= 0.04 { return pivot }
+    let q = axis_angle(axis, closed)
+    let e1 = device.glb.normal(up.sub(axis.scale(up.dot(axis))))
+    let e2 = axis.cross(e1)
+    if e1.length_sq() <= 0.5 || e2.length_sq() <= 0.5 { return pivot }
+    let c1 = e1.sub(rotate(q, e1))
+    let c2 = e2.sub(rotate(q, e2))
+    let rhs = flat.scale(slide)
+    let m11 = c1.dot(e1)
+    let m21 = c1.dot(e2)
+    let m12 = c2.dot(e1)
+    let m22 = c2.dot(e2)
+    let det = m11 * m22 - m12 * m21
+    if det.abs() <= 1e-8 { return pivot }
+    let r1 = rhs.dot(e1)
+    let r2 = rhs.dot(e2)
+    let s1 = (r1 * m22 - r2 * m12) / det
+    let s2 = (m11 * r2 - m21 * r1) / det
+    pivot.add(e1.scale(s1).add(e2.scale(s2)))
+}
+
+priv fn detect_hinge(r: Rig) -> Option<Hinge> {
+    if r.model.animation.is_some() { return .None }
+    let root = lid_root(r)?
+    let world = worlds(r, 0.0, 0.0)
+    let mask = subtree(r.model, root)
+    let (lid, body) = samples(r.model, world, mask, 800)
+    if lid.len() < 8 || body.len() < 8 { return .None }
+    let (up, plane) = deck(lid, body)
+    let near = lid.filter { p => p.sub(plane).dot(up) < 0.012 }
+    if near.len() < 12 {
+        near = lid.clone()
+        near.sort_by { a, b => float_order(a.sub(plane).dot(up), b.sub(plane).dot(up)) }
+        near.truncate(std.num.min(near.len(), 80))
+    }
+    let axle = centroid(near)
+    let axis = principal_axis(near, axle)
+    if axis.length_sq() < 1e-8 { return .None }
+    let toward = centroid(body).sub(axle)
+    toward = toward.sub(axis.scale(toward.dot(axis)))
+    toward = toward.sub(up.scale(toward.dot(up)))
+    if toward.length_sq() < 1e-10 { return .None }
+    let flat = device.glb.normal(toward)
+    let closed = closing_angle(lid, axle, axis, flat, plane, up)?
+    let seated = seat(lid, body, axle, axis, flat, up, closed)
+    let pivot = align_lip(lid, body, seated, axis, flat, up, closed)
+    .Some(Hinge { root, pivot, axis, closed })
+}
