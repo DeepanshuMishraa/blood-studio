@@ -1,0 +1,161 @@
+namespace device.glb
+
+@derive(std.Json)
+priv struct Json {
+    @std.Json(default: true) accessors: Vec<JAccessor>
+    @std.Json(rename: "bufferViews", default: true) buffer_views: Vec<JView>
+    @std.Json(default: true) images: Vec<JImage>
+    @std.Json(default: true) textures: Vec<JTexture>
+    @std.Json(default: true) materials: Vec<JMaterial>
+    @std.Json(default: true) meshes: Vec<JMesh>
+    @std.Json(default: true) nodes: Vec<JNode>
+    @std.Json(default: true) skins: Vec<JSkin>
+    @std.Json(default: true) animations: Vec<JAnimation>
+    @std.Json(default: true) scenes: Vec<JScene>
+    @std.Json(default: true) scene: u64
+}
+
+@derive(std.Json)
+priv struct JAccessor {
+    @std.Json(rename: "bufferView") buffer_view: Option<u64>
+    @std.Json(rename: "byteOffset", default: true) byte_offset: u64
+    @std.Json(rename: "componentType") component_type: u32
+    @std.Json(default: true) normalized: bool
+    count: u64
+    @std.Json(rename: "type") kind: str
+}
+
+@derive(std.Json)
+priv struct JView {
+    buffer: u64
+    @std.Json(rename: "byteOffset", default: true) byte_offset: u64
+    @std.Json(rename: "byteLength") byte_length: u64
+    @std.Json(rename: "byteStride") byte_stride: Option<u64>
+    @std.Json(default: true) extensions: JViewExt
+}
+
+@derive(std.Json, Default)
+priv struct JViewExt {
+    @std.Json(rename: "EXT_meshopt_compression") meshopt: Option<Compression>
+}
+
+@derive(std.Json, Copy)
+priv struct JImage {
+    @std.Json(rename: "bufferView") buffer_view: Option<u64>
+}
+
+@derive(std.Json)
+priv struct JTexture {
+    source: Option<u64>
+    @std.Json(default: true) extensions: JTextureExt
+}
+
+@derive(std.Json, Default, Copy)
+priv struct JTextureExt {
+    @std.Json(rename: "EXT_texture_webp") webp: Option<JSource>
+}
+
+@derive(std.Json, Copy)
+priv struct JSource {
+    source: u64
+}
+
+@derive(std.Json, Copy)
+priv struct JTexRef {
+    index: u64
+}
+
+@derive(std.Json, Default)
+priv struct JPbr {
+    @std.Json(rename: "baseColorFactor") base_color_factor: Option<Vec<f32>>
+    @std.Json(rename: "baseColorTexture") base_color_texture: Option<JTexRef>
+    @std.Json(rename: "metallicFactor") metallic_factor: Option<f32>
+    @std.Json(rename: "roughnessFactor") roughness_factor: Option<f32>
+}
+
+@derive(std.Json, Default, Copy)
+priv struct JMatExt {
+    @std.Json(rename: "KHR_materials_clearcoat") clearcoat: Option<JClearcoat>
+}
+
+@derive(std.Json, Copy)
+priv struct JClearcoat {
+    @std.Json(rename: "clearcoatFactor", default: true) clearcoat_factor: f32
+}
+
+@derive(std.Json)
+priv struct JMaterial {
+    @std.Json(default: true) name: str
+    @std.Json(rename: "pbrMetallicRoughness", default: true) pbr_metallic_roughness: JPbr
+    @std.Json(rename: "alphaMode") alpha_mode: Option<str>
+    @std.Json(default: true) extensions: JMatExt
+}
+
+@derive(std.Json)
+priv struct JMesh {
+    primitives: Vec<JPrim>
+}
+
+@derive(std.Json, Copy)
+priv struct JPrim {
+    attributes: JAttrs
+    indices: Option<u64>
+    material: Option<u64>
+    mode: Option<u32>
+}
+
+@derive(std.Json, Copy)
+priv struct JAttrs {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: Option<u64>
+    @std.Json(rename: "TEXCOORD_0") uv: Option<u64>
+    @std.Json(rename: "JOINTS_0") joints: Option<u64>
+    @std.Json(rename: "WEIGHTS_0") weights: Option<u64>
+}
+
+@derive(std.Json)
+priv struct JNode {
+    @std.Json(default: true) children: Vec<u64>
+    mesh: Option<u64>
+    skin: Option<u64>
+    matrix: Option<Vec<f32>>
+    translation: Option<Vec<f32>>
+    rotation: Option<Vec<f32>>
+    scale: Option<Vec<f32>>
+}
+
+@derive(std.Json)
+priv struct JSkin {
+    joints: Vec<u64>
+    @std.Json(rename: "inverseBindMatrices") inverse_bind_matrices: Option<u64>
+}
+
+@derive(std.Json)
+priv struct JAnimation {
+    channels: Vec<JChannel>
+    samplers: Vec<JSampler>
+}
+
+@derive(std.Json)
+priv struct JChannel {
+    sampler: u64
+    target: JTarget
+}
+
+@derive(std.Json)
+priv struct JTarget {
+    node: Option<u64>
+    path: str
+}
+
+@derive(std.Json)
+priv struct JSampler {
+    input: u64
+    output: u64
+    interpolation: Option<str>
+}
+
+@derive(std.Json)
+priv struct JScene {
+    @std.Json(default: true) nodes: Vec<u64>
+}

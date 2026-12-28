@@ -1,0 +1,67 @@
+/// CPU compositor shared by preview and export.
+namespace render
+
+@derive(Copy)
+pub struct Inputs {
+    pub screen: Option<view gfx.Pixmap> = .None
+    pub camera: Option<view gfx.Pixmap> = .None
+    pub mask: Option<view cue.Mask8> = .None
+}
+
+@derive(Copy)
+pub struct PairSide {
+    pub project: view cue.Project
+    pub inputs: Inputs
+    pub scene: view cue.Scene
+}
+
+@derive(Copy, Eq)
+priv struct Pose {
+    zoom: f32
+    zoom_amount: f32
+    focus: Option<cue.V2>
+    aim: cue.Aim
+    offset: cue.V2
+    rotation: Option<cue.Rotation3d>
+    fold: Option<f32>
+}
+
+/// Reset between project revisions, decoder restarts and canvas sizes.
+pub struct FrameReuse { priv last: Option<(u64, Pose)> = .None }
+
+pub fn FrameReuse.new() -> FrameReuse { FrameReuse {} }
+
+priv fn independent_motion(p: cue.Project, scene: cue.Scene) -> bool {
+    if p.pair.is_some() || p.source.has_camera || scene.cursor.is_some() || !p.camera.clips.is_empty()
+        || p.camera.hide_during_silence || (p.keys.visible && scene.text.any_keys)
+        || (p.captions.visible && scene.text.any_captions) { return true }
+    for a in p.annotations {
+        if a.time.is_some() { return true }
+    }
+    false
+}
+
+/// Use the decoder's frame identity, not output time or an image-content hash:
+/// two distinct decodes can yield identical bytes, and a held frame spans output times.
+pub fn FrameReuse.repeated(mut reuse: FrameReuse, p: cue.Project, screen_id: u64, scene: cue.Scene) -> bool {
+    if independent_motion(p, scene) {
+        reuse.last = .None
+        return false
+    }
+    let pose = Pose {
+        zoom: scene.zoom, zoom_amount: scene.zoom_amount, focus: scene.focus, aim: scene.aim,
+        offset: scene.offset, rotation: scene.rotation, fold: scene.fold,
+    }
+    if reuse.last is .Some(prev) {
+        if prev.0 == screen_id && prev.1 == pose { return true }
+    }
+    reuse.last = .Some((screen_id, pose))
+    false
+}
+
+priv fn person_pixmap(cam: gfx.Pixmap, mask: cue.Mask8, soft: f32, inset: f32) -> Option<gfx.Pixmap> {
+    let out = cam.clone()
+    let data = out.px.view_of_mut()
+    if !apply_matte(mut data, (cam.w, cam.h), mask.data, (mask.w, mask.h), soft, inset) { return .None }
+    .Some(out)
+}

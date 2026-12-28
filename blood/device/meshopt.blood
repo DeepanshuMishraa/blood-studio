@@ -1,0 +1,294 @@
+/// EXT_meshopt_compression streams, versions 0 and 1.
+namespace device.glb
+
+@derive(std.Json)
+priv struct Compression {
+    @std.Json(rename_all: "camelCase") buffer: u64
+    byte_offset: u64 = 0
+    byte_length: u64
+    byte_stride: u64
+    count: u64
+    mode: str
+    filter: Option<str>
+}
+
+@derive(Show)
+pub enum GlbError { NotGlb, Json(str), Unsupported(str), Corrupt(str) }
+
+pub fn GlbError.message(e: GlbError) -> str {
+    match e {
+        .NotGlb => "not a binary glTF (.glb) file",
+        .Json(s) => "glTF JSON chunk is invalid: $s",
+        .Unsupported(s) => "unsupported glTF feature: $s",
+        .Corrupt(s) => "glTF data is corrupt: $s",
+    }
+}
+
+priv fn meshopt_decode(src: [u8], m: Compression) -> Vec<u8> fails { GlbError } {
+    let stride = m.byte_stride
+    if stride == 0 || stride > 256 || m.count > 268435456 / stride {
+        fail .Corrupt("invalid meshopt buffer size")
+    }
+    let out = Vec.filled<u8>(m.count * stride, 0)
+    if m.mode == "ATTRIBUTES" {
+        decode_vertices(src, m.count, stride, mut out)?
+    } else if m.mode == "TRIANGLES" || m.mode == "INDICES" {
+        if stride != 2 && stride != 4 { fail .Corrupt("index stride $stride") }
+        if m.mode == "TRIANGLES" { decode_triangles(src, m.count, stride, mut out)? }
+        else { decode_sequence(src, m.count, stride, mut out)? }
+    } else { fail .Corrupt("mode ${m.mode}") }
+    if m.filter is .Some(f) && f != "NONE" {
+        if f == "OCTAHEDRAL" && (stride == 4 || stride == 8) {
+            oct_filter(mut out, stride)
+        } else if f == "QUATERNION" && stride == 8 {
+            quat_filter(mut out)
+        } else if f == "EXPONENTIAL" && stride % 4 == 0 {
+            exp_filter(mut out)
+        } else { fail .Corrupt("filter $f") }
+    }
+    out
+}
+
+priv fn unzig(v: u32) -> u32 {
+    if v & 1 == 0 { v >> 1 } else { ~(v >> 1) }
+}
+
+priv fn decode_plane(src: [u8], mut at: u64, mut plane: [u8], ctrl: u8, v1: bool) fails { GlbError } {
+    let n = plane.len()
+    if ctrl == 3 {
+        if at + n > src.len() { fail .Corrupt("short vertex literal") }
+        for i in 0..n { plane[i] = src[at + i] }
+        at += n
+        return
+    }
+    if ctrl == 2 {
+        for i in 0..n { plane[i] = 0 }
+        return
+    }
+    let header = at
+    at += (n + 63) / 64
+    let widths: [u8; 5] = [0, 1, 2, 4, 8]
+    for group in 0..((n + 15) / 16) {
+        if at + 24 > src.len() { fail .Corrupt("short vertex group") }
+        let code = ((src[header + group / 4] >> ((group % 4) * 2).to_u8()) & 3).to_u64()
+        let bits = widths[if v1 { code + ctrl.to_u64() } else if code == 0 { 0 } else { code + 1 }]
+        let start = group * 16
+        if bits == 0 || bits == 8 {
+            for k in 0..std.num.min(16, n - start) {
+                plane[start + k] = if bits == 0 { 0 } else { src[at + k] }
+            }
+            if bits == 8 { at += 16 }
+            continue
+        }
+        let packed = at
+        at += bits.to_u64() * 2
+        let mask: u8 = (1 << bits) - 1
+        for k in 0u64..16 {
+            let bit = k.to_u8() * bits
+            let shift = if bits == 1 { bit % 8 } else { 8 - bits - bit % 8 }
+            let value = (src[packed + (bit / 8).to_u64()] >> shift) & mask
+            if value == mask {
+                value = src[at]
+                at += 1
+            }
+            if start + k < n { plane[start + k] = value }
+        }
+    }
+}
+
+priv fn decode_vertices(src: [u8], count: u64, stride: u64, mut out: Vec<u8>) fails { GlbError } {
+    if stride % 4 != 0 || src.len() == 0 || (src[0] != 0xa0 && src[0] != 0xa1) {
+        fail .Corrupt("vertex decode failed (-1)")
+    }
+    let v1 = src[0] == 0xa1
+    let controls = if v1 { stride / 4 } else { 0 }
+    let tail = stride + controls
+    let padded = std.num.max(tail, if v1 { 24 } else { 32 })
+    if src.len() < 1 + padded { fail .Corrupt("vertex decode failed (-2)") }
+    let history = src[src.len() - tail..src.len() - controls].to_vec()
+    let planes: [u8; 1024] = [0; 1024]
+    let block = std.num.min(256, (8192 / stride / 16) * 16)
+    let at: u64 = 1
+    let first: u64 = 0
+    while first < count {
+        let n = std.num.min(block, count - first)
+        let control = at
+        at += controls
+        if at > src.len() { fail .Corrupt("short vertex control") }
+        for word in 0..(stride / 4) {
+            let ctrl: u8 = if v1 { src[control + word] } else { 0 }
+            for j in 0u64..4 {
+                decode_plane(src, mut at, mut planes[j * n..(j + 1) * n], (ctrl >> (j * 2).to_u8()) & 3, v1)?
+            }
+            let channel: u8 = if v1 { src[src.len() - controls + word] } else { 0 }
+            if channel & 3 == 3 { fail .Corrupt("invalid vertex channel") }
+            let width: u64 = 1 << (channel & 3).to_u64()
+            for lane in 0..(4 / width) {
+                let j = lane * width
+                let offset = 4 * word + j
+                let prev: u32 = 0
+                for b in 0..width { prev |= history[offset + b].to_u32() << (8 * b).to_u32() }
+                for i in 0..n {
+                    let delta = planes[j * n + i].to_u32()
+                    for b in 1..width { delta |= planes[(j + b) * n + i].to_u32() << (8 * b).to_u32() }
+                    prev = if width == 4 { prev ^ delta.rotate_right((channel >> 4).to_u32()) }
+                    else { prev.wrapping_add(unzig(delta)) }
+                    let pos = (first + i) * stride + offset
+                    for b in 0..width { out[pos + b] = (prev >> (8 * b).to_u32()).to_u8() }
+                }
+                for b in 0..width { history[offset + b] = (prev >> (8 * b).to_u32()).to_u8() }
+            }
+        }
+        first += n
+    }
+    if at != src.len() - padded { fail .Corrupt("vertex decode failed (-3)") }
+}
+
+priv fn varint(src: [u8], mut at: u64) -> u32 fails { GlbError } {
+    let value: u32 = 0
+    for i in 0u32..5 {
+        if at >= src.len() { fail .Corrupt("index decode failed (-2)") }
+        let b = src[at]
+        at += 1
+        value |= (b & 127).to_u32() << (7 * i)
+        if b < 128 { break }
+    }
+    value
+}
+
+priv fn write_index(mut out: Vec<u8>, i: u64, stride: u64, value: u32) {
+    if stride == 2 { out.put_u16_le(i * 2, value.to_u16()) }
+    else { out.put_u32_le(i * 4, value) }
+}
+
+priv fn decode_sequence(src: [u8], count: u64, stride: u64, mut out: Vec<u8>) fails { GlbError } {
+    if src.len() < count + 5 || (src[0] != 0xd0 && src[0] != 0xd1) { fail .Corrupt("invalid index sequence") }
+    let last: [u32; 2] = [0, 0]
+    let at: u64 = 1
+    for i in 0..count {
+        let v = varint(src[..src.len() - 4], mut at)?
+        let slot = (v & 1).to_u64()
+        last[slot] = last[slot].wrapping_add(unzig(v >> 1))
+        write_index(mut out, i, stride, last[slot])
+    }
+    if at != src.len() - 4 { fail .Corrupt("index decode failed (-3)") }
+}
+
+priv fn decode_triangles(src: [u8], count: u64, stride: u64, mut out: Vec<u8>) fails { GlbError } {
+    let triangles = count / 3
+    if count % 3 != 0 || src.len() < triangles + 17 || (src[0] != 0xe0 && src[0] != 0xe1) {
+        fail .Corrupt("invalid index buffer")
+    }
+    let edges: [(u32, u32); 16] = [(std.u32.MAX, std.u32.MAX); 16]
+    let verts: [u32; 16] = [std.u32.MAX; 16]
+    let ei: u64 = 0
+    let vi: u64 = 0
+    let next: u32 = 0
+    let last: u32 = 0
+    let limit: u64 = if src[0] == 0xe1 { 13 } else { 15 }
+    let at = triangles + 1
+    let data = src[..src.len() - 16]
+    for i in 0..triangles {
+        let code = src[i + 1].to_u64()
+        let tri: [u32; 3] = [0; 3]
+        if code < 0xf0 {
+            let edge = edges[(ei + 15 - (code >> 4)) & 15]
+            tri[0] = edge.0
+            tri[1] = edge.1
+            let k = code & 15
+            if k == 0 {
+                tri[2] = next
+                next += 1
+            } else if k < limit {
+                tri[2] = verts[(vi + 15 - k) & 15]
+            } else {
+                if k == 15 { last = last.wrapping_add(unzig(varint(data, mut at)?)) }
+                else { last = last.wrapping_add(if k == 13 { std.u32.MAX } else { 1 }) }
+                tri[2] = last
+            }
+            verts[vi] = tri[2]
+            if k == 0 || k >= limit { vi = (vi + 1) & 15 }
+        } else {
+            let aux = src[data.len() + (code & 15)]
+            if code >= 0xfe {
+                if at >= data.len() { fail .Corrupt("missing triangle code") }
+                aux = data[at]
+                at += 1
+                if aux == 0 { next = 0 }
+            }
+            let refs: [u64; 3] = [if code == 0xff { 15 } else { 0 }, (aux >> 4).to_u64(), (aux & 15).to_u64()]
+            for j in 0u64..3 {
+                if refs[j] == 0 {
+                    tri[j] = next
+                    next += 1
+                } else if refs[j] == 15 && code >= 0xfe {
+                    last = last.wrapping_add(unzig(varint(data, mut at)?))
+                    tri[j] = last
+                } else { tri[j] = verts[(vi + 16 - refs[j]) & 15] }
+            }
+            for j in 0u64..3 {
+                verts[vi] = tri[j]
+                if refs[j] == 0 || (refs[j] == 15 && code >= 0xfe) { vi = (vi + 1) & 15 }
+            }
+            edges[ei] = (tri[1], tri[0])
+            ei = (ei + 1) & 15
+        }
+        edges[ei] = (tri[2], tri[1])
+        edges[(ei + 1) & 15] = (tri[0], tri[2])
+        ei = (ei + 2) & 15
+        for j in 0u64..3 { write_index(mut out, i * 3 + j, stride, tri[j]) }
+    }
+    if at != data.len() { fail .Corrupt("index decode failed (-3)") }
+}
+
+priv fn signed_component(data: [u8], at: u64, stride: u64) -> f32 {
+    if stride == 4 { data[at].to_i8().to_f32() } else { data.load_i16_le(at).to_f32() }
+}
+
+priv fn oct_filter(mut out: Vec<u8>, stride: u64) {
+    let max: f32 = if stride == 4 { 127.0 } else { 32767.0 }
+    for i in 0..(out.len() / stride) {
+        let at = i * stride
+        let x = signed_component(out, at, stride)
+        let y = signed_component(out, at + stride / 4, stride)
+        let z = signed_component(out, at + stride / 2, stride) - x.abs() - y.abs()
+        let t = z.min(0.0)
+        x += if x < 0.0 { -t } else { t }
+        y += if y < 0.0 { -t } else { t }
+        let scale = max / (x * x + (y * y + z * z)).sqrt()
+        let xyz: [f32; 3] = [x, y, z]
+        for k in 0u64..3 {
+            let q = (xyz[k] * scale).round_ties_even().to_i32()
+            if stride == 4 { out[at + k] = q.to_u8() }
+            else { out.put_u16_le(at + k * 2, q.to_u16()) }
+        }
+    }
+}
+
+priv fn quat_filter(mut out: Vec<u8>) {
+    for i in 0..(out.len() / 8) {
+        let at = 8 * i
+        let x = std.bytes.load_i16_le(out, at).to_f32()
+        let y = std.bytes.load_i16_le(out, at + 2).to_f32()
+        let z = std.bytes.load_i16_le(out, at + 4).to_f32()
+        let code = std.bytes.load_i16_le(out, at + 6)
+        let s = (code | 3).to_f32()
+        let w = (s * (s + s) - (x * x + (y * y + z * z))).max(0.0).sqrt()
+        let scale = 32767.0 / std.f32.sqrt(2.0) / s
+        let q: [f32; 4] = [w, x, y, z]
+        for k in 0u64..4 {
+            let slot = ((code & 3).to_u64() + k) & 3
+            out.put_u16_le(at + slot * 2, (q[k] * scale).round_ties_even().to_i32().to_u16())
+        }
+    }
+}
+
+priv fn exp_filter(mut out: Vec<u8>) {
+    for i in 0..(out.len() / 4) {
+        let v = std.bytes.load_u32_le(out, i * 4)
+        let mantissa = (v << 8).to_i32() >> 8
+        let exp = (v.to_i32() >> 24) + 127
+        let x = mantissa.to_f32() * std.f32.from_bits(exp.to_u32() << 23)
+        out.put_u32_le(i * 4, x.to_bits())
+    }
+}

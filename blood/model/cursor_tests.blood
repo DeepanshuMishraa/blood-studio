@@ -1,0 +1,142 @@
+namespace cue.cursor_tests
+
+priv fn source() -> cue.Source {
+    cue.Source { kind: .Recording, width: 100, height: 100, fps: 60.0, duration: 10.0, has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false, points_w: 100.0, points_h: 100.0 }
+}
+
+priv fn event(t: f64, x: f32, y: f32, k: cue.EventKind) -> cue.RawEvent { cue.RawEvent { t, x, y, k } }
+
+priv fn track(events: Vec<cue.RawEvent>) -> cue.CursorTrack { cue.CursorTrack.from_events(events, source()) }
+
+test "idle cursor fades out and returns when it moves" {
+    let t = track([
+        event(1.0, 10.0, 10.0, .Move), event(1.1, 20.0, 10.0, .Move), event(1.2, 30.0, 10.0, .Move),
+        event(3.0, 30.0, 10.0, .Move), event(6.0, 40.0, 10.0, .Move), event(6.1, 50.0, 10.0, .Move),
+    ])
+    assert t.idle_visibility(0.0) == 0.0
+    assert t.idle_visibility(1.15) == 1.0
+    let fading = t.idle_visibility(1.2 + cue.IDLE_HOLD + cue.IDLE_FADE_OUT / 2.0)
+    assert fading > 0.0 && fading < 1.0
+    assert t.idle_visibility(4.5) == 0.0
+    let arriving = t.idle_visibility(6.0 - 1.0 / 60.0 - cue.IDLE_FADE_IN / 2.0)
+    assert arriving > 0.0 && arriving < 1.0
+    assert t.idle_visibility(6.05) == 1.0
+}
+
+test "spring converges to target" {
+    let t = track([event(0.0, 10.0, 10.0, .Move), event(0.1, 90.0, 90.0, .Move)])
+    t.rebuild(cue.CURSOR_GLIDE)
+    let s = t.at(3.0).get()?
+    assert (s.x - 0.9).abs() < 0.01 && (s.y - 0.9).abs() < 0.01
+}
+
+test "spring lags behind raw motion" {
+    let t = track([event(0.0, 0.0, 0.0, .Move), event(0.05, 100.0, 100.0, .Move)])
+    t.rebuild(cue.CURSOR_GLIDE)
+    let s = t.at(0.05).get()?
+    assert s.x < 0.9
+    assert s.vx > 0.0
+}
+
+test "weight slows response" {
+    let ev: Vec<cue.RawEvent> = [event(0.0, 0.0, 0.0, .Move), event(0.01, 100.0, 0.0, .Move)]
+    let light = track(ev)
+    let heavy = track(ev)
+    light.rebuild(cue.CursorMotion { weight: 0.5, ..cue.CURSOR_GLIDE })
+    heavy.rebuild(cue.CursorMotion { weight: 2.4, ..cue.CURSOR_GLIDE })
+    assert light.at(0.2).get()?.x > heavy.at(0.2).get()?.x
+}
+
+priv fn speed(c: cue.CursorTrack, t: f64) -> f32 fails { std.NotFound } {
+    let h = 1.0 / 480.0
+    ((c.follow_at(t + h).get()?.x - c.follow_at(t - h).get()?.x) / (2.0 * h).to_f32()).abs()
+}
+
+test "camera follow eases into a pan" {
+    let t = track([event(0.0, 10.0, 50.0, .Move), event(1.0, 10.0, 50.0, .Move), event(1.01, 90.0, 50.0, .Move)])
+    t.rebuild(cue.CURSOR_GLIDE)
+    let peak: f32 = 0.0
+    for i in 0..300 { peak = peak.max(speed(t, 1.0 + i.to_f64() / 200.0)?) }
+    assert speed(t, 1.02)? < peak * 0.35
+    assert (t.follow_at(5.0).get()?.x - 0.9).abs() < 0.01
+}
+
+test "default cursor glides without overshoot" {
+    let t = track([event(0.0, 10.0, 50.0, .Move), event(0.5, 10.0, 50.0, .Move), event(0.51, 90.0, 50.0, .Move)])
+    t.rebuild(cue.CURSOR_GLIDE)
+    let peak: f32 = 0.0
+    for i in 0..800 { peak = peak.max(t.at(0.5 + i.to_f64() / 400.0).get()?.x) }
+    assert peak <= 0.9 + 0.004
+    assert t.at(0.6).get()?.x < 0.8
+}
+
+test "import zooms agree with the editor on unsorted events" {
+    let log = std.json.decode<cue.CursorLog>("{\"events\":[{\"t\":8.0,\"x\":1,\"y\":2,\"k\":\"down\",\"b\":0},{\"t\":1.0,\"x\":3,\"y\":4,\"k\":\"move\"},{\"t\":2.0,\"x\":5,\"y\":6,\"k\":\"down\",\"b\":1},{\"t\":2.5,\"x\":7,\"y\":8,\"k\":\"up\"},{\"t\":3.0,\"x\":9,\"y\":10,\"k\":\"scroll\"}]}")?
+    let blocks = cue.cursor.recorded_blocks(log.events, 10.0, 1.8)
+    let c = track(log.events)
+    assert blocks.len() == 2
+    assert c.raw.len() == 4
+    assert blocks == c.auto_blocks(10.0, 1.8)
+}
+
+test "indexed button seeks match a full scan across seconds and long gaps" {
+    let events: Vec<cue.RawEvent> = []
+    for i in 0..60 {
+        let t = i.to_f64() / 4.0
+        events.push(event(t, 13.0, 28.0, .Down))
+        events.push(event(t + 0.1, 13.0, 28.0, .Up))
+    }
+    events.push(event(86400.0, 50.0, 90.0, .Down))
+    let c = track(events)
+    assert c.button_offsets.len() <= c.clicks.len() + 1
+    let times: Vec<f64> = []
+    for i in 0..320 { times.push((319 - i).to_f64() / 20.0) }
+    for t in [-1.0f64, 86400.0, 86401.0, 62.0] { times.push(t) }
+    for t in times {
+        let held = false
+        let down: f64 = 0.0
+        let alive: Vec<cue.Ripple> = []
+        for p in c.clicks {
+            if p.t > t { continue }
+            held = true
+            down = p.t
+            if t - p.t < 0.55 { alive.push(cue.Ripple { x: p.x, y: p.y, age: ((t - p.t) / 0.55).to_f32() }) }
+        }
+        for r in c.releases {
+            if r.t > down && r.t <= t { held = false }
+        }
+        assert c.pressed(t) == held
+        assert c.ripples(t) == alive
+    }
+}
+
+test "out of order clicks keep exact release and ripple boundaries" {
+    let t = track([event(0.9, 40.0, 20.0, .Up), event(0.5, 25.0, 30.0, .Down), event(0.2, 10.0, 20.0, .Up), event(0.0, 15.0, 20.0, .Down)])
+    assert t.pressed(0.0)
+    assert !t.pressed(0.2)
+    assert t.pressed(0.5)
+    assert t.ripples(0.5).len() == 2
+    assert t.ripples(0.55).len() == 1
+    assert !t.pressed(0.9)
+    assert t.ripples(1.1).is_empty()
+}
+
+test "pressed tracks down and up" {
+    let t = track([event(1.0, 5.0, 5.0, .Down), event(2.0, 5.0, 5.0, .Up)])
+    assert !t.pressed(0.5)
+    assert t.pressed(1.5)
+    assert !t.pressed(2.5)
+}
+
+test "nearby clicks merge into one zoom block" {
+    let t = track([event(2.0, 1.0, 1.0, .Down), event(3.0, 1.0, 1.0, .Down), event(8.0, 1.0, 1.0, .Down)])
+    let b = t.auto_blocks(10.0, 1.8)
+    assert b.len() == 2
+    assert b[0].end >= 4.5
+}
+
+test "ripples expire" {
+    let t = track([event(1.0, 50.0, 50.0, .Down)])
+    assert t.ripples(1.2).len() == 1
+    assert t.ripples(2.0).is_empty()
+}

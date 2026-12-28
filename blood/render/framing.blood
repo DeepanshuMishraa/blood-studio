@@ -1,0 +1,71 @@
+namespace render
+
+/// A zoom and pan along one canvas axis. Pan is applied before scale about the pivot.
+@derive(Copy)
+priv struct Axis {
+    pivot: f32
+    pan: f32
+    z: f32
+}
+
+priv fn pan_room(pos: f32, len: f32, lo: f32, span: f32, z: f32, pivot: f32) -> (f32, f32) {
+    ((lo + span - pivot) / z + pivot - (pos + len), (lo - pivot) / z + pivot - pos)
+}
+
+priv fn axis(lo: f32, span: f32, pos: f32, len: f32, focus: Option<f32>, place: bool, zoom: f32, amount: f32) -> Axis {
+    let z = zoom.max(1.0)
+    let pivot = lo + span / 2.0
+    let .Some(f) = focus else { return Axis { pivot, pan: 0.0, z } }
+    let (a, b) = pan_room(pos, len, lo, span, z, pivot)
+    let inside = len * z < span
+    let held = (a + b) / 2.0
+    let t = if place {
+        let u = ((f - pos) / len.max(0.000001)).clamp(0.0, 1.0)
+        let to = (lo + u * span - pivot) / z + pivot - f
+        if inside { held + (to - held) * amount.clamp(0.0, 1.0) } else { to }
+    } else if inside {
+        // Hold a narrow window in the middle until it fills the axis, or it doubles back.
+        held
+    } else {
+        pivot - f
+    }
+    Axis { pivot, pan: t.clamp(a.min(b), a.max(b)), z }
+}
+
+priv fn projected(a: Axis, x: f32) -> f32 { a.pivot + (x + a.pan - a.pivot) * a.z }
+
+priv fn backdrop_axis(a: Axis, lo: f32, span: f32) -> Axis {
+    let (x, y) = pan_room(lo, span, lo, span, a.z, a.pivot)
+    Axis { pan: a.pan.clamp(x.min(y), x.max(y)), ..a }
+}
+
+priv fn flush_edge(start: f32, len: f32, lo: f32, span: f32) -> (f32, f32) {
+    let pos = if len + 1.5 >= span { start.clamp((lo + span - len).min(lo), lo) } else { start }
+    let left = pos - lo
+    let right = lo + span - (pos + len)
+    // A flush mask needs two extra pixels to hide its antialiasing fringe.
+    if left > -1.0 && left < 2.0 && right > -1.0 && right < 2.0 { (lo - 2.0, span + 4.0) } else { (pos, len) }
+}
+
+priv fn rotate_quad(w: f64, h: f64, tilt: cue.Rotation3d) -> [(f64, f64); 4] {
+    let cx = w / 2.0
+    let cy = h / 2.0
+    let d = w.max(h) * 1.6
+    let rad = std.f64.PI / 180.0
+    let (sx, cxr) = (tilt.x.to_f64() * rad).sin_cos()
+    let (sy, cyr) = (tilt.y.to_f64() * rad).sin_cos()
+    let (sz, czr) = (tilt.z.to_f64() * rad).sin_cos()
+    let corners: [(f64, f64); 4] = [(-cx, -cy), (cx, -cy), (cx, cy), (-cx, cy)]
+    for i in 0..4 {
+        let (x, y) = corners[i]
+        let y1 = y * cxr
+        let z1 = y * sx
+        let x2 = x * cyr + z1 * sy
+        let z2 = -x * sy + z1 * cyr
+        let x3 = x2 * czr - y1 * sz
+        let y3 = x2 * sz + y1 * czr
+        let f = d / (d - z2).max(d * 0.2)
+        corners[i] = (cx + x3 * f, cy + y3 * f)
+    }
+    corners
+}

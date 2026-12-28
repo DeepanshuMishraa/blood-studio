@@ -1,0 +1,281 @@
+namespace cue.timeline_tests
+
+priv fn rec() -> cue.Project {
+    let p = cue.Project.new("t", cue.Source {
+        kind: .Recording, width: 100, height: 100, fps: 30.0, duration: 10.0, has_camera: true,
+        camera_offset: 0.0, has_system_audio: false, has_mic: true, points_w: 100.0, points_h: 100.0,
+    })
+    p.zoom.blocks = [cue.ZoomBlock.new(2.0, 6.0, 2.0, .Some(cue.V2 { x: 0.3, y: 0.3 }))]
+    p
+}
+
+priv fn frame(p: cue.Project, t: f64) -> cue.Scene { cue.timeline.scene_at(p, cue.Tracks {}, t).scene }
+
+priv fn with_cursor(p: cue.Project, events: Vec<cue.RawEvent>) -> cue.Tracks {
+    let c = cue.CursorTrack.from_events(events, p.source)
+    c.rebuild(cue.CURSOR_GLIDE)
+    cue.Tracks { cursor: .Some(move c) }
+}
+
+priv fn moving_cursor(p: cue.Project) -> cue.Tracks {
+    let ev: Vec<cue.RawEvent> = []
+    for i in 0..=40 { ev.push(cue.RawEvent { t: i.to_f64() * 0.05, x: i.to_f32() * 2.5, y: 50.0, k: .Move }) }
+    with_cursor(p, ev)
+}
+
+test "placed focus is framed in place and followed focus centred" {
+    let p = rec()
+    assert frame(p, 4.0).aim == .Place
+    p.zoom.blocks[0].focus = .None
+    let s = frame(p, 4.0)
+    assert s.focus.is_none() && s.aim == .Centre
+}
+
+test "zoom eases in and out" {
+    let p = rec()
+    assert frame(p, 1.0).zoom == 1.0
+    let mid = frame(p, 4.0)
+    assert (mid.zoom - 2.0).abs() < 0.0001
+    assert mid.focus == .Some(cue.V2 { x: 0.3, y: 0.3 })
+    let ramp = frame(p, 2.2).zoom
+    assert ramp > 1.0 && ramp < 2.0
+}
+
+test "block position and rotation apply only inside the block" {
+    let p = rec()
+    p.zoom.blocks[0].focus = .None
+    p.zoom.blocks[0].position = cue.V2 { x: 300.0, y: -120.0 }
+    p.zoom.blocks[0].rotation = cue.Rotation3d { x: 20.0, y: 25.0, z: 0.0 }
+    for outside in [0.5f64, 1.9, 6.1, 9.0] {
+        let s = frame(p, outside)
+        assert s.zoom == 1.0
+        assert s.offset == cue.V2 {}
+        assert s.rotation.is_none()
+    }
+    let mid = frame(p, 4.0)
+    assert (mid.zoom - 2.0).abs() < 0.0001
+    assert mid.offset == cue.V2 { x: 300.0, y: -120.0 }
+    assert mid.rotation == .Some(cue.Rotation3d { x: 20.0, y: 25.0, z: 0.0 })
+}
+
+test "block travels from its start keyframe to its end keyframe" {
+    let p = rec()
+    p.zoom.blocks[0].easing = .Linear
+    p.zoom.blocks[0].to = .Some(cue.Keyframe {
+        scale: 3.0, focus: .Some(cue.V2 { x: 0.7, y: 0.5 }), position: cue.V2 { x: 100.0 },
+        rotation: cue.Rotation3d { x: 0.0, y: 20.0, z: 0.0 }, fold: .None, lid: .None,
+    })
+    let b = p.zoom.blocks[0]
+    assert cue.timeline.keyframe_time(b, .Start) == 2.8
+    assert cue.timeline.keyframe_time(b, .End) == 5.2
+    let a = frame(p, 2.8)
+    assert (a.zoom - 2.0).abs() < 0.0001
+    assert a.focus == .Some(cue.V2 { x: 0.3, y: 0.3 })
+    let mid = frame(p, 4.0)
+    assert (mid.zoom - 2.5).abs() < 0.0001
+    assert mid.offset == cue.V2 { x: 50.0 }
+    let z = frame(p, 5.2)
+    assert (z.zoom - 3.0).abs() < 0.0001
+    let f = z.focus.get()?
+    assert (f.x - 0.7).abs() < 0.00001 && (f.y - 0.5).abs() < 0.00001
+    assert z.rotation.get()?.y == 20.0
+    assert frame(p, 6.5).zoom == 1.0
+}
+
+test "end keyframe that follows the cursor glides toward it" {
+    let p = rec()
+    p.zoom.blocks[0].easing = .Linear
+    p.zoom.blocks[0].focus = .Some(cue.V2 { x: 0.0, y: 0.5 })
+    p.zoom.blocks[0].edit_keyframe(.End) { mut k => k.focus = .None }
+    let t = with_cursor(p, [cue.RawEvent { t: 0.0, x: 100.0, y: 50.0, k: .Move }])
+    assert cue.timeline.scene_at(p, t, 2.8).scene.focus.get()?.x < 0.05
+    let mid = cue.timeline.scene_at(p, t, 4.0).scene.focus.get()?.x
+    assert mid > 0.4 && mid < 0.6
+    assert cue.timeline.scene_at(p, t, 5.2).scene.focus.get()?.x > 0.95
+}
+
+test "short block reaches its full values" {
+    let p = rec()
+    p.zoom.blocks[0].start = 1.0
+    p.zoom.blocks[0].end = 2.0
+    assert (frame(p, 1.5).zoom - 2.0).abs() < 0.0001
+}
+
+test "spring easing overshoots then settles on the value" {
+    let p = rec()
+    p.zoom.blocks[0].easing = .Bouncy
+    let peak: f32 = 0.0
+    for i in 0..80 { peak = peak.max(frame(p, 2.0 + i.to_f64() * 0.01).zoom) }
+    assert peak > 2.05
+    assert (frame(p, 4.0).zoom - 2.0).abs() < 0.0001
+    assert frame(p, 6.5).zoom == 1.0
+}
+
+test "linear easing is halfway halfway through the ramp" {
+    let p = rec()
+    p.zoom.blocks[0].easing = .Linear
+    assert (frame(p, 2.4).zoom - 2.0f32.sqrt()).abs() < 0.001
+}
+
+test "zoom in and out move at the same pace" {
+    let p = rec()
+    p.zoom.blocks[0].easing = .Linear
+    let into = frame(p, 2.2).zoom / frame(p, 2.1).zoom
+    let out = frame(p, 5.8).zoom / frame(p, 5.9).zoom
+    assert (into - out).abs() < 0.0001
+    let early = frame(p, 2.1).zoom / frame(p, 2.0).zoom
+    let late = frame(p, 2.7).zoom / frame(p, 2.6).zoom
+    assert (early - late).abs() < 0.0001
+}
+
+test "disabled block is not applied" {
+    let p = rec()
+    p.zoom.blocks[0].disabled = true
+    assert frame(p, 4.0).zoom == 1.0
+}
+
+test "zoom none ignores blocks" {
+    let p = rec()
+    p.zoom.mode = .None
+    assert frame(p, 4.0).zoom == 1.0
+}
+
+test "camera hides during silence" {
+    let p = rec()
+    p.camera.hide_during_silence = true
+    let t = cue.Tracks { silence: [cue.Span { start: 3.0, end: 5.0 }] }
+    assert cue.timeline.scene_at(p, t, 1.0).scene.camera_visible
+    assert !cue.timeline.scene_at(p, t, 4.0).scene.camera_visible
+}
+
+test "camera clip overrides layout" {
+    let p = rec()
+    p.camera.clips.push(cue.CameraClip { start: 2.0, end: 3.0, layout: .Fullscreen, variant: 0, look: .None })
+    assert frame(p, 2.5).camera_layout == .Fullscreen
+    assert frame(p, 5.0).camera_layout == .Default
+}
+
+test "camera layer look applies to its span only" {
+    let p = rec()
+    let look = p.camera.look()
+    look.size = 70.0
+    look.anchor = cue.Anchor { x: 0.0, y: 0.0 }
+    p.camera.clips.push(cue.CameraClip { start: 2.0, end: 3.0, layout: .Default, variant: 0, look: .Some(look) })
+    let hidden = cue.CameraLook { visible: false, ..p.camera.look() }
+    p.camera.clips.push(cue.CameraClip { start: 6.0, end: 7.0, layout: .Default, variant: 0, look: .Some(hidden) })
+    let inside = frame(p, 2.5)
+    assert inside.camera_look.size == 70.0 && inside.camera_look.anchor == cue.Anchor { x: 0.0, y: 0.0 }
+    assert frame(p, 4.0).camera_look == p.camera.look()
+    assert !frame(p, 6.5).camera_visible
+    assert frame(p, 8.0).camera_visible
+}
+
+test "editing a layer look starts from the video and leaves it alone" {
+    let p = rec()
+    p.camera.size = 33.0
+    p.camera.clips.push(cue.CameraClip { start: 2.0, end: 3.0, layout: .Default, variant: 0, look: .None })
+    p.camera.edit_look(.Some(0)) { mut l => l.roundness = 5.0 }
+    let look = p.camera.clips[0].look.get()?
+    assert look.size == 33.0 && look.roundness == 5.0
+    assert p.camera.roundness == 40.0
+    p.camera.edit_look(.None) { mut l => l.size = 999.0 }
+    assert p.camera.size == 90.0
+}
+
+test "camera clip carries its own variant" {
+    let p = rec()
+    p.camera.layout = .SplitScreen
+    p.camera.layout_variant = 3
+    p.camera.clips.push(cue.CameraClip { start: 2.0, end: 3.0, layout: .ShortForm, variant: 1, look: .None })
+    let inside = frame(p, 2.5)
+    assert inside.camera_layout == .ShortForm && inside.camera_variant == 1
+    let outside = frame(p, 5.0)
+    assert outside.camera_layout == .SplitScreen && outside.camera_variant == 3
+}
+
+priv fn hinge_cycle(p: cue.Project) -> bool fails { std.NotFound } {
+    let opening = cue.timeline.device_fold(p, 2.6).get()?
+    let closing = cue.timeline.device_fold(p, 7.5).get()?
+    cue.timeline.device_fold(p, 1.0) == .Some(1.0) && opening > 0.0 && opening < 1.0 &&
+        cue.timeline.device_fold(p, 5.0) == .Some(0.0) && closing > 0.0 && closing < 1.0 &&
+        cue.timeline.device_fold(p, 9.0) == .Some(1.0)
+}
+
+test "duo effect unfolds at start and folds at end" {
+    let p = rec()
+    p.appearance.device = .Some(.IPhoneDuo(.Folded))
+    p.zoom.mode = .Manual
+    let b = cue.ZoomBlock.new(2.0, 8.0, 1.0, .None)
+    b.fold = .Some(.Open)
+    b.edit_keyframe(.End) { mut k => k.fold = .Some(.Folded) }
+    p.zoom.blocks.push(b)
+    assert hinge_cycle(p)?
+    p.appearance.device = .Some(.IPhone18ProMax)
+    assert cue.timeline.device_fold(p, 5.0).is_none()
+}
+
+test "MacBook effect opens at the start and closes at the end" {
+    let p = rec()
+    p.appearance.device = .Some(.MacBookPro14M4(.Closed))
+    p.zoom.mode = .Manual
+    let b = cue.ZoomBlock.new(2.0, 8.0, 1.0, .None)
+    b.lid = .Some(.Open)
+    b.edit_keyframe(.End) { mut k => k.lid = .Some(.Closed) }
+    p.zoom.blocks.push(b)
+    assert hinge_cycle(p)?
+}
+
+test "motion blur samples the path around the frame" {
+    let p = rec()
+    let t = moving_cursor(p)
+    let c = cue.timeline.scene_at(p, t, 1.0).scene.cursor.get()?
+    assert c.blur.len() >= 2
+    let first = c.blur[0]
+    let last = c.blur[c.blur.len() - 1]
+    assert first.x < last.x
+    assert first.x <= c.x && c.x <= last.x
+}
+
+test "motion blur off draws a sharp cursor" {
+    let p = rec()
+    p.cursor.motion_blur = false
+    let t = moving_cursor(p)
+    assert cue.timeline.scene_at(p, t, 1.0).scene.cursor.get()?.blur.is_empty()
+}
+
+test "zoom glides across a deleted span" {
+    let p = rec()
+    p.zoom.blocks[0].start = 4.0
+    p.zoom.blocks[0].end = 8.0
+    assert p.split_at(3.0) && p.split_at(6.0) && p.remove_segment(1)
+    assert frame(p, 2.5).zoom == 1.0
+    assert (frame(p, 3.5).zoom - 2.0).abs() < 0.0001
+    let at_cut = frame(p, 3.0).zoom
+    assert at_cut > 1.3 && at_cut < 1.7
+    for i in 0..60 {
+        let o = 2.5 + i.to_f64() / 60.0
+        assert (frame(p, o + 1.0 / 60.0).zoom - frame(p, o).zoom).abs() < 0.15
+    }
+}
+
+test "cursor glides across a deleted span" {
+    let p = rec()
+    p.zoom.mode = .None
+    assert p.split_at(0.6) && p.split_at(1.6) && p.remove_segment(1)
+    let t = moving_cursor(p)
+    let .Some(c) = t.cursor_view() else { assert false; return }
+    let raw_jump = (c.at(1.6).get()?.x - c.at(0.6).get()?.x).abs()
+    for i in 0..36 {
+        let o = 0.3 + i.to_f64() / 60.0
+        let x = cue.timeline.scene_at(p, t, o).scene.cursor.get()?.x
+        let next = cue.timeline.scene_at(p, t, o + 1.0 / 60.0).scene.cursor.get()?.x
+        assert (next - x).abs() < raw_jump / 4.0
+    }
+}
+
+test "hidden cursor segment drops cursor" {
+    let p = rec()
+    p.segments[0].hide_cursor = true
+    let t = with_cursor(p, [cue.RawEvent { t: 0.0, x: 10.0, y: 10.0, k: .Move }])
+    assert cue.timeline.scene_at(p, t, 1.0).scene.cursor.is_none()
+}

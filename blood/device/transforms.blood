@@ -1,0 +1,98 @@
+namespace device.glb
+
+@derive(Copy)
+pub struct Trs { pub t: math.Vec3, pub r: math.Quat, pub s: math.Vec3 }
+
+/// Keep glam's evaluation order: poses share fixed-point triangle edges with the old renderer.
+pub fn Trs.matrix(trs: Trs) -> math.Mat4 {
+    let q = trs.r
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    math.Mat4.from_cols(
+        math.Vec4.new(1.0 - (yy + zz), xy + wz, xz - wy, 0.0).scale(trs.s.x),
+        math.Vec4.new(xy - wz, 1.0 - (xx + zz), yz + wx, 0.0).scale(trs.s.y),
+        math.Vec4.new(xz + wy, yz - wx, 1.0 - (xx + yy), 0.0).scale(trs.s.z),
+        trs.t.extend(1.0),
+    )
+}
+
+pub fn normal(v: math.Vec3) -> math.Vec3 {
+    let inv = 1.0 / v.length()
+    if inv.is_finite() && inv > 0.0 { v.scale(inv) } else { math.Vec3.ZERO }
+}
+
+pub fn unit_quat(v: math.Vec4) -> math.Quat {
+    let d = ((v.x * v.x + v.z * v.z) + (v.y * v.y + v.w * v.w)).sqrt()
+    math.Quat.from_xyzw(v.x / d, v.y / d, v.z / d, v.w / d)
+}
+
+priv fn rotation_axes(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Quat {
+    if z.z <= 0.0 {
+        let diff = y.y - x.x
+        if diff <= 0.0 {
+            let f = 1.0 - z.z - diff
+            let k = 0.5 / f.sqrt()
+            return math.Quat.from_xyzw(f * k, (x.y + y.x) * k, (x.z + z.x) * k, (y.z - z.y) * k)
+        }
+        let f = 1.0 - z.z + diff
+        let k = 0.5 / f.sqrt()
+        return math.Quat.from_xyzw((x.y + y.x) * k, f * k, (y.z + z.y) * k, (z.x - x.z) * k)
+    }
+    let sum = y.y + x.x
+    if sum <= 0.0 {
+        let f = 1.0 + z.z - sum
+        let k = 0.5 / f.sqrt()
+        return math.Quat.from_xyzw((x.z + z.x) * k, (y.z + z.y) * k, f * k, (x.y - y.x) * k)
+    }
+    let f = 1.0 + z.z + sum
+    let k = 0.5 / f.sqrt()
+    math.Quat.from_xyzw((y.z - z.y) * k, (z.x - x.z) * k, (x.y - y.x) * k, f * k)
+}
+
+priv fn from_matrix(m: math.Mat4) -> Trs {
+    let x = m.x_axis.truncate()
+    let y = m.y_axis.truncate()
+    let z = m.z_axis.truncate()
+    let s = math.Vec3.new(x.length() * x.dot(y.cross(z)).signum(), y.length(), z.length())
+    let r = rotation_axes(x.scale(1.0 / s.x), y.scale(1.0 / s.y), z.scale(1.0 / s.z))
+    Trs { t: m.w_axis.truncate(), r, s }
+}
+
+priv fn column(v: [f32], i: u64) -> math.Vec4 {
+    math.Vec4.new(v[i], v[i + 1], v[i + 2], v[i + 3])
+}
+
+priv fn matrix_at(v: [f32], i: u64) -> math.Mat4 {
+    math.Mat4.from_cols(column(v, i), column(v, i + 4), column(v, i + 8), column(v, i + 12))
+}
+
+priv fn local(n: JNode) -> Trs fails { GlbError } {
+    if n.matrix is .Some(m) {
+        if m.len() != 16 { fail .Json("expected a 4 by 4 matrix") }
+        return from_matrix(matrix_at(m, 0))
+    }
+    let trs = Trs { t: math.Vec3.ZERO, r: math.Quat.IDENTITY, s: math.Vec3.ONE }
+    if n.translation is .Some(t) {
+        if t.len() != 3 { fail .Json("expected a translation vector") }
+        trs.t = math.Vec3.new(t[0], t[1], t[2])
+    }
+    if n.rotation is .Some(q) {
+        if q.len() != 4 { fail .Json("expected a quaternion") }
+        trs.r = unit_quat(column(q, 0))
+    }
+    if n.scale is .Some(s) {
+        if s.len() != 3 { fail .Json("expected a scale vector") }
+        trs.s = math.Vec3.new(s[0], s[1], s[2])
+    }
+    trs
+}

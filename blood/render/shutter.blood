@@ -1,0 +1,36 @@
+namespace render
+
+priv const MAX_BLUR_SAMPLES: u64 = 96
+
+/// Poses are in canvas pixels. Resample by distance, including the arc swept by lean,
+/// so slow sections don't use up the fast flick's samples.
+priv fn blur_samples(pts: [(f32, f32, f32)], sprite_px: f32) -> Vec<(f32, f32, f32)> {
+    if pts.len() < 2 { return [] }
+    let seg = Vec.with_capacity<f32>(pts.len() - 1)
+    let travel: f32 = 0.0
+    for i in 1..pts.len() {
+        let dx = pts[i].0 - pts[i - 1].0
+        let dy = pts[i].1 - pts[i - 1].1
+        let arc = (pts[i].2 - pts[i - 1].2).abs() * (std.f32.PI / 180.0) * sprite_px
+        let len = (dx * dx + dy * dy).sqrt() + arc
+        seg.push(len)
+        travel += len
+    }
+    if travel < 0.75 { return [] }
+    let n = std.num.clamp(travel.ceil().to_u64().saturating_add(1), 2, MAX_BLUR_SAMPLES)
+    let poses = Vec.with_capacity<(f32, f32, f32)>(n)
+    let j: u64 = 0
+    let walked: f32 = 0.0
+    for i in 0..n {
+        let s = travel * i.to_f32() / (n - 1).to_f32()
+        while j + 1 < seg.len() && walked + seg[j] < s {
+            walked += seg[j]
+            j += 1
+        }
+        let f: f32 = if seg[j] > 0.0 { ((s - walked) / seg[j]).clamp(0.0, 1.0) } else { 0.0 }
+        let a = pts[j]
+        let b = pts[j + 1]
+        poses.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f))
+    }
+    poses
+}

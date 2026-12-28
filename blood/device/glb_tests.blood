@@ -1,0 +1,39 @@
+namespace device.glb
+
+test "GLB rejects truncated chunks and references outside the file" {
+    assert (try parse(b"wrong")).err() is .Some(GlbError.NotGlb)
+    assert (try parse(b"glTF\x02\0\0\0\0\0\0\0\x40\0\0\0JSON")).err() is .Some(GlbError.Corrupt(_))
+    let bytes: Vec<u8> = b"glTF\x02\0\0\0\0\0\0\0\x02\0\0\0JSON{}"
+    assert parse(bytes)?.nodes.is_empty()
+    let text = r#"{"scenes":[{"nodes":[4]}]}"#
+    bytes.truncate(20)
+    bytes.put_u32_le(12, text.len().to_u32())
+    bytes.append_move(std.bytes.of_str(text))
+    assert (try parse(bytes)).err() is .Some(GlbError.Corrupt("scene root"))
+}
+
+test "bundled assets have indexed triangles, materials and embedded RGBA textures" {
+    provide { std.sys.Host } {
+        for k in device.KINDS {
+            let b = std.sys.Fs.read(std.path.join("assets", k.file()))?
+            let m = parse(b) catch { e => {
+                std.sys.Stdio.eprintln("${k.name()}: ${e.message()}")
+                fail e
+            } }
+            assert !m.roots.is_empty()
+            assert !m.materials.is_empty()
+            assert !m.textures.is_empty()
+            for t in m.textures { assert t.rgba.len() == t.w.to_u64() * t.h.to_u64() * 4 }
+            for mesh in m.meshes {
+                for p in mesh.prims {
+                    assert !p.idx.is_empty() && p.idx.len() % 3 == 0
+                    assert p.pos.len() == p.nrm.len() && p.pos.len() == p.uv.len()
+                }
+            }
+            if k is .IPhoneDuo {
+                assert !m.skins.is_empty()
+                assert m.animation.is_some()
+            }
+        }
+    }
+}

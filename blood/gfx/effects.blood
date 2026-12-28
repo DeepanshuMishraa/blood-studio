@@ -1,0 +1,101 @@
+namespace gfx
+
+pub fn blur(mut pm: Pixmap, radius: f32) { blur_passes(mut pm, radius, 3) }
+
+pub fn blur_passes(mut pm: Pixmap, radius: f32, passes: u64) {
+    let r = std.num.min(radius.round().to_u64(), 4_000_000)
+    if r == 0 || passes == 0 { return }
+    let w = pm.w.to_u64()
+    let h = pm.h.to_u64()
+    let b = Vec.filled<u8>(pm.px.len(), 0)
+    let scratch = Vec.filled<u8>(std.num.max(w, h) * 4, 0)
+    let tmp = scratch.view_of_mut()
+    let d = pm.px.view_of_mut()
+    let other = b.view_of_mut()
+    box_rows(mut d, w, r, passes, mut tmp)
+    transpose(d, mut other, w, h)
+    box_rows(mut other, h, r, passes, mut tmp)
+    transpose(other, mut d, h, w)
+}
+
+priv fn transpose(src: [u8], mut dst: [u8], w: u64, h: u64) {
+    let top: u64 = 0
+    while top < h {
+        let stop = std.num.min(top + 32, h)
+        for x in 0..w {
+            for y in top..stop {
+                let word = std.bytes.load_u32_le(src, (y * w + x) * 4)
+                std.bytes.store_u32_le_slice(mut dst, (x * h + y) * 4, word)
+            }
+        }
+        top = stop
+    }
+}
+
+@overflow(wrap)
+priv fn box_rows(mut data: [u8], w: u64, r: u64, passes: u64, mut scratch: [u8]) {
+    let win = std.simd.i32x4.splat((2 * r + 1).to_i32())
+    let stride = w * 4
+    for row in 0..data.len() / stride {
+        let base = row * stride
+        for _ in 0..passes {
+            let _ = std.slice.copy_bytes(mut scratch, data[base..base + stride])
+            let sum = image.expand4(scratch, 0) * std.simd.i32x4.splat(r.to_i32())
+            for i in 0..std.num.min(r + 1, w) { sum += image.expand4(scratch, i * 4) }
+            if r + 1 > w { sum += image.expand4(scratch, stride - 4) * std.simd.i32x4.splat((r + 1 - w).to_i32()) }
+            for i in 0..w {
+                put_pixel(mut data, base + i * 4, sum / win)
+                let add = std.num.min(i + r + 1, w - 1)
+                let sub = if i > r { i - r } else { 0 }
+                sum += image.expand4(scratch, add * 4) - image.expand4(scratch, sub * 4)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn add_noise(mut pm: Pixmap, amount: f32) {
+    if amount <= 0.0 { return }
+    let strength = amount / 100.0 * 40.0
+    let w = pm.w.to_u64()
+    for y in 0..pm.h.to_u64() {
+        for x in 0..w {
+            let n = (x.to_u32() * 374_761_393) ^ (y.to_u32() * 668_265_263)
+            n = (n ^ (n >> 13)) * 1_274_126_177
+            let delta = (((n ^ (n >> 16)) & 255).to_f32() / 255.0 - 0.5) * strength
+            let i = (y * w + x) * 4
+            let a = pm.px[i + 3].to_f32()
+            for k in 0..3 { pm.px[i + k] = (pm.px[i + k].to_f32() + delta).clamp(0.0, a).to_u8() }
+        }
+    }
+}
+
+pub fn pixelate(mut pm: Pixmap, r: R, cell: u64) {
+    let (x0, x1) = span(r.x, r.w, pm.w)
+    let (y0, y1) = span(r.y, r.h, pm.h)
+    let side = std.num.clamp(cell, 2, image.MAX_RASTER_PIXELS)
+    let w = pm.w.to_u64()
+    let cy = y0
+    while cy < y1 {
+        let ey = std.num.min(cy + side, y1)
+        let cx = x0
+        while cx < x1 {
+            let ex = std.num.min(cx + side, x1)
+            let n = (ex - cx) * (ey - cy)
+            let acc: [u64; 4] = [0; 4]
+            for y in cy..ey {
+                for x in cx..ex {
+                    let i = (y * w + x) * 4
+                    for k in 0..4 { acc[k] += pm.px[i + k].to_u64() }
+                }
+            }
+            let c = Color.from_rgba8((acc[0] / n).to_u8(), (acc[1] / n).to_u8(), (acc[2] / n).to_u8(), (acc[3] / n).to_u8())
+            for y in cy..ey {
+                let row = pm.px.slice_mut((y * w + cx) * 4, (y * w + ex) * 4)
+                fill_pixels(mut row, c)
+            }
+            cx = ex
+        }
+        cy = ey
+    }
+}

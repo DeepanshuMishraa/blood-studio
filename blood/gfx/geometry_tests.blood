@@ -1,0 +1,63 @@
+namespace gfx
+
+priv fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+}
+
+test "rounded_rect_point_walks_the_outline_clockwise" {
+    let r = R.new(0.0, 0.0, 100.0, 60.0)
+    assert near(rounded_rect_point(r, 0.0, 0.0), (0.0, 0.0))
+    assert near(rounded_rect_point(r, 0.0, 50.0 / 320.0), (50.0, 0.0))
+    assert near(rounded_rect_point(r, 0.0, 130.0 / 320.0), (100.0, 30.0))
+    assert near(rounded_rect_point(r, 0.0, 1.0), (0.0, 0.0))
+    for i in 0..200 {
+        let (x, y) = rounded_rect_point(r, 20.0, i.to_f32() / 200.0)
+        let on_edge = x.abs() < 0.01 || (x - 100.0).abs() < 0.01 || y.abs() < 0.01 || (y - 60.0).abs() < 0.01
+        let on_arc = false
+        for cx in [20.0f32, 80.0f32] {
+            for cy in [20.0f32, 40.0f32] {
+                let d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt()
+                if d - 20.0 < 0.01 && d > 19.99 { on_arc = true }
+            }
+        }
+        assert on_edge || on_arc
+    }
+}
+
+test "fit_keeps_aspect_and_centres" {
+    let r = R.new(0.0, 0.0, 200.0, 100.0).fit(1.0)
+    assert r.w == 100.0 && r.h == 100.0
+    assert r.x == 50.0
+}
+
+test "cover_fills_target" {
+    let r = R.new(0.0, 0.0, 200.0, 100.0).cover(1.0)
+    assert r.w == 200.0 && r.h == 200.0
+}
+
+test "homography_identity" {
+    let q: [(f64, f64); 4] = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+    let h = homography(q, q) ?? H { rows: [[0.0; 3]; 3] }
+    let (x, y) = apply(h, 3.0, 4.0)
+    assert (x - 3.0).abs() < 0.000001 && (y - 4.0).abs() < 0.000001
+}
+
+test "blur_preserves_flat_colour" {
+    let pm = Pixmap.new(16, 16) ?? Pixmap { w: 0, h: 0, px: [] }
+    pm.fill(Color.from_rgba8(100, 120, 140, 255))
+    blur(mut pm, 3.0)
+    let p = pm.pixel(8, 8) ?? Color.TRANSPARENT
+    assert (p.r.to_i32() - 100).abs() <= 2
+}
+
+test "identity sampling affine and projective" {
+    let pm = Pixmap.new(8, 5) ?? Pixmap { w: 0, h: 0, px: [] }
+    pm.fill(Color.WHITE)
+    add_noise(mut pm, 100.0)
+    assert scaled(pm, 8, 5) == .Some(pm.clone())
+    let q: [(f64, f64); 4] = [(0.0, 0.0), (8.0, 0.0), (8.0, 5.0), (0.0, 5.0)]
+    assert warp_to_quad(pm, q) == .Some(pm.clone())
+    let dst = Pixmap.new(8, 5) ?? Pixmap { w: 0, h: 0, px: [] }
+    blit_scaled(mut dst, pm, R.new(0.0, 0.0, 8.0, 5.0), (1.0, 1.0), (0.0, 0.0), .None, .None)
+    assert pm == dst
+}
