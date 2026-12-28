@@ -1,0 +1,103 @@
+namespace editorui
+
+pub const CURSORS: [str; 3] = ["Arrow", "CircleCursor", "WedgeCursor"]
+pub const CLICKS: [str; 3] = ["Click-sound-image-MX", "Click-sound-image-Magic-Mouse", "Click-sound-image-Trackpad"]
+pub const LAYOUTS: [str; 5] = ["Layout-Default", "Layout-Fullscreen", "Layout-Presenter", "Layout-Short-form_", "Layout-Split_Screen"]
+pub const PLACEMENT: [str; 2] = ["Shadow-Overlay", "Shadow-Underlay"]
+
+fn expanded(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, title: str) -> bool {
+    let name = "${s.panel}-$title"
+    let open = !s.collapsed.contains(name)
+    v.row("section-$name", ui.Box { h: .Fixed(28.0), align: .Center, justify: .SpaceBetween }) { v =>
+        v.on_click(.Disclosure(name.clone()))
+        v.text("title", title, type_of(mut v, hue(skin.text, 1.0), 13.0, typeface.SEMIBOLD))
+        pictogram(s, mut v, if open { "chevron-down" } else { "chevron-right" }, false, 12.0)
+    }
+    open
+}
+
+fn tile_style(skin: widgets.Palette, on: bool) -> ui.Style {
+    ui.Style { radius: 10.0, border_w: 2.0, border: .Some(hue(skin.signal, if on { 1.0 } else { 0.0 })),
+        bg: .Some(hue(skin.key, 1.0)), clip_children: true, animate: true }
+}
+
+priv fn picture_tile(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, asset: str, label: str, on: bool,
+    move action: Msg, side: f32, height: f32 = 58.0) {
+    v.stack(asset, ui.Box { w: .Fixed(74.0), h: .Fixed(height), style: v.style(tile_style(skin, on)) }) { v =>
+        v.row("art", ui.Box { align: .Center, justify: .Center, h: .Fill }) { v =>
+            if s.art.lookup(asset) is .Some(id) && !id.is_none() {
+                v.image("image", ui.Size { w: side, h: side }, id)
+            } else {
+                v.text("fallback", label, type_of(mut v, hue(skin.muted, 1.0), 10.5, typeface.MEDIUM))
+            }
+        }
+        hit(mut v, "choose", label, 9.0, move action)
+    }
+}
+
+fn cursor_tiles(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
+    let shapes = [cue.CursorShape.Pointer, cue.CursorShape.Circle, cue.CursorShape.Wedge]
+    note(skin, mut v, "Style")
+    v.row("cursor-styles", ui.Box { gap: 8.0 }) { v =>
+        for i in 0..3 {
+            let shape = shapes[i]
+            let name = match shape { .Pointer => "Pointer", .Circle => "Circle", .Wedge => "Wedge" }
+            picture_tile(skin, s, mut v, CURSORS[i], name, s.project.cursor.style == shape, .Look(.Cursor(shape)), 36.0)
+        }
+    }
+}
+
+fn click_tiles(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, selected: cue.ClickSound) {
+    let sounds = [cue.ClickSound.Mx, cue.ClickSound.Magic, cue.ClickSound.Plain]
+    v.row("click-sounds", ui.Box { gap: 8.0 }) { v =>
+        for i in 0..3 {
+            let sound = sounds[i]
+            let name = match sound { .Mx => "MX Master 4", .Magic => "Magic Mouse", .Plain => "Trackpad" }
+            picture_tile(skin, s, mut v, CLICKS[i], name, sound == selected, .Look(.Click(sound)), 50.0)
+        }
+    }
+}
+
+fn layout_tiles(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, selected: cue.CameraLayout) {
+    for row in 0..2 {
+        v.row_at("camera-layouts", row, ui.Box { gap: 8.0 }) { v =>
+            for i in row * 3..std.num.min(row * 3 + 3, 5) {
+                let layout = cue.CAMERA_LAYOUT_ALL[i]
+                let name = match layout {
+                    .Default => "Default", .Fullscreen => "Fullscreen", .Presenter => "Presenter",
+                    .ShortForm => "Short-form", .SplitScreen => "Split Screen"
+                }
+                picture_tile(skin, s, mut v, LAYOUTS[i], name, layout == selected, .Layout(layout), 68.0, 74.0)
+            }
+        }
+    }
+}
+
+fn browser_tiles(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
+    for row in 0..3 {
+        v.row_at("browser", row, ui.Box { gap: 8.0 }) { v =>
+            for i in row * 3..std.num.min(row * 3 + 3, cue.BROWSER_CHROME_ALL.len()) {
+                let style = cue.BROWSER_CHROME_ALL[i]
+                let label = match style {
+                    .None => "None", .Light => "Light", .Dark => "Dark", .Minimal => "Minimal",
+                    .Tabs => "Tabs", .Compact => "Compact", .Plain => "Plain", .Slate => "Slate"
+                }
+                let on = s.project.appearance.browser.chrome == style
+                v.stack_ix(i, ui.Box { w: .Fixed(74.0), h: .Fixed(50.0), style: v.style(tile_style(skin, on)) }) { v =>
+                    if style is .None {
+                        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => pictogram(s, mut v, "eye", on, 16.0) }
+                    } else {
+                        let dark = style is .Dark | .Slate
+                        v.col("inset", ui.Box { h: .Fill, pad: ui.Insets.all(6.0) }) { v =>
+                            v.col("glyph", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, clip_children: true }) }) { v =>
+                                v.rect("bar", ui.Box { h: .Fixed(11.0), style: v.style(ui.Style { bg: .Some(hue(if dark { 0x3b3b40 } else { 0xe5e5e7 }, 1.0)) }) })
+                                v.rect("body", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(if dark { 0x1f1f23 } else { 0xf4f4f5 }, 1.0)) }) })
+                            }
+                        }
+                    }
+                    hit(mut v, "choose", label, 9.0, .Chrome(style))
+                }
+            }
+        }
+    }
+}

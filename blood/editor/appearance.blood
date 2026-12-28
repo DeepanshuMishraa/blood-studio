@@ -280,7 +280,6 @@ fn layout_panel(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32) {
 
 fn device_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     let d = s.project.appearance.device
-    note(skin, mut v, "Device")
     pill(skin, mut v, "none", "None", d is .None, .Look(.Device(.None)))
     pill(skin, mut v, "iphone", "iPhone 18 Pro Max", d is .Some(.IPhone18ProMax), .Look(.Device(.Some(.IPhone18ProMax))))
     pill(skin, mut v, "galaxy", "Galaxy S26 Ultra", d is .Some(.GalaxyS26Ultra), .Look(.Device(.Some(.GalaxyS26Ultra))))
@@ -313,30 +312,40 @@ fn hinge(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
 
 fn shadow_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32) {
     let shadow = s.project.appearance.scene_shadow
-    note(skin, mut v, "Scene shadows")
-    let tile = (w - 24.0) / 5.0
+    let tile = (w - 32.0) / 5.0
     for row in 0..3 {
-        v.row_at("shadows", row, ui.Box { gap: 6.0 }) { v =>
+        v.row_at("shadows", row, ui.Box { gap: 8.0 }) { v =>
             for j in 0..5 {
                 let i = row * 5 + j
-                if i == 0 { pill(skin, mut v, "none", "Off", shadow is .None, .Look(.Shadow(.None))) }
-                else {
-                    let msg = Msg.Look(.Shadow(.Some((i - 1).to_u8())))
-                    if i <= s.shadows.len() && !s.shadows[i - 1].is_none() {
-                        v.stack_ix(i, ui.Box { w: .Fixed(tile), h: .Fixed(tile) }) { v =>
-                            v.image("thumbnail", ui.Size { w: tile, h: tile }, s.shadows[i - 1])
-                            hit(mut v, "pick", "Shadow ${i}", 8.0, msg.clone())
-                        }
-                    } else {
-                        let chosen = if shadow is .Some(sh) { sh.pattern.to_u64() == i - 1 } else { false }
-                        pill(skin, mut v, "${i}", "${i}", chosen, move msg)
+                let choice: Option<u8> = if i == 0 { .None } else { .Some((i - 1).to_u8()) }
+                let chosen = if shadow is .Some(sh) { choice == .Some(sh.pattern) } else { i == 0 }
+                v.stack_ix(i, ui.Box { w: .Fixed(tile), h: .Fixed(58.0), style: v.style(tile_style(skin, chosen)) }) { v =>
+                    if i == 0 {
+                        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => pictogram(s, mut v, "ban", false, 16.0) }
+                    } else if i <= s.shadows.len() && !s.shadows[i - 1].is_none() {
+                        v.image("thumbnail", ui.Size { w: tile, h: 58.0 }, s.shadows[i - 1])
                     }
+                    hit(mut v, "pick", if i == 0 { "None" } else { "Shadow $i" }, 9.0, .Look(.Shadow(choice)))
                 }
             }
         }
     }
     if shadow is .Some(sh) {
-        flip(skin, mut v, if sh.overlay { "Overlay" } else { "Underlay" }, sh.overlay, .Look(.Overlay))
+        v.row("placement", ui.Box { gap: 8.0 }) { v =>
+            for i in 0..2 {
+                let on = sh.overlay == (i == 0)
+                let label = if i == 0 { "Overlay" } else { "Underlay" }
+                v.col_ix(i, ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { v =>
+                    v.stack("tile", ui.Box { h: .Fixed(78.0), style: v.style(tile_style(skin, on)) }) { v =>
+                        if s.art.lookup(PLACEMENT[i]) is .Some(id) && !id.is_none() {
+                            v.image("art", ui.Size { w: (w - 8.0) / 2.0, h: 78.0 }, id)
+                        }
+                        if !on { hit(mut v, "change", label, 9.0, .Look(.Overlay)) }
+                    }
+                    note(skin, mut v, label)
+                }
+            }
+        }
         sliders(skin, s, mut v, [Param.SceneShadowOpacity], w)
     }
 }

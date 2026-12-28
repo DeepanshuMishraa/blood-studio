@@ -69,8 +69,23 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
             let _ = r.with_window(.Project(d.id)) { w => w.release_image(d.model.crop_image) }
             d.model.crop_image = ui.ImageId.none()
         }
-        if !d.model.playing && d.model.drawer && d.model.panel is .Background | .Camera {
-            inspector_thumbnail(mut r, mut d, assets)
+        if !d.model.playing && d.model.drawer {
+            match d.model.panel {
+                .Camera => {
+                    load_art(mut r, mut d, assets, editorui.LAYOUTS, true)
+                    inspector_thumbnail(mut r, mut d, assets)
+                }
+                .Cursor => {
+                    load_art(mut r, mut d, assets, editorui.CURSORS, false)
+                    if d.model.project.cursor.click_sound.is_some() { load_art(mut r, mut d, assets, editorui.CLICKS, true) }
+                }
+                .Background => inspector_thumbnail(mut r, mut d, assets)
+                .Window => {
+                    load_art(mut r, mut d, assets, editorui.PLACEMENT, false)
+                    inspector_thumbnail(mut r, mut d, assets)
+                }
+                _ => ()
+            }
         }
     }
 }
@@ -91,10 +106,11 @@ priv fn load_tracks(mut d: Document) needs { std.sys.Fs, std.sys.Process, std.sy
 priv fn inspector_thumbnail(mut r: ui.app.Runner<Window, Msg>, mut d: Document, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs } {
     let n = d.model.shadows.len()
     let i = d.model.wallpapers.len()
-    let wallpaper = d.model.project.appearance.background.fill is .Wallpaper(_) || d.model.project.camera.removal.replacement is .Wallpaper(_)
+    let wallpaper = (d.model.panel is .Background && d.model.project.appearance.background.fill is .Wallpaper(_)) ||
+        (d.model.panel is .Camera && d.model.project.camera.removal.replacement is .Wallpaper(_))
     let tile = if wallpaper && i < 55 {
         assets.thumb(gfx.Resources.wallpaper_rel(i), 160)
-    } else if n < 14 { render.scene_shadow_preview(assets, n) } else { return }
+    } else if d.model.panel is .Window && n < 14 { render.scene_shadow_preview(assets, n) } else { return }
     let id = ui.ImageId.none()
     if tile is .Some(pm) {
         let _ = r.with_window(.Project(d.id)) { w => id = w.upload_image(pm.px, pm.w.to_u64(), pm.h.to_u64()) }
@@ -154,4 +170,23 @@ priv fn render_worker(worker: preview.Previewer) needs { std.sys.Fs, std.sys.Pro
     let renderer = render.Renderer.new(gfx.Resources.new())
     defer render.Renderer.release(move renderer)
     worker.worker(renderer)
+}
+
+priv fn load_art(mut r: ui.app.Runner<Window, Msg>, mut d: Document, assets: gfx.Resources, names: [str], themed: bool)
+    needs { ui.WindowHost, std.sys.Fs } {
+    for name in names {
+        if d.model.art.contains(name) { continue }
+        let suffix = if !themed { "" } else if d.model.icon_color == widgets.LIGHT.muted { "-Light" } else { "-Dark" }
+        let id = ui.ImageId.none()
+        if assets.thumb("ui/$name$suffix.png", 148) is .Some(pm) {
+            let width = pm.w.to_u64()
+            let height = pm.h.to_u64()
+            let px = gfx.Pixmap.take_demultiplied(move pm)
+            let _ = r.with_window(.Project(d.id)) { w => id = w.upload_image(px, width, height) }
+        }
+        d.model.art.insert(name.clone(), id)
+        r.invalidate(.Project(d.id))
+        r.wake_now()
+        return
+    }
 }

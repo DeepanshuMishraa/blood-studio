@@ -22,7 +22,7 @@ pub enum Msg {
     Crop, CropDrag(ui.DragEvent), CropAspect(CropAspect), CropSave, CropReset, ZoomStep(f32)
     Tool(Tool), Canvas(ui.DragEvent), AddText, TextStyle(TextStyle), Text(str), FinishText, Escape
     CropDimension { width: bool, value: str }, Dismiss(u64)
-    Popup(Popup), Host(Request), Clip(ClipAction), Menu, SpeedInput(str), Confirm(Confirmation), Accept, Cancel
+    Disclosure(str), Popup(Popup), Host(Request), Clip(ClipAction), Menu, SpeedInput(str), Confirm(Confirmation), Accept, Cancel
     Song(ui.DragEvent), ShowTracks, Cut, NewZoom(ui.DragKind, f64), CutAt(f64), CutMusic(f64), Length(f64), Context(Sel)
     Look(LookEdit), Position { target: PosTarget, at: cue.V2, kind: ui.DragKind }
     PickColor(ColorTarget), Hex(str), Color(cue.Rgb), CloseColor, BrowserField { tab: bool, value: str }
@@ -36,6 +36,8 @@ pub struct Model {
     pub revision: u64 = 0
     pub playhead: f64 = 0.0
     pub playing: bool = false
+    pub art: Map<str, ui.ImageId> = Map.new()
+    pub collapsed: Set<str> = Set.new()
     pub icons: Map<str, ui.ImageId> = Map.new()
     pub white_icons: Map<str, ui.ImageId> = Map.new()
     pub icon_color: u32 = 0
@@ -344,6 +346,7 @@ priv fn update(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, dt: f64) {
     }
     if !(msg is .Tick | .Dismiss(_)) { s.popup = .None }
     match move msg {
+        .Disclosure(name) => if !s.collapsed.remove(name) { let _ = s.collapsed.insert(move name) }
         .Popup(p) => s.popup = .Some(p)
         .Back => { s.playing = false; s.request = .Some(.Back) }
         .Export => s.open_export(false)

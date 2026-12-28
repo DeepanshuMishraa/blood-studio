@@ -1,12 +1,12 @@
 namespace editorui
 
-pub const ICONS: [str; 31] = [
+pub const ICONS: [str; 34] = [
     "magnifying-glass-plus-fill", "image-fill", "app-window-fill", "cursor-fill", "webcam-fill",
     "speaker-fill", "captions-fill", "keyboard-fill", "pair-fill", "layout-fill", "crop-fill",
     "sidebar-fold-fill", "trash-fill", "chevron-down", "mouse-pointer-2", "text-cursor-input",
     "text-align-justify", "rectangle-horizontal", "pen-tool", "highlighter", "image-plus",
     "undo-2", "redo-2", "zoom-in", "zoom-out", "square", "circle", "minus", "arrow-up-right",
-    "play", "pause"
+    "play", "pause", "chevron-right", "eye", "ban"
 ]
 
 fn pictogram(s: Model, mut v: ui.View<Msg>, name: str, lit: bool, side: f32 = 15.0) {

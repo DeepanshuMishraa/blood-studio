@@ -260,3 +260,12 @@ test "shape menu selection changes the remembered tool and closes the popover" {
     on(mut s, .Cancel, mut cmds)
     assert s.popup.is_none()
 }
+
+test "inspector disclosure changes the view without dirtying the project or consuming undo" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Disclosure("Window-Shadow"), mut cmds)
+    assert s.collapsed.contains("Window-Shadow") && !s.history.can_undo() && s.revision == 0
+    on(mut s, .Disclosure("Window-Shadow"), mut cmds)
+    assert !s.collapsed.contains("Window-Shadow")
+}

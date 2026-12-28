@@ -27,6 +27,8 @@ priv fn editor_icons(mut runner: ui.app.Runner<Window, Msg>, mut d: Document, p:
     let _ = runner.with_window(.Project(d.id)) { w =>
         d.model.icons.for_each { _, id => w.release_image(id) }
         d.model.icons.clear()
+        d.model.art.for_each { _, id => if !id.is_none() { w.release_image(id) } }
+        d.model.art.clear()
         for name in editorui.ICONS {
             let .Ok(data) = try std.sys.Fs.read(assets.path("icons/$name.svg")) else { continue }
             let .Ok(pic) = try svg.render(data, 32, 32) else { continue }
