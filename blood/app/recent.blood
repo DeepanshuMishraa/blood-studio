@@ -1,0 +1,187 @@
+namespace app
+
+priv const RECENT_W: f32 = 248.0
+priv const RECENT_ICONS: [str; 7] = ["pencil", "pin", "pin-off", "folder", "trash", "check", "x"]
+
+@derive(Copy)
+pub enum CardAction { Edit, Pin, Copy, Reveal, Remove }
+
+priv struct Recent {
+    doc: Document
+    icons: Icons = Icons {}
+    height: f32
+    origin: Option<ui.app.Point> = .None
+    length: f64 = 0.0
+    started: Option<u64> = .None
+    last_active: u64
+    last_frame: u64 = 0
+    hovered: bool = false
+    next_pointer: u64 = 0
+    pinned: bool = false
+    confirm: bool = false
+    notice: str = ""
+}
+
+priv fn show_recent(mut s: App, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    let p = core.load(dir) catch { e => { s.error = e.message; s.library_open = true; return } }
+    let movie = p.source.kind is .Recording
+    let aspect = if movie { p.canvas_aspect() } else { cue.AspectRatio { w: p.source.width, h: p.source.height } }
+    let height = (RECENT_W * aspect.h.to_f32() / aspect.w.to_f32().max(1.0)).clamp(132.0, 220.0)
+    let origin: Option<ui.app.Point> = .None
+    if s.bar.devices.displays.get_view(0) is .Some(screen) {
+        let y = if std.os.target() is .MacOs { 18.0f32 } else { screen.height - height - 18.0 }
+        origin = .Some(ui.app.Point.new(screen.x + 18.0, screen.y + y))
+    }
+    let length = if movie { p.out_duration().min(30.0) } else { 0.0 }
+    let doc = Document { id: s.next_id, dir: dir.clone(), model: editorui.Model.open(move p) }
+    s.next_id += 1
+    s.recent = .Some(Recent { doc: move doc, height, origin, length, last_active: std.sys.Clock.now() })
+}
+
+priv fn recent_shell(c: Recent, mut sh: ui.app.Shell<Window, Msg>) {
+    let id = Window.Recent(c.doc.id)
+    sh.window_with(id, "Capture Preview", ui.app.WindowSpec { screen_share_private: true, kind: .FloatingPanel {
+        size: ui.app.Size.new(RECENT_W, c.height), origin: c.origin, focus: .NonActivating, close: .Ask } })
+    sh.on_close(.Close(id))
+}
+
+priv fn corner(c: Recent, mut v: ui.View<Msg>, name: str, label: str, move action: Msg, on: bool = false) {
+    let style = if on { widgets.accent(8.0) } else { ui.Style { radius: 8.0, bg: .Some(hue(0x171717, 0.85)) } }
+    v.stack(name, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: v.style(style) }) { v =>
+        if on { widgets.shine(mut v, 8.0) }
+        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => symbol(mut v, c.icons, name, 14.0, true) }
+        bare(mut v, "press", label, move action)
+    }
+}
+
+priv fn draw_recent(c: Recent, mut v: ui.View<Msg>, p: widgets.Palette) {
+    let id = c.doc.id
+    v.key(.Escape, ui.Mods {}, .Close(.Recent(id)))
+    v.stack("card", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(p.desk)), radius: 14.0, clip_children: true,
+        fade_enter: true, enter_dy: 10.0, transition: .Curve(GROW.enter) }) }) { v =>
+        let hovered = c.hovered
+        if !c.doc.model.image.is_none() {
+            v.image("frame", ui.Size { w: RECENT_W, h: c.height }, c.doc.model.image)
+        } else {
+            v.row("loading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+                v.text("hint", "Preparing preview…", type_of(mut v, p.muted))
+            }
+        }
+        bare(mut v, "edit", "Open editor", .Card(id, .Edit))
+        if c.length > 0.0 {
+            let frac = ui.clamp01((c.doc.model.playhead / c.length).to_f32())
+            at(mut v, "progress", 0.0, c.height - 3.0, RECENT_W * frac, 3.0, v.style(ui.Style { bg: .Some(hue(p.signal)) })) { _ => {} }
+        }
+        if hovered || c.pinned || !c.notice.is_empty() {
+            v.col("controls", ui.Box { h: .Fill, pad: ui.Insets.all(8.0), gap: 4.0, style: v.style(ui.Style {
+                gradient: .Some(ui.Gradient { from: hue(0, 0.0), to: hue(0, 0.55), vertical: true }), fade_enter: true }) }) { v =>
+                v.row("top", ui.Box { justify: .End }) { v => corner(c, mut v, "x", "Close", .Close(.Recent(id))) }
+                v.spacer("middle", .Fixed(1.0), .Fill)
+                if !c.notice.is_empty() { v.text_box("notice", c.notice, .Fill, .Hug, type_of(mut v, 0xffffff, 11.5)) }
+                v.row("tools", ui.Box { gap: 5.0, justify: .Center, align: .Center }) { v =>
+                    corner(c, mut v, "pencil", "Edit", .Card(id, .Edit))
+                    corner(c, mut v, if c.pinned { "pin-off" } else { "pin" }, "Pin", .Card(id, .Pin), c.pinned)
+                    button(mut v, p, "copy", "Copy", .Card(id, .Copy), true)
+                    corner(c, mut v, "folder", "Show in folder", .Card(id, .Reveal))
+                    corner(c, mut v, if c.confirm { "check" } else { "trash" }, "Delete", .Card(id, .Remove))
+                }
+            }
+        }
+    }
+}
+
+priv fn recent_action(mut s: App, id: u64, action: CardAction, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Clock, core.Desktop } {
+    let .Some(c) = move std.mem.replace(mut s.recent, .None) else { return }
+    if c.doc.id != id { s.recent = .Some(move c); return }
+    c.last_active = std.sys.Clock.now()
+    c.notice = ""
+    if !(action is .Remove) { c.confirm = false }
+    match action {
+        .Edit => { open_project(mut s, c.doc.dir); return }
+        .Pin => c.pinned = !c.pinned
+        .Reveal => cmds.send(.Reveal(c.doc.dir.clone()))
+        .Copy => {
+            let result = if c.doc.model.project.source.kind is .Recording {
+                try core.copy_file(core.screen_video(c.doc.dir))
+            } else { try core.copy_png(core.screenshot_file(c.doc.dir)) }
+            if result is .Err(e) { c.notice = e.message() }
+            else { c.notice = "Copied to clipboard"; core.play(.Copied, s.settings) }
+        }
+        .Remove => {
+            if !c.confirm { c.confirm = true; c.notice = "Click again to delete" }
+            else if (try core.delete(c.doc.dir)).is_err() { c.confirm = false; c.notice = "Could not delete the capture." }
+            else {
+                s.documents.retain { d => d.dir != c.doc.dir }
+                refresh(mut s)
+                return
+            }
+        }
+    }
+    s.recent = .Some(move c)
+}
+
+priv fn sync_recent(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, core.Desktop } {
+    if s.recent.is_none() { return }
+    let .Some(c) = move std.mem.replace(mut s.recent, .None) else { return }
+    let id = Window.Recent(c.doc.id)
+    let .Some(info) = r.window(id) else { s.recent = .Some(move c); return }
+    window_symbols(mut r, id, mut c.icons, s.palette, assets, RECENT_ICONS)
+    let now = std.sys.Clock.now()
+    // Floating X11 panels may retain a stale last-hover target after the
+    // pointer leaves. Check screen coordinates at a bounded cadence instead.
+    if now >= c.next_pointer {
+        c.next_pointer = now + if std.os.target() is .Linux { 160000000 } else { 33000000 }
+        let hovered = if c.origin is .Some(pos) {
+            let frame = core.Rect { x: pos.x, y: pos.y, w: RECENT_W, h: c.height }
+            frame.contains(core.pointer())
+        } else { info.focused }
+        if hovered != c.hovered {
+            c.hovered = hovered
+            if !hovered && c.confirm { c.confirm = false; c.notice = "" }
+            r.invalidate(id)
+        }
+    }
+    if c.hovered || c.pinned { c.last_active = now }
+    if c.doc.model.project.source.kind is .Screenshot && !c.doc.checked {
+        c.doc.model.image = upload_picture(mut r, id, c.doc.dir)
+        c.doc.checked = true
+        if c.doc.model.image.is_none() { c.notice = "No preview available. Click to edit." }
+    }
+    if c.length > 0.0 {
+        let t = now.saturating_sub(c.started ?? now).to_f64() / 1000000000.0
+        if t < c.length {
+            c.last_active = now
+            if s.rendering.is_none() && now.saturating_sub(c.last_frame) >= 33000000 {
+                let scale = info.scale.min(2.0)
+                let size = ((RECENT_W * scale).round().to_u32() & 0xfffffffe, (c.height * scale).round().to_u32() & 0xfffffffe)
+                let req = next_frame(mut c.doc, FrameKey { revision: 0, t, size })
+                req.decode_max_w = 1280
+                c.doc.model.playhead = t
+                c.last_frame = now
+                s.rendering = .Some(c.doc.id)
+                worker.request(move req)
+            }
+        } else { c.doc.model.playhead = c.length }
+    }
+    if now.saturating_sub(c.last_active) <= 3000000000 { s.recent = .Some(move c) }
+    else { r.wake_now() }
+}
+
+priv fn recent_reply(mut r: ui.app.Runner<Window, Msg>, mut s: App, move reply: preview.Reply)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let .Some(c) = move std.mem.replace(mut s.recent, .None) else { return }
+    let id = Window.Recent(c.doc.id)
+    c.doc.reusable = .Some(move reply.request)
+    match move reply.frame {
+        .Ok(.Draw(frame)) => {
+            install_frame(mut r, id, mut c.doc, move frame)
+            if c.started.is_none() { c.started = .Some(std.sys.Clock.now()) }
+        }
+        .Ok(.Unchanged) => ()
+        .Err(e) => if c.started.is_none() { c.length = 0.0; c.notice = e.message }
+    }
+    s.recent = .Some(move c)
+    r.invalidate(id)
+}

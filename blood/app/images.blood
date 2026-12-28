@@ -15,7 +15,7 @@ priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) 
     image_id
 }
 
-priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     window_symbols(mut r, .Hud, mut s.hud.icons, s.palette, assets, HUD_ICONS)
     window_symbols(mut r, .Capture, mut s.bar.icons, s.palette, assets, CAPTURE_ICONS)
     window_symbols(mut r, .Settings, mut s.prefs.icons, s.palette, assets,
@@ -27,18 +27,22 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
             s.lib.retired.clear()
         }
     }
-    if worker.poll() is .Some(reply) {
+    if move worker.poll() is .Some(reply) {
         s.rendering = .None
-        for d in mut s.documents {
-            if d.id != reply.id { continue }
-            d.reusable = .Some(move reply.request)
-            match move reply.frame {
-                .Ok(.Draw(frame)) => install_frame(mut r, mut d, move frame)
-                .Ok(.Unchanged) => ()
-                .Err(e) => d.model.toast(e.message)
+        if s.recent is .Some(c) && c.doc.id == reply.id {
+            recent_reply(mut r, mut s, move reply)
+        } else {
+            for d in mut s.documents {
+                if d.id != reply.id { continue }
+                d.reusable = .Some(move reply.request)
+                match move reply.frame {
+                    .Ok(.Draw(frame)) => install_frame(mut r, .Project(d.id), mut d, move frame)
+                    .Ok(.Unchanged) => ()
+                    .Err(e) => d.model.toast(e.message)
+                }
+                r.invalidate(.Project(d.id))
+                break
             }
-            r.invalidate(.Project(d.id))
-            break
         }
     }
     for d in mut s.documents {
@@ -125,10 +129,10 @@ priv fn frame_key(d: Document, info: ui.WindowInfo) -> FrameKey {
     FrameKey { revision: d.model.revision, size: (size.w, size.h), t: d.model.playhead }
 }
 
-priv fn install_frame(mut r: ui.app.Runner<Window, Msg>, mut d: Document, move frame: preview.Frame) needs { ui.WindowHost } {
+priv fn install_frame(mut r: ui.app.Runner<Window, Msg>, id: Window, mut d: Document, move frame: preview.Frame) needs { ui.WindowHost } {
     let width = frame.w.to_u64()
     let height = frame.h.to_u64()
-    let _ = r.with_window(.Project(d.id)) { w =>
+    let _ = r.with_window(id) { w =>
         if ui.ExternalSlot.new(0) is .Some(slot) && w.upload_external(slot, frame.bgra, width, height, .Bgra8) {
             if !d.model.image.is_external() { w.release_image(d.model.image) }
             d.model.image = ui.ImageId.external(slot)

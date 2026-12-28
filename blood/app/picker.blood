@@ -35,20 +35,20 @@ priv fn picker_shell(p: Picker, mut sh: ui.app.Shell<Window, Msg>) {
     sh.on_close(.Close(.Picker))
 }
 
-priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
+priv fn draw_picker(p: Picker, mut v: ui.View<Msg>, skin: widgets.Palette) {
     v.key(.Escape, ui.Mods {}, .Pick(.Cancel))
     if p.kind is .Window {
-        v.col("windows", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0, style: v.style(ui.Style { bg: .Some(hue(widgets.DARK.desk)) }) }) { v =>
-            v.text("header", "Choose a window", type_of(mut v, widgets.DARK.text, 26.0, typeface.BOLD))
+        v.col("windows", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0, style: v.style(ui.Style { bg: .Some(hue(skin.desk)) }) }) { v =>
+            v.text("header", "Choose a window", type_of(mut v, skin.text, 26.0, typeface.BOLD))
             v.scroll("choices", ui.Box { h: .Fill, gap: 8.0 }) { v =>
-                if p.windows.is_empty() { v.text("empty", "No other windows found. Try capturing an area instead.", type_of(mut v, widgets.DARK.muted)) }
+                if p.windows.is_empty() { v.text("empty", "No other windows found. Try capturing an area instead.", type_of(mut v, skin.muted)) }
                 for i in 0..p.windows.len() {
                     let w = p.windows[i]
                     let label = "${w.app}   ·   ${w.frame.w.to_u64()} × ${w.frame.h.to_u64()}"
-                    button(mut v, widgets.DARK, "w-$i", label, .Pick(.Select(w.id)))
+                    button(mut v, skin, "w-$i", label, .Pick(.Select(w.id)))
                 }
             }
-            button(mut v, widgets.DARK, "cancel", "Cancel", .Pick(.Cancel))
+            button(mut v, skin, "cancel", "Cancel", .Pick(.Cancel))
         }
         return
     }
@@ -65,8 +65,8 @@ priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
             at(mut v, "left", 0.0, y, x, r.h, dim) { _ => {} }
             at(mut v, "right", x + r.w, y, width - x - r.w, r.h, dim) { _ => {} }
             at(mut v, "selection", x, y, r.w, r.h, v.style(ui.Style { border: .Some(hue(0xffffff)), border_w: 2.0 })) { _ => {} }
-            at(mut v, "size", x, y - 32.0, 144.0, 28.0, panel(mut v, widgets.DARK)) { v =>
-                v.text("value", "  ${r.w.round().to_u32()} × ${r.h.round().to_u32()}", type_of(mut v, widgets.DARK.text, 14.0, typeface.MONO))
+            at(mut v, "size", x, y - 32.0, 144.0, 28.0, panel(mut v, skin)) { v =>
+                v.text("value", "  ${r.w.round().to_u32()} × ${r.h.round().to_u32()}", type_of(mut v, skin.text, 14.0, typeface.MONO))
             }
         } else {
             v.rect("dim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(hue(0, 0.34)) }) })
@@ -74,10 +74,10 @@ priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
         bare(mut v, "region", "Drag to select an area", .Pump)
         v.on_drag { ev => .Some(.Pick(.Drag(ev))) }
         if p.rect.is_none() {
-            at(mut v, "guide", (width - 404.0) / 2.0, 28.0, 404.0, 60.0, panel(mut v, widgets.DARK, 30.0)) { v =>
+            at(mut v, "guide", (width - 404.0) / 2.0, 28.0, 404.0, 60.0, panel(mut v, skin, 14.0)) { v =>
                 v.row("help", ui.Box { h: .Fill, align: .Center, gap: 16.0, justify: .Center }) { v =>
-                    v.text("hint", if p.kind is .Text { "Drag over text to copy it" } else { "Drag to select an area" }, type_of(mut v, widgets.DARK.text, 15.0))
-                    button(mut v, widgets.DARK, "cancel", "Cancel", .Pick(.Cancel))
+                    v.text("hint", if p.kind is .Text { "Drag over text to copy it" } else { "Drag to select an area" }, type_of(mut v, skin.text, 15.0))
+                    button(mut v, skin, "cancel", "Cancel", .Pick(.Cancel))
                 }
             }
         }

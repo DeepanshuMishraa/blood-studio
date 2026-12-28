@@ -50,6 +50,10 @@ priv fn capture_shell(b: CaptureBar, mut sh: ui.app.Shell<Window, Msg>) {
     sh.on_close(.Close(.Capture))
 }
 
+priv fn prompt_enabled(s: App) -> bool {
+    if std.os.target() is .MacOs { s.settings.prompter_on } else { s.bar.include_script }
+}
+
 priv fn inputs(s: App, mut v: ui.View<Msg>) {
     let b = s.bar
     let p = s.palette
@@ -63,7 +67,7 @@ priv fn inputs(s: App, mut v: ui.View<Msg>) {
         if std.os.target() is .MacOs {
             bar_key(mut v, b, p, if s.settings.record_keys { "keyboard" } else { "keyboard-off" }, "Keystrokes", s.settings.record_keys, .Bar(.Keys))
         }
-        bar_key(mut v, b, p, "scroll-text", "Teleprompter", s.settings.prompter_on || b.menu == .Some(.Script), .Bar(.Menu(.Script)))
+        bar_key(mut v, b, p, "scroll-text", "Teleprompter", prompt_enabled(s) || b.menu == .Some(.Script), .Bar(.Menu(.Script)))
     }
 }
 
@@ -73,8 +77,8 @@ priv fn script_sheet(s: App, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { v =>
         symbol(mut v, s.bar.icons, "scroll-text", 15.0)
         v.text_box("title", "Teleprompter", .Fill, .Fixed(18.0), type_of(mut v, p.text, 13.0, typeface.SEMIBOLD))
-        v.col("switch", ui.Box { w: .Fixed(198.0) }) { v =>
-            switch_row(mut v, p, "enabled", "Show while recording", s.settings.prompter_on, .Bar(.Prompt))
+        v.col("switch", ui.Box { w: .Fixed(216.0) }) { v =>
+            switch_row(mut v, p, "enabled", if std.os.target() is .MacOs { "Show while recording" } else { "Include script in recording" }, prompt_enabled(s), .Bar(.Prompt))
         }
     }
     field(mut v, p, "script", "Type or paste your script", text) { move value => .Bar(.Script(move value)) }
@@ -84,7 +88,7 @@ priv fn script_sheet(s: App, mut v: ui.View<Msg>) {
     }
     v.row("foot", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { v =>
         symbol(mut v, s.bar.icons, "mic", 12.0)
-        v.text_box("hint", "Follows your voice during recording.", .Fill, .Fixed(18.0), type_of(mut v, p.muted, 11.5))
+        v.text_box("hint", if std.os.target() is .MacOs { "Follows your voice during recording." } else { "This display can record the script and controls." }, .Fill, .Fixed(18.0), type_of(mut v, p.muted, 11.5))
         v.text("count", "${core.Script.parse(text).len()} words", type_of(mut v, p.muted, 11.5, typeface.MONO))
     }
 }

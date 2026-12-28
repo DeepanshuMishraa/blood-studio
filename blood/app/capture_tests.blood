@@ -34,3 +34,35 @@ test "all capture menus and recording states draw in both palettes" {
         assert hud.node_count() > 12
     }
 }
+
+test "preview replaces the previous take, ignores stale clicks and requires two delete clicks" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Desktop.Memory(core.DesktopState {}) } {
+        let s = App { lib: Library { root: "/shots", today: std.time.civil_from_days(0) } }
+        let cmds = ui.Cmds.new<Msg>()
+        for name in ["first", "second"] {
+            let dir = "/shots/$name"
+            std.sys.Fs.make_dir_all(dir)?
+            core.save(dir, stored_project(name))?
+            show_recent(mut s, dir)
+        }
+        recent_action(mut s, 1, .Remove, mut cmds)
+        assert s.recent is .Some(c) && c.doc.id == 2 && !c.confirm && c.length <= 30.0
+        recent_action(mut s, 2, .Pin, mut cmds)
+        assert s.recent is .Some(c) && c.pinned
+        recent_action(mut s, 2, .Remove, mut cmds)
+        assert std.sys.Fs.exists("/shots/second")?
+        recent_action(mut s, 2, .Remove, mut cmds)
+        assert s.recent.is_none()
+        assert !std.sys.Fs.exists("/shots/second")? && std.sys.Fs.exists("/shots/first")?
+    }
+}
+
+test "a saved prompter preference does not opt a portable recording into visible script text" {
+    let s = App { lib: Library { root: "/shots", today: std.time.civil_from_days(0) } }
+    s.settings.prompter_on = true
+    if !(std.os.target() is .MacOs) {
+        assert !prompt_enabled(s)
+        s.bar.include_script = true
+        assert prompt_enabled(s)
+    } else { assert prompt_enabled(s) }
+}

@@ -138,7 +138,7 @@ priv fn finish_recording(mut s: App, move session: media.Recording, action: Reco
         return
     }
     refresh(mut s)
-    open_project(mut s, dir)
+    show_recent(mut s, dir)
 }
 
 priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App, mut feed: Option<media.CameraFeed>) -> bool needs { std.sys.Host, core.Desktop } {
@@ -176,7 +176,7 @@ priv fn sync_prompt(mut runner: ui.app.Runner<Window, Msg>, mut s: App, mut voic
     if !s.hud.active || action is .Some(.HidePrompt) {
         if was_recording { s.prompt.close(mut voice) }
     } else if !was_recording {
-        if s.bar.mode == 1 && s.settings.prompter_on && !s.settings.prompter_script.trim().is_empty() {
+        if s.bar.mode == 1 && prompt_enabled(s) && !s.settings.prompter_script.trim().is_empty() {
             s.prompt.open(mut voice, s.settings.prompter_script, s.bar.mic)
         }
     } else if action is .Some(.Restart) { s.prompt.restart() }

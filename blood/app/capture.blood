@@ -12,6 +12,7 @@ priv struct CaptureBar {
     open: bool = false
     icons: Icons = Icons {}
     menu: Option<BarMenu> = .None
+    include_script: bool = false
     dx: f32 = 0.0
     dy: f32 = 0.0
     mode: u64 = 1
@@ -36,6 +37,7 @@ priv fn open_bar(mut b: CaptureBar) needs { std.sys.Env, std.sys.Process } {
     if b.open { return }
     b.serial += 1
     b.open = true
+    b.include_script = false
     b.menu = .None
     b.hidden = false
     b.notice = ""
@@ -76,7 +78,7 @@ priv fn take_screenshot(mut s: App) needs { std.sys.Env, std.sys.Fs, std.sys.Clo
     }
     s.bar.open = false
     refresh(mut s)
-    open_project(mut s, dir)
+    show_recent(mut s, dir)
 }
 
 priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, core.Desktop } {
@@ -86,9 +88,12 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
         .Move(x, y) => { s.bar.dx += x; s.bar.dy += if std.os.target() is .MacOs { -y } else { y } }
         .Menu(menu) => s.bar.menu = if s.bar.menu == .Some(menu) { .None } else { .Some(menu) }
         .Dismiss => s.bar.menu = .None
-        .Prompt => { s.settings.prompter_on = !s.settings.prompter_on; save_prefs(mut s) }
+        .Prompt => {
+            if std.os.target() is .MacOs { s.settings.prompter_on = !s.settings.prompter_on; save_prefs(mut s) }
+            else { s.bar.include_script = !s.bar.include_script }
+        }
         .Script(text) => {
-            if s.settings.prompter_script.trim().is_empty() && !text.trim().is_empty() { s.settings.prompter_on = true }
+            if std.os.target() is .MacOs && s.settings.prompter_script.trim().is_empty() && !text.trim().is_empty() { s.settings.prompter_on = true }
             s.settings.prompter_script = move text
             save_prefs(mut s)
         }
@@ -118,6 +123,7 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
         .Cookies => s.bar.web.hide_cookies = !s.bar.web.hide_cookies
         .Begin => {
             s.bar.menu = .None
+            s.recent = .None
             if s.bar.mode == 2 && s.bar.url.trim().is_empty() { s.bar.notice = "Enter a URL."; return }
             if s.bar.mode == 3 && s.bar.phones.is_empty() { s.bar.notice = "No iPhone connected."; return }
             if s.bar.mode != 3 { s.bar.video = s.bar.mode == 1 }
