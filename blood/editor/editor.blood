@@ -76,7 +76,7 @@ pub struct Model {
     pub picker: Option<ColorTarget> = .None
     pub hex: str = ""
     hsv: Hsv = Hsv {}
-    pub wallpapers: Vec<ui.ImageId> = []
+    pub wallpapers: Map<u64, ui.ImageId> = Map.new()
     pub wallpaper_expanded: bool = false
     pub camera_wallpaper_expanded: bool = false
     pub canvas_preset: Option<u64> = .None

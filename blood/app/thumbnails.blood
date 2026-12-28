@@ -6,9 +6,65 @@ priv struct Thumb {
     index: u64
 }
 
-priv struct Tile {
-    target: Thumb
-    pixels: Option<image.Image>
+@derive(Copy, Eq)
+priv struct Swatch {
+    document: u64
+    index: u64
+    shadow: bool
+}
+
+priv enum Tile {
+    Capture { target: Thumb, pixels: Option<image.Image> }
+    Swatch { target: Swatch, pixels: Option<image.Image> }
+}
+
+priv fn render_swatch(assets: gfx.Resources, target: Swatch) -> Option<image.Image> needs { std.sys.Fs } {
+    let pm = if target.shadow {
+        render.scene_shadow_preview(assets, target.index)?
+    } else {
+        let path = gfx.Resources.wallpaper_rel(target.index)
+        // Packaged builds have pre-scaled picks. Source checkouts decode one
+        // visible item at a time, away from the editor's draw and input path.
+        let small = assets.path(path.replace("ui/", "thumbs/"))
+        if gfx.Pixmap.open(small) is .Some(cached) { move cached } else { assets.thumb(path, 160)? }
+    }
+    .Some(image.Image { w: pm.w, h: pm.h, pixels: gfx.Pixmap.take_demultiplied(move pm) })
+}
+
+priv fn next_swatch(d: Document) -> Option<Swatch> {
+    let s: view editorui.Model = d.model
+    if !s.drawer || s.playing { return .None }
+    if s.panel is .Window {
+        if s.shadows.len() >= 14 || s.collapsed.contains("Window-Scene shadows") { return .None }
+        return .Some(Swatch { document: d.id, index: s.shadows.len(), shadow: true })
+    }
+    let camera = s.panel is .Camera && s.project.camera.style is .Background
+    if !camera && !(s.panel is .Background) { return .None }
+    if s.collapsed.contains(if camera { "Camera-Style" } else { "Background-Background" }) { return .None }
+    let fill = if camera { s.project.camera.removal.replacement } else { s.project.appearance.background.fill }
+    let .Wallpaper(index) = fill else { return .None }
+    let expanded = if camera { s.camera_wallpaper_expanded } else { s.wallpaper_expanded }
+    let count: u64 = if expanded { 55 } else { 3 }
+    for i in 0..count {
+        let choice = if !expanded && i == 2 && index >= 3 && index < 55 { index } else { i }
+        if !s.wallpapers.contains(choice) { return .Some(Swatch { document: d.id, index: choice, shadow: false }) }
+    }
+    .None
+}
+
+priv fn accept_swatch(mut runner: ui.app.Runner<Window, Msg>, mut s: App, target: Swatch, move pixels: Option<image.Image>) needs { ui.WindowHost } {
+    let window = Window.Project(target.document)
+    for d in mut s.documents {
+        if d.id != target.document { continue }
+        let id = ui.ImageId.none()
+        if pixels is .Some(pic) {
+            let _ = runner.with_window(window) { w => id = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
+        }
+        if target.shadow { d.model.shadows.push(id) }
+        else { d.model.wallpapers.insert(target.index, id) }
+        runner.invalidate(window)
+        break
+    }
 }
 
 priv fn matches_file(target: Thumb) -> bool needs { std.sys.Fs } {
@@ -33,17 +89,21 @@ priv fn thumbnail(target: Thumb, renderer: render.Renderer) -> Option<image.Imag
     let pic = image.Image { w: pm.w, h: pm.h, pixels: gfx.Pixmap.take_demultiplied(move pm) }
     if (try image.png_encode(pic)) is .Ok(bytes) && matches_file(target) {
         if (try std.sys.Fs.write_atomic(path, bytes)).is_ok() {
-            let _ = try std.sys.Fs.set_times(path, .Omit, .At(target.revision.modified))
+            if (try std.sys.Fs.set_times(path, .Omit, .At(target.revision.modified))).is_err() && !matches_file(target) {
+                // A concurrent edit superseded the file on a filesystem that
+                // cannot backdate it. Rebuild the cache on the next scan.
+                std.sys.Fs.remove(path) ?? ()
+            }
         }
     }
     .Some(move pic)
 }
 
-priv fn accept_tile(mut runner: ui.app.Runner<Window, Msg>, mut lib: Library, move tile: Tile) needs { ui.WindowHost } {
-    let i = tile.target.index
-    if i >= lib.cards.len() || lib.cards[i].dir != tile.target.dir || lib.cards[i].revision != tile.target.revision { return }
+priv fn accept_tile(mut runner: ui.app.Runner<Window, Msg>, mut lib: Library, target: Thumb, move pixels: Option<image.Image>) needs { ui.WindowHost } {
+    let i = target.index
+    if i >= lib.cards.len() || lib.cards[i].dir != target.dir || lib.cards[i].revision != target.revision { return }
     lib.cards[i].checked = true
-    let .Some(pic) = move tile.pixels else { return }
+    let .Some(pic) = move pixels else { return }
     let id = ui.ImageId.none()
     let _ = runner.with_window(.Library) { w => id = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
     lib.cards[i].image = id
@@ -52,11 +112,21 @@ priv fn accept_tile(mut runner: ui.app.Runner<Window, Msg>, mut lib: Library, mo
 
 // At most one outstanding thumbnail. Edits and foreground exports have priority.
 priv fn sync_thumbnails(mut runner: ui.app.Runner<Window, Msg>, mut s: App, jobs: Jobs) needs { ui.WindowHost } {
-    if jobs.tiles.try_recv() is .Ok(tile) {
+    if move jobs.tiles.try_recv() is .Ok(tile) {
         s.loading_tile = false
-        if runner.is_open(.Library) { accept_tile(mut runner, mut s.lib, move tile) }
+        match move tile {
+            .Capture { target, pixels } => if runner.is_open(.Library) { accept_tile(mut runner, mut s.lib, target, move pixels) }
+            .Swatch { target, pixels } => accept_swatch(mut runner, mut s, target, move pixels)
+        }
     }
-    if s.loading_tile || !runner.is_open(.Library) || s.hud.active || s.busy.is_some() || s.lib.agents { return }
+    if s.loading_tile || s.hud.active || s.busy.is_some() { return }
+    for d in s.documents {
+        if next_swatch(d) is .Some(target) && jobs.inbox.try_send(.Swatch(target)).is_ok() {
+            s.loading_tile = true
+            return
+        }
+    }
+    if !runner.is_open(.Library) || s.lib.agents { return }
     while s.lib.cursor < s.lib.cards.len() {
         let i = s.lib.cursor
         if s.lib.cards[i].checked { s.lib.cursor += 1; continue }

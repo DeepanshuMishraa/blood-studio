@@ -2,7 +2,7 @@ namespace app
 
 // One desktop media operation at a time. Playback and MCP have independent workers.
 // Only snapshots cross this boundary. A completed job never replaces an editor model.
-priv enum Task { Thumbnail(Thumb), Foreground(Work) }
+priv enum Task { Thumbnail(Thumb), Swatch(Swatch), Foreground(Work) }
 
 priv enum Work {
     Import { base: str, path: str }
@@ -102,7 +102,11 @@ fn Jobs.run(j: Jobs) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.C
         match move item {
             .Thumbnail(target) => {
                 let pixels = thumbnail(target, renderer)
-                let _ = j.tiles.try_send(Tile { target: move target, pixels: move pixels })
+                let _ = j.tiles.try_send(.Capture { target: move target, pixels: move pixels })
+            }
+            .Swatch(target) => {
+                let pixels = render_swatch(renderer.assets, target)
+                let _ = j.tiles.try_send(.Swatch { target, pixels: move pixels })
             }
             .Foreground(work) => {
                 let result = process_job(j, renderer, work)

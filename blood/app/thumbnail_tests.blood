@@ -31,3 +31,18 @@ test "a saved edit invalidates the card and the worker cannot publish an outdate
         assert !scan(mut lib)?
     }
 }
+
+test "the collapsed wallpaper tray loads only its visible choices and the active wallpaper" {
+    let d = Document { id: 8, dir: "/shots/a", model: editorui.Model.open(stored_project("Wallpapers")) }
+    d.model.panel = .Background
+    d.model.project.appearance.background.fill = .Wallpaper(40)
+    for i in [0u64, 1, 40] {
+        assert next_swatch(d) == .Some(Swatch { document: 8, shadow: false, index: i })
+        d.model.wallpapers.insert(i, ui.ImageId.none())
+    }
+    assert next_swatch(d).is_none()
+    d.model.wallpaper_expanded = true
+    assert next_swatch(d) is .Some(tile) && tile.index == 2
+    d.model.playing = true
+    assert next_swatch(d).is_none()
+}
