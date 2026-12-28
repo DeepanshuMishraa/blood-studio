@@ -63,7 +63,7 @@ fn wallpaper_swatch(mut v: ui.View<Msg>, i: u64, tile: f32) {
     v.row("swatch", ui.Box { w: .Fill, h: .Fill }) { v =>
         for j in 0..4 {
             let gradient = ui.Gradient { from: hue(COLORS[i][j], 1.0), to: hue(COLORS[i][j + 4], 1.0), vertical: true }
-            v.spacer_styled("${j}", .Fixed(tile / 4.0), .Fill, v.style(ui.Style { gradient: .Some(gradient) }))
+            v.stack_ix(j, ui.Box { w: .Fixed(tile / 4.0), h: .Fixed(40.0), style: v.style(ui.Style { gradient: .Some(gradient) }) }) { _ => {} }
         }
     }
 }

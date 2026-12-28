@@ -40,7 +40,7 @@ priv fn dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                     v.col("label", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
                         let near = v.spring("near", if s.panel == p { 1.0 } else { 0.0 }, ui.motion.SNAP)
                         let size: f32 = if cell < 78.0 { 11.0 } else { 13.0 }
-                        v.text("t", title, type_of(mut v, ui.Color.mix_srgb(dust(), bone(), ui.clamp01(near)), size, ui.FACE_SEMIBOLD))
+                        v.text("t", title, type_of(mut v, ui.Color.mix_srgb(dust(), bone(), ui.clamp01(near)), size, typeface.SEMIBOLD))
                     }
                     hit(mut v, "b", title, 16.0, .Panel(p))
                 }
@@ -133,6 +133,15 @@ priv fn shortcuts(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let visible = !(s.export_ui is .Closed)
+    let amount = ui.clamp01(v.spring("export-open", if visible { 1.0 } else { 0.0 }, ui.motion.MORPH))
+    v.stack("workspace", ui.Box { w: .Fill, h: .Fill }) { v =>
+        workspace(s, mut v)
+        if visible || amount > 0.002 { export_sheet(s, mut v, amount) }
+    }
+}
+
+priv fn workspace(s: Model, mut v: ui.View<Msg>) {
     let vp = v.vp()
     if s.confirm is .Some(c) { confirm_view(s, mut v, c); return }
     if s.crop is .Some(c) {
@@ -141,7 +150,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
         crop_view(s, mut v, c, vp.w, vp.h)
         return
     }
-    shortcuts(s, mut v)
+    if s.export_ui is .Closed { shortcuts(s, mut v) }
     let w = (vp.w - 32.0).max(1.0)
     let deck: f32 = if s.has_timeline() && s.tracks_open { s.track_height() + 48.0 } else { 46.0 }
     let h = (vp.h - deck - 88.0).max(1.0)
@@ -175,7 +184,7 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
                 v.row("tools", ui.Box { w: .Fill, h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 2.0), align: .Center, gap: 6.0 }) { v =>
-                    v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, ui.FACE_SEMIBOLD))
+                    v.text_box("name", s.project.name, .Fill, .Hug, type_of(mut v, bone(), 13.0, typeface.SEMIBOLD))
                     pill(mut v, "crop", "Crop", false, .Crop)
                     pill(mut v, "remove", "Delete capture", false, .Confirm(.Delete))
                     if s.project.source.kind is .Screenshot {

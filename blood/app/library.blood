@@ -128,13 +128,13 @@ priv fn draw_card(c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
         if over {
             at(mut v, "options", width - 43.0, 3.0 + 6.0 * up, 34.0, 30.0, ui.StyleId.none()) { v =>
                 v.button_box("more", "…", .Fill, .Fill, v.style(ui.Style { bg: .Some(hue(0, 0.63)), radius: 15.0,
-                    color: .Some(hue(0xffffff)), text_align: .Some(.Center), pad: ui.Insets.xy(0.0, 5.0), fade_enter: true }), .More(c.dir.clone()))
+                    color: .Some(hue(0xffffff)), font: ui.Font.sized(14.0, typeface.SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(0.0, 5.0), fade_enter: true }), .More(c.dir.clone()))
             }
         }
     }
     v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { v =>
         glyph(mut v, if c.duration.is_some() { .Film } else { .Image }, ui.Color.mix_srgb(hue(p.muted), hue(p.danger), q))
-        v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text, 14.0, ui.FACE_SEMIBOLD))
+        v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text, 14.0, typeface.SEMIBOLD))
         v.text("time", c.time, type_of(mut v, p.muted, 12.0, ui.FACE_TABULAR_MONO))
     }
 }
@@ -150,7 +150,7 @@ priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
         library_toolbar(mut v, p)
         v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.085)) }) })
         v.row("header", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
-            v.text("heading", "Captures", type_of(mut v, p.text, 34.0, ui.FACE_BOLD))
+            v.text("heading", "Captures", type_of(mut v, p.text, 34.0, typeface.BOLD))
             if !lib.cards.is_empty() {
                 let stills: u64 = 0
                 for c in lib.cards { if c.duration.is_none() { stills += 1 } }
@@ -165,7 +165,7 @@ priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
         if lib.cards.is_empty() {
             v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
                 empty_art(mut v, p)
-                v.text("title", "No captures yet", type_of(mut v, p.text, 26.0, ui.FACE_BOLD))
+                v.text("title", "No captures yet", type_of(mut v, p.text, 26.0, typeface.BOLD))
                 v.text("hint", "Start a capture or open a library to see your work here.", type_of(mut v, p.muted, 15.0))
                 tool_button(mut v, p, "open", .Library, "Open library", 154.0, .ChooseLibrary)
             }
@@ -178,7 +178,7 @@ priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
                         match rows[i] {
                             .Day { label, count } => {
                                 v.row("group", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { v =>
-                                    v.text("day", label, type_of(mut v, p.text, 16.0, ui.FACE_SEMIBOLD))
+                                    v.text("day", label, type_of(mut v, p.text, 16.0, typeface.SEMIBOLD))
                                     v.row("number", ui.Box { w: .Hug, pad: ui.Insets.xy(7.0, 3.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.07)), radius: 7.0 }) }) { v =>
                                         v.text("count", "$count", type_of(mut v, p.muted, 11.0, ui.FACE_TABULAR_MONO))
                                     }

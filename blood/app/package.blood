@@ -5,6 +5,8 @@ Package {
         Dep { name: "cue" }
         Dep { name: "core" }
         Dep { name: "editorui" }
+        Dep { name: "gfx" }
+        Dep { name: "typeface" }
         Dep { name: "media" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

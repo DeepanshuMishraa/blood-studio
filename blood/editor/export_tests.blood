@@ -1,0 +1,69 @@
+namespace editorui
+
+test "export dimensions and estimates match the encoder for both formats" {
+    let s = recording()
+    let o = ExportOptions { fps: 30, short_side: 720 }
+    let size = o.size(s.project)
+    assert size.w == 1280 && size.h == 720
+    assert o.estimate(size, 10.0) == 7603200
+    o.gif = true
+    assert o.rate() == 20 && o.estimate(size, 10.0) == 18432000
+    s.project.appearance.aspect = cue.AspectRatio { w: 1080, h: 1350 }
+    let portrait = o.size(s.project)
+    assert portrait.w == 720 && portrait.h == 900
+}
+
+test "export and copy wait for video settings but stills go straight to the host" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.playing = true
+    on(mut s, .Copy, mut cmds)
+    assert s.export_ui is .Settings && s.request is .None && !s.playing && s.export_options.clipboard
+    on(mut s, .Play, mut cmds)
+    on(mut s, .Back, mut cmds)
+    assert !s.playing && s.request is .None
+    on(mut s, .Delivery(.Fps(24)), mut cmds)
+    on(mut s, .Delivery(.Resolution(480)), mut cmds)
+    on(mut s, .Delivery(.Format(true)), mut cmds)
+    on(mut s, .Delivery(.Start), mut cmds)
+    assert s.request == .Some(.Copy) && s.export_ui is .Closed
+    assert s.export_options == ExportOptions { fps: 24, short_side: 480, gif: true, clipboard: true }
+    s.request = .None
+    on(mut s, .Export, mut cmds)
+    assert s.export_ui is .Settings && !s.export_options.clipboard
+    on(mut s, .Delivery(.Close), mut cmds)
+    assert s.request is .None
+    on(mut s, .Export, mut cmds)
+    on(mut s, .Delivery(.Start), mut cmds)
+    assert s.request == .Some(.Export)
+    s.project.source.kind = .Screenshot
+    on(mut s, .Copy, mut cmds)
+    assert s.request == .Some(.Copy) && s.export_ui is .Closed
+    on(mut s, .Export, mut cmds)
+    assert s.request == .Some(.Export) && s.export_ui is .Closed
+    assert s.revision == 0
+}
+
+test "only a host result completes export and stop is forwarded once" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.export_progress(true, 1, 10, 0, 1.0)
+    let v = ui.View.new<Msg>(512, 1280.0, 768.0)
+    draw(s, mut v)
+    assert v.node_count() > 60
+    on(mut s, .Delivery(.Close), mut cmds)
+    assert s.export_ui is .Running { .. }
+    s.export_progress(false, 10, 10, 262144, 0.0)
+    on(mut s, .Tick, mut cmds)
+    assert s.export_ui is .Running { .. }
+    on(mut s, .Delivery(.Stop), mut cmds)
+    assert s.request == .Some(.CancelExport) && s.export_ui is .Closed
+    s.request = .None
+    on(mut s, .Delivery(.Stop), mut cmds)
+    assert s.request is .None
+    s.export_failed("Media error")
+    let .Failed(message) = s.export_ui else { assert false; return }
+    assert message == "Media error"
+    s.export_done()
+    assert s.export_ui is .Done
+}
