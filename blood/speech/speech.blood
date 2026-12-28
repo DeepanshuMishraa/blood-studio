@@ -1,0 +1,115 @@
+namespace speech
+
+priv fn language(locale: Option<str>) -> str needs { std.sys.Env } fails { Error } {
+    let selected = std.sys.Env.var("BLOOD_VOSK_LOCALE")
+    if locale is .Some(wanted) && selected is .Some(installed) {
+        let a = std.text.ascii_lower_str(wanted.replace("_", "-")).split("-")
+        let b = std.text.ascii_lower_str(installed.replace("_", "-")).split("-")
+        if a[0] != b[0] {
+            fail Error { message: "Choose a local model for $wanted and update BLOOD_VOSK_MODEL and BLOOD_VOSK_LOCALE." }
+        }
+    }
+    locale.clone() ?? selected ?? "en-US"
+}
+
+priv fn configured(hint: Option<str>) -> Decoder needs { std.sys.Env, std.sys.Fs, Native } fails { Error } {
+    let model = std.sys.Env.var("BLOOD_VOSK_MODEL") ?? ""
+    let folder = std.sys.Fs.resolve(model) ?? ""
+    if model.is_empty() || !((try std.sys.Fs.stat(folder)) is .Ok(stat) && stat.kind is .Dir) {
+        fail Error { message: "For offline speech, set BLOOD_VOSK_MODEL to an extracted local Vosk model folder." }
+    }
+    open_decoder(folder, std.sys.Env.var("BLOOD_VOSK_LIBRARY") ?? "", hint)?
+}
+
+pub fn transcribe(path: str, locale: Option<str>) needs { std.sys.Host, Native } fails { Error } {
+    let file = source_file(path)?
+    let language = language(locale)?
+    let decoder = configured(.None)?
+    defer close_decoder(move decoder)
+    let total = duration(file)
+    let child = stream(ffmpeg(false, .None, file)?)?
+    defer std.sys.IoChild.abort(move child)
+    emit(progress(0.0))?
+    let pending = std.bytes.Bytes.new()
+    let words: Vec<Word> = []
+    let processed: u64 = 0
+    let last: f64 = 0.0
+    loop {
+        let count = child.read_stdout_within(mut pending, 60_000_000_000) catch {
+            _ => fail Error { message: "FFmpeg stopped responding while decoding the audio." }
+        }
+        if count == 0 { break }
+        let size = pending.len() - pending.len() % 2
+        if size == 0 { continue }
+        if accept(decoder, pending.view_of()[..size])? {
+            append_words(mut words, result(decoder, decoder.segment)?)?
+        }
+        pending.consume(size)
+        processed += size
+        if total > 0.0 {
+            let fraction = processed.to_f64() / 32000.0 / total
+            if fraction - last >= 0.01 && fraction < 1.0 {
+                emit(progress(fraction))?
+                last = fraction
+            }
+        }
+    }
+    let status = child.wait_within(5_000_000_000) ?? .None
+    if !(status is .Some(.Code(0))) || processed == 0 || !pending.is_empty() {
+        fail Error { message: "FFmpeg could not decode the input. Choose an audio file with a readable microphone track." }
+    }
+    append_words(mut words, result(decoder, decoder.finish)?)?
+    emit(progress(1.0))?
+    emit(transcript(language, words))?
+}
+
+pub fn listen(mic: Option<str>, locale: Option<str>, hint: Option<str>, stop: () -> bool)
+    needs { std.sys.Host, Native } fails { Error } {
+    let .Some(_) = mic else { fail Error { message: "Enable and choose a microphone to follow your voice." } }
+    if stop() { return }
+    let _ = language(locale)?
+    let command = ffmpeg(std.os.target() is .Windows, mic, "")?
+    let decoder = configured(hint)?
+    defer close_decoder(move decoder)
+    if stop() { return }
+    let child = stream(command)?
+    defer std.sys.IoChild.abort(move child)
+    let pending = std.bytes.Bytes.new()
+    let previous = ""
+    let ready = false
+    let last_audio = std.sys.Clock.now()
+    let frames: u64 = 0
+    while !stop() {
+        let count = child.read_stdout_within(mut pending, 50_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                if std.sys.Clock.now() - last_audio >= 15_000_000_000 {
+                    fail Error { message: "No microphone audio arrived. Check the device and microphone permissions." }
+                }
+                continue
+            }
+            _ => fail Error { message: "The microphone stream was interrupted." }
+        }
+        if count == 0 {
+            fail Error { message: "FFmpeg could not read the selected microphone. Check permissions and the PulseAudio or DirectShow input." }
+        }
+        last_audio = std.sys.Clock.now()
+        if !ready {
+            emit(r#"{"event":"ready"}"#)?
+            ready = true
+        }
+        let pos: u64 = 0
+        while pending.len() - pos >= 1600 {
+            if stop() { return }
+            let pcm = pending.view_of()[pos..pos + 1600]
+            emit("{\"event\":\"level\",\"level\":${level(pcm)}}")?
+            let settled = accept(decoder, pcm)?
+            frames += 1
+            if settled || frames % 4 == 0 {
+                let method = if settled { decoder.segment } else { decoder.partial }
+                if heard(mut previous, result(decoder, method)?, settled)? is .Some(event) { emit(event)? }
+            }
+            pos += 1600
+        }
+        pending.consume(pos)
+    }
+}

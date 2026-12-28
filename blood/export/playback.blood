@@ -13,7 +13,7 @@ priv fn playback(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Proces
     opts.stdin = .Null
     opts.stdout = .Null
     opts.stderr = .Null
-    std.sys.spawn_io(cmd, opts) catch { e => fail ExportError.Media(.Spawn { tool: cmd.program.clone(), source: e }) }
+    media.spawn_with(cmd, opts) catch { e => fail ExportError.Media(e) }
 }
 
 pub fn spawn_music_preview(path: str, range: Option<cue.SongRange>, gain: f32) -> std.sys.IoChild needs { std.sys.Process } fails { ExportError } {

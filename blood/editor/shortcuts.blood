@@ -1,0 +1,60 @@
+namespace editorui
+
+@derive(Copy, Eq)
+struct Chord {
+    key: ui.KeyIn
+    mods: ui.Mods
+}
+
+@derive(Copy)
+struct Binding {
+    original: Chord
+    replacement: Option<Chord>
+}
+
+fn chord(m: cue.Mods, name: str) -> Option<Chord> {
+    let mods = ui.Mods { cmd: m.cmd, ctrl: m.ctrl, opt: m.alt, shift: m.shift }
+    let key: ui.KeyIn = match name {
+        "Tab" => .Tab
+        "Enter" => .Enter
+        "Escape" => .Escape
+        "Delete" | "Backspace" => .Backspace
+        "Space" => .Space
+        "Home" => .Home
+        "End" => .End
+        "PageUp" => .PageUp
+        "PageDown" => .PageDown
+        "Left" => .Left
+        "Right" => .Right
+        "Up" => .Up
+        "Down" => .Down
+        _ => {
+            if name.len() == 1 && name.byte(0) < 128 { .Char(name.ascii_lower_str().byte(0).to_u32()) }
+            else if name.starts_with("F") {
+                let n = std.num.parse_u64(name[1..]) ?? 0
+                if n < 1 || n > 20 { return .None }
+                .F(n.to_u8())
+            } else { return .None }
+        }
+    }
+    .Some(Chord { key, mods })
+}
+
+pub fn Model.set_shortcut(mut s: Model, default_mods: cue.Mods, default_key: str, mods: cue.Mods, key: str) {
+    let .Some(original) = chord(default_mods, default_key) else { return }
+    let replacement = chord(mods, key)
+    s.bindings.retain { b => b.original != original }
+    if replacement != .Some(original) { s.bindings.push(Binding { original, replacement }) }
+}
+
+fn Model.shortcut(s: Model, key: ui.KeyIn, mods: ui.Mods) -> Option<Chord> {
+    let original = Chord { key, mods }
+    for b in s.bindings { if b.original == original { return b.replacement } }
+    .Some(original)
+}
+
+fn bind(s: Model, mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
+    let .Some(c) = s.shortcut(key, mods) else { return }
+    if c.key is .Backspace { v.key(.Delete, c.mods, msg.clone()) }
+    v.key(c.key, c.mods, move msg)
+}

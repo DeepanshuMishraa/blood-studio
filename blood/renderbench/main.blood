@@ -1,0 +1,81 @@
+namespace renderbench
+
+priv fn project(camera: bool) -> cue.Project {
+    let p = cue.Project.new("b", cue.Source {
+        kind: .Recording, width: if camera { 2940 } else { 1920 }, height: if camera { 1912 } else { 1080 },
+        fps: 60.0, duration: 10.0, has_camera: camera, camera_offset: 0.0,
+        has_system_audio: false, has_mic: false,
+        points_w: if camera { 1470.0 } else { 1920.0 }, points_h: if camera { 956.0 } else { 1080.0 },
+    })
+    p.appearance.shadow.opacity = 40.0
+    p
+}
+
+priv fn image(w: u32, h: u32, rgb: u32) -> gfx.Pixmap fails { NotFound } {
+    let pm = gfx.Pixmap.new(w, h).get()?
+    pm.fill(gfx.color(cue.rgb(rgb), 1.0))
+    pm
+}
+
+priv fn elapsed_ms(start: u64, frames: u64) -> f64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start).to_f64() / 1000000.0 / frames.to_f64()
+}
+
+priv fn frame_time(r: render.Renderer) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { NotFound, std.sys.IoError } {
+    let p = project(true)
+    let screen = image(1920, 1248, 0x3c5ac8)?
+    let cam = image(640, 480, 0xc89664)?
+    let sizes: [(u32, u32); 4] = [(960, 540), (1440, 810), (1920, 1080), (3840, 2160)]
+    for camera in [true, false] {
+        let inp = render.Inputs { screen: .Some(screen), camera: if camera { .Some(cam) } else { .None } }
+        for size in sizes {
+            let scene = cue.Scene.still()
+            let _ = r.compose(p, size, inp, scene).get()?
+            let start = std.sys.Clock.now()
+            for i in 0..20 {
+                scene.zoom = 1.0 + (i % 10).to_f32() * 0.03
+                scene.focus = .Some(cue.V2 { x: 0.5, y: 0.5 })
+                let _ = r.compose(p, size, inp, scene).get()?
+            }
+            let ms = elapsed_ms(start, 20)
+            std.sys.Stdio.write_out("camera=$camera ${size.0}x${size.1}: $ms ms/frame\n")?
+        }
+    }
+}
+
+priv fn device_frame_time(r: render.Renderer) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { NotFound, std.sys.IoError } {
+    let p = project(false)
+    let screen = image(1920, 1080, 0x3c5ac8)?
+    let inp = render.Inputs { screen: .Some(screen) }
+    let sizes: [(u32, u32); 2] = [(1920, 1080), (3840, 2160)]
+    for model in [cue.Device.IPhone18ProMax, cue.Device.IPhoneDuo(.Open)] {
+        p.appearance.device = .Some(model)
+        for size in sizes {
+            let scene = cue.Scene.still()
+            let _ = r.compose(p, size, inp, scene).get()?
+            let start = std.sys.Clock.now()
+            for _ in 0..10 { let _ = r.compose(p, size, inp, scene).get()? }
+            let held = elapsed_ms(start, 10)
+            let moving = std.sys.Clock.now()
+            for i in 0..10 {
+                scene.zoom = 1.0 + i.to_f32() * 0.1
+                scene.focus = .Some(cue.V2 { x: 0.3, y: 0.3 })
+                scene.time = i.to_f64() * 0.1
+                let _ = r.compose(p, size, inp, scene).get()?
+            }
+            let zooming = elapsed_ms(moving, 10)
+            std.sys.Stdio.write_out("$model ${size.0}x${size.1}: held $held ms/frame, zooming $zooming ms/frame\n")?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Host } fails { NotFound, std.sys.IoError } {
+    provide { std.tasks.PoolTasks } {
+        let r = render.Renderer.new(gfx.Resources.new())
+        defer render.Renderer.release(move r)
+        frame_time(r)?
+        device_frame_time(r)?
+    }
+}

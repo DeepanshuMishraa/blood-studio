@@ -1,0 +1,66 @@
+namespace speech
+
+@derive(std.Json)
+priv struct Recognition {
+    text: str = ""
+    partial: str = ""
+    result: Vec<Token> = []
+}
+
+@derive(std.Json)
+priv struct Token {
+    word: str
+    start: f64
+    end: f64
+}
+
+@derive(std.Json, Eq)
+priv struct Word {
+    text: str
+    start: f64
+    end: f64
+}
+
+priv fn parse(data: str) -> Recognition fails { Error } {
+    std.json.decode<Recognition>(data) catch {
+        _ => fail Error { message: "The speech engine returned an invalid recognition result." }
+    }
+}
+
+priv fn append_words(mut words: Vec<Word>, data: str) fails { Error } {
+    let recognition = parse(data)?
+    if !recognition.text.trim().is_empty() && recognition.result.is_empty() {
+        fail Error { message: "The installed speech engine did not provide word timings. Update libvosk." }
+    }
+    for item in recognition.result {
+        let text = item.word.trim()
+        if text.is_empty() || text == "[unk]" { continue }
+        if item.start < 0.0 || item.end < item.start || !item.end.is_finite()
+            || !item.start.is_finite() || (!words.is_empty() && words[words.len() - 1].start > item.start) {
+            fail Error { message: "The speech engine returned invalid word timings." }
+        }
+        words.push(Word { text, start: item.start, end: item.end })
+    }
+}
+
+priv fn transcript(locale: str, words: Vec<Word>) -> str {
+    "{\"event\":\"transcript\",\"locale\":${std.json.encode(locale)},\"words\":${std.json.encode(words)}}"
+}
+
+priv fn progress(fraction: f64) -> str {
+    "{\"event\":\"progress\",\"stage\":\"transcribe\",\"fraction\":${fraction.clamp(0.0, 1.0)}}"
+}
+
+priv fn heard(mut previous: str, data: str, settled: bool) -> Option<str> fails { Error } {
+    let recognition = parse(data)?
+    let raw = if settled { recognition.text } else { recognition.partial }
+    let text = raw.replace("[unk]", "").trim()
+    if !settled && previous == text { return .None }
+    if previous.is_empty() && text.is_empty() { return .None }
+    previous = if settled { "" } else { text.clone() }
+    .Some("{\"event\":\"heard\",\"text\":${std.json.encode(text)},\"final\":$settled}")
+}
+
+priv fn emit(line: str) needs { std.sys.Stdio } fails { Error } {
+    std.sys.Stdio.write_out("$line\n") catch { _ => fail Error { message: "The speech client disconnected." } }
+}

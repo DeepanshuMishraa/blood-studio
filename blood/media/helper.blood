@@ -166,9 +166,27 @@ pub struct ShotService {
     priv path: str
     priv lines: Option<Lines> = .None
     priv next_id: u64 = 1
+    priv log_dir: Option<str> = .None
 }
 
-pub fn ShotService.new() -> ShotService needs { std.sys.Env, std.sys.Process } { ShotService { path: helper_path() } }
+priv fn ocr_logs() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return .Some(std.path.join(std.sys.home_dir()?, "Library/Logs/Cue")) }
+    .Some(std.path.join_in(std.path.host_flavor(), std.sys.state_dir()?, "blood-studio"))
+}
+
+priv fn ocr_event(dir: Option<str>, event: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(path) = dir else { return }
+    if (try std.sys.Fs.make_dir_all(path)) is .Err { return }
+    let file = std.path.join_in(std.path.host_flavor(), path, "ocr-debug.log")
+    let fd = match move (try std.sys.Fs.open(file, .Append)) { .Ok(f) => move f, .Err(_) => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let line = "${std.sys.Clock.wall().ns / 1000000} media: $event\n"
+    if (try std.sys.Fs.write_all(fd, line)) is .Err { return }
+}
+
+pub fn ShotService.new() -> ShotService needs { std.sys.Env, std.sys.Process } {
+    ShotService { path: helper_path(), log_dir: ocr_logs() }
+}
 
 pub fn ShotService.close(move s: ShotService) needs { std.sys.Process } {
     let current = move s.lines
@@ -253,8 +271,15 @@ pub fn ShotService.screenshot(mut s: ShotService, target: Target, out: str) -> (
     (e.width, e.height)
 }
 
-pub fn ShotService.recognize_text(mut s: ShotService, target: Target) -> str needs { std.sys.Process, std.sys.Clock } fails { MediaError } {
-    let e = s.capture(target, "", true)?
+pub fn ShotService.recognize_text(mut s: ShotService, target: Target) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { MediaError } {
+    ocr_event(s.log_dir, "OCR requested")
+    let result = try s.capture(target, "", true)
+    let helper = if s.lines is .Some { "shared helper" } else { "one-shot helper" }
+    let e = match move result {
+        .Ok(reply) => move reply
+        .Err(error) => { ocr_event(s.log_dir, "$helper error"); fail error }
+    }
+    ocr_event(s.log_dir, "$helper returned ${e.text.len()} bytes")
     move e.text
 }
 
@@ -264,7 +289,7 @@ pub fn screenshot(target: Target, out: str) -> (u32, u32) needs { std.sys.Env, s
     s.screenshot(target, out)?
 }
 
-pub fn recognize_text(target: Target) -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { MediaError } {
+pub fn recognize_text(target: Target) -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { MediaError } {
     let s = ShotService.new()
     defer ShotService.close(move s)
     s.recognize_text(target)?

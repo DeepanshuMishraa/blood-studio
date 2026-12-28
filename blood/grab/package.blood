@@ -5,5 +5,6 @@ Package {
         Dep { name: "webcapture" }
         Dep { name: "pointer", allow_ffi: true }
         Dep { name: "portal", allow_ffi: true }
+        Dep { name: "speech", allow_ffi: true }
     ]
 }

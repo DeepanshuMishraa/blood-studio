@@ -40,7 +40,7 @@ test "recording waits for started and flushes pause resume stop" {
 
 test "shot service ignores noise and stale ids and accepts an empty OCR reply" {
     if std.os.target() is .Windows { return }
-    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemFs } {
         let script = r#"read a; printf '%s\n' 'noise' '{"id":9,"event":"error","message":"stale"}' '{"id":1,"event":"ocr","text":""}'; read b; printf '%s\n' '{"id":2,"event":"screenshot","width":45,"height":67}'"#
         let lines = start_lines("/bin/sh", ["-c", script])?
         let s = ShotService { path: "unused", lines: .Some(move lines) }
@@ -49,6 +49,27 @@ test "shot service ignores noise and stale ids and accepts an empty OCR reply" {
         assert text == ""
         let (w, h) = s.screenshot(.Window(4), "quoted \" path")?
         assert w == 45 && h == 67
+    }
+}
+
+test "a disconnected OCR service retries once without logging recognized text" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let dir = std.path.join(std.sys.temp_dir(), "studio-ocr-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let path = std.path.join(dir, "test-helper")
+        let once = r#"test "$1:$2:$3" = ocr:--target:display:7 && printf '%s\n' '{"event":"ocr","text":"private"}'"#
+        std.sys.Fs.write_atomic(path, "#!/bin/sh\n$once\n")?
+        assert output(command("chmod", ["700", path.clone()]))?.status == .Code(0)
+        let lines = start_lines("/bin/sh", ["-c", "read request; exit 1"])?
+        let service = ShotService { path, lines: .Some(move lines), log_dir: .Some(dir.clone()) }
+        defer ShotService.close(move service)
+        let text = service.recognize_text(.Display(7))?
+        let log = std.sys.Fs.read_text(std.path.join(dir, "ocr-debug.log"))?
+        std.sys.Fs.remove_tree(dir)?
+        assert text == "private" && service.lines is .None
+        assert log.contains("OCR requested") && log.contains("one-shot helper returned 7 bytes")
+        assert !log.contains(text)
     }
 }
 

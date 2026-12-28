@@ -1,0 +1,9 @@
+Package {
+    name: "renderbench"
+    entry: "renderbench.main"
+    deps: [
+        Dep { name: "render" }
+        Dep { name: "cue" }
+        Dep { name: "gfx" }
+    ]
+}

@@ -18,6 +18,7 @@ priv struct Preferences {
     path: str = ""
     system_light: bool = false
     dirty: bool = true
+    failures: Map<core.GlobalAction, str> = Map.new()
 }
 
 priv const TIMES: [u32; 4] = [0, 3, 5, 10]
@@ -67,7 +68,7 @@ priv fn bind_shortcut(mut s: App, move sc: core.Shortcut) -> bool {
     true
 }
 
-priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env, std.sys.Fs } {
+priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env, std.sys.Fs, core.Desktop } {
     s.prefs.notice = ""
     match move pref {
         .Page(i) => { s.prefs.page = i; s.prefs.recording = .None; s.prefs.sound = .None; return }
@@ -75,7 +76,11 @@ priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env
         .Volume(level) => s.settings.sounds.volume = ui.clamp01(level)
         .Sounds => s.settings.sounds.enabled = !s.settings.sounds.enabled
         .SoundMenu(e) => { s.prefs.sound = if s.prefs.sound == .Some(e) { .None } else { .Some(e) }; return }
-        .Sound(e, file) => { s.settings.sounds.events.insert(e, move file); s.prefs.sound = .None }
+        .Sound(e, file) => {
+            if file is .Some(name) { core.play_file(name, s.settings.sounds.volume) }
+            s.settings.sounds.events.insert(e, move file)
+            s.prefs.sound = .None
+        }
         .Countdown(secs) => s.settings.countdown = secs
         .Copy => s.settings.auto_copy_screenshot = !s.settings.auto_copy_screenshot
         .Camera => s.settings.camera_preview = !s.settings.camera_preview
@@ -137,6 +142,9 @@ priv fn binding_row(s: App, mut v: ui.View<Msg>, which: Binding) {
         button(mut v, p, "record", caption, .Pref(.Record(which)), recording)
         if recording { v.on_input { move ev => record_key(ev) } }
         if sc.is_some() { button(mut v, p, "clear", "Remove shortcut", .Pref(.Clear(which))) }
+    }
+    if which is .Global(a) && s.prefs.failures.lookup(a) is .Some(problem) {
+        v.text("$label-error", problem, type_of(mut v, p.danger, 12.0))
     }
 }
 

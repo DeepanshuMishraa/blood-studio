@@ -1,0 +1,130 @@
+namespace speech
+
+pub struct Error {
+    pub message: str
+}
+
+pub extern service Native {
+    @target(os: "linux", os: "macos")
+    priv fn load(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    @target(os: "linux", os: "macos")
+    priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os: "linux", os: "macos")
+    priv fn close(lib: u64) -> i32 = "dlclose"
+    @target(os: "windows")
+    priv fn load_win(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    @target(os: "windows")
+    priv fn find_win(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    @target(os: "windows")
+    priv fn close_win(lib: u64) -> i32 = "FreeLibrary"
+
+    @indirect priv fn model(fp: u64, path: std.ffi.CStr) -> u64
+    @indirect priv fn create(fp: u64, model: u64, rate: f32) -> u64
+    @indirect priv fn guided(fp: u64, model: u64, rate: f32, grammar: std.ffi.CStr) -> u64
+    @indirect priv fn words(fp: u64, recognizer: u64, enabled: i32)
+    @indirect priv fn accept(fp: u64, recognizer: u64, @ptr data: [u8], length: i32) -> i32
+    @indirect priv fn result(fp: u64, recognizer: u64) -> Option<std.ffi.CStr>
+    @indirect priv fn release(fp: u64, object: u64)
+    @indirect priv fn log_level(fp: u64, level: i32)
+}
+
+priv fn cstr(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(text) catch { _ => fail Error { message: "Invalid speech engine path." } }
+}
+
+priv fn load_library(path: str) -> u64 needs { Native } fails { Error } {
+    if !path.is_empty() && (!std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\x00")) {
+        fail Error { message: "Set BLOOD_VOSK_LIBRARY to the absolute path of the installed Vosk library." }
+    }
+    let lib = if std.os.target() is .Windows {
+        if path.is_empty() { fail Error { message: "Set BLOOD_VOSK_LIBRARY to the full path of libvosk.dll." } }
+        Native.load_win(std.sys.utf8_to_utf16_nul(path), 0, 0x900)
+    } else {
+        provide { std.mem.Arena } {
+            let name = if !path.is_empty() { cstr(path)? }
+                else if std.os.target() is .MacOs { c"libvosk.dylib" } else { c"libvosk.so" }
+            Native.load(name, 2)
+        }
+    }
+    if lib == 0 {
+        fail Error { message: "Install libvosk and its dependencies, then set BLOOD_VOSK_LIBRARY to its full path." }
+    }
+    lib
+}
+
+priv fn close_library(lib: u64) needs { Native } {
+    if std.os.target() is .Windows { let _ = Native.close_win(lib) }
+    else { let _ = Native.close(lib) }
+}
+
+priv fn symbol(lib: u64, name: std.ffi.CStr) -> u64 needs { Native } fails { Error } {
+    let ptr = if std.os.target() is .Windows { Native.find_win(lib, name) } else { Native.find(lib, name) }
+    if ptr == 0 {
+        fail Error { message: "Install a current Vosk library. Missing ${name.to_str() ?? "recognizer function"}." }
+    }
+    ptr
+}
+
+priv linear struct Decoder {
+    lib: u64
+    model: u64
+    free_model: u64
+    recognizer: u64
+    free_recognizer: u64
+    accept: u64
+    segment: u64
+    partial: u64
+    finish: u64
+}
+
+priv fn open_decoder(path: str, library: str, hint: Option<str>) -> Decoder needs { Native } fails { Error } {
+    let lib = load_library(library)?
+    errdefer close_library(lib)
+    let free_model = symbol(lib, c"vosk_model_free")?
+    let free_recognizer = symbol(lib, c"vosk_recognizer_free")?
+    Native.log_level(symbol(lib, c"vosk_set_log_level")?, -1)
+    let model = provide { std.mem.Arena } { Native.model(symbol(lib, c"vosk_model_new")?, cstr(path)?) }
+    if model == 0 {
+        fail Error { message: "Unable to load the local Vosk model. Set BLOOD_VOSK_MODEL to its extracted folder." }
+    }
+    errdefer Native.release(free_model, model)
+    let recognizer = if hint is .Some(words) && !words.trim().is_empty() {
+        let phrases: Vec<str> = [std.text.ascii_lower_str(words), "[unk]"]
+        let grammar = std.json.encode(phrases)
+        provide { std.mem.Arena } {
+            Native.guided(symbol(lib, c"vosk_recognizer_new_grm")?, model, 16000.0, cstr(grammar)?)
+        }
+    } else {
+        Native.create(symbol(lib, c"vosk_recognizer_new")?, model, 16000.0)
+    }
+    if recognizer == 0 { fail Error { message: "Vosk could not initialize the selected speech model." } }
+    errdefer Native.release(free_recognizer, recognizer)
+    Native.words(symbol(lib, c"vosk_recognizer_set_words")?, recognizer, 1)
+    Decoder {
+        lib, model, free_model, recognizer, free_recognizer,
+        accept: symbol(lib, c"vosk_recognizer_accept_waveform")?,
+        segment: symbol(lib, c"vosk_recognizer_result")?,
+        partial: symbol(lib, c"vosk_recognizer_partial_result")?,
+        finish: symbol(lib, c"vosk_recognizer_final_result")?
+    }
+}
+
+priv fn close_decoder(move decoder: Decoder) needs { Native } {
+    let Decoder { lib, model, free_model, recognizer, free_recognizer, .. } = move decoder
+    Native.release(free_recognizer, recognizer)
+    Native.release(free_model, model)
+    close_library(lib)
+}
+
+priv fn accept(d: Decoder, bytes: [u8]) -> bool needs { Native } fails { Error } {
+    let status = Native.accept(d.accept, d.recognizer, bytes, bytes.len().to_i32())
+    if status < 0 { fail Error { message: "Vosk could not process the microphone audio." } }
+    status == 1
+}
+
+priv fn result(d: Decoder, method: u64) -> str needs { Native } fails { Error } {
+    let .Some(text) = Native.result(method, d.recognizer) else {
+        fail Error { message: "The speech engine did not return a recognition result." }
+    }
+    text.to_str() catch { _ => fail Error { message: "The speech engine returned invalid UTF-8." } }
+}

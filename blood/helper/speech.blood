@@ -237,6 +237,16 @@ priv fn heard(words: str, settled: bool) -> str {
     "{\"event\":\"heard\",\"text\":${std.json.encode(words)},\"final\":$settled}"
 }
 
+priv fn next_request(sink: Obj, hints: Obj) -> Obj needs { Mac, Speech, Stream } {
+    let req = speech_request(true)
+    if Mac.count(hints) > 0 { Speech.vocabulary(req, hints) }
+    let previous = Speech.request(sink)
+    Speech.route(sink, .Some(req))
+    Stream.drain(sink)
+    if previous is .Some(old) { Speech.end(old) }
+    req
+}
+
 priv fn listen(args: [str]) needs { Native, Speech } fails { Error } {
     let engine = recognizer(args, true)?
     let sink = Speech.output(Stream.clock(), Speech.callback(), std.mem.size_of<MicState>())
@@ -249,29 +259,26 @@ priv fn listen(args: [str]) needs { Native, Speech } fails { Error } {
     Mac.interrupt()
     let input = Mac.read()
     let started = false
-    defer { if started { Camera.stop(session); Stream.drain(sink) } }
+    defer {
+        if started { Camera.stop(session); Stream.drain(sink) }
+        if Speech.request(sink) is .Some(active) { Speech.end(active) }
+        Speech.route(sink, .None)
+    }
     let last: f64 = 0.0
+    let req = next_request(sink, hints)
     loop {
         let pool = Mac.pool()
         defer Mac.pop(pool)
-        let req = speech_request(true)
-        if Mac.count(hints) > 0 { Speech.vocabulary(req, hints) }
         let reply = Speech.reply()
         let task = Speech.recognize(engine, req, reply)
-        Speech.route(sink, .Some(req))
-        defer {
-            Speech.route(sink, .None)
-            Stream.drain(sink)
-            Speech.end(req)
-            Speech.cancel(task)
-        }
+        defer Speech.cancel(task)
         if !started {
             Camera.start(session)
             started = true
             emit("{\"event\":\"ready\"}")
         }
         let deadline = now() + SPEECH_SECONDS
-        let guess = ""
+        let rotating = false
         loop {
             let tick = Mac.pool()
             defer Mac.pop(tick)
@@ -284,8 +291,7 @@ priv fn listen(args: [str]) needs { Native, Speech } fails { Error } {
             if Mac.done(reply) != 0 {
                 let .Some(result) = speech_result(reply, "The teleprompter couldn't listen")? else { break }
                 let settled = Speech.settled(result) != 0
-                guess = text(Speech.formatted(Speech.best(result)))
-                emit(heard(guess, settled))
+                emit(heard(text(Speech.formatted(Speech.best(result))), settled))
                 if settled { break }
             }
             let state = Speech.bytes(Camera.inspect(sink)).read()
@@ -293,10 +299,12 @@ priv fn listen(args: [str]) needs { Native, Speech } fails { Error } {
                 last = state.updated
                 emit("{\"event\":\"level\",\"level\":${state.level}}")
             }
-            if now() >= deadline {
-                if !guess.is_empty() { emit(heard(guess, true)) }
-                break
+            if !rotating && now() >= deadline {
+                req = next_request(sink, hints)
+                rotating = true
             }
+            if rotating && now() >= deadline + 3.0 { break }
         }
+        if !rotating { req = next_request(sink, hints) }
     }
 }

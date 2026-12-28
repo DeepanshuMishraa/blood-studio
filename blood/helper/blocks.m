@@ -6,8 +6,10 @@
 
 #define CUE_INFO "<plist version=\"1.0\"><dict>" \
     "<key>CFBundleName</key><string>Blood Studio</string>" \
+    "<key>NSCameraUseContinuityCameraDeviceType</key><true/>" \
     "<key>NSCameraUsageDescription</key><string>Capture your chosen camera or connected iPhone screen.</string>" \
     "<key>NSMicrophoneUsageDescription</key><string>Record the selected microphone or follow your voice in the teleprompter.</string>" \
+    "<key>NSScreenCaptureUsageDescription</key><string>Capture your chosen display, region or window.</string>" \
     "<key>NSSpeechRecognitionUsageDescription</key><string>Recognize speech on this Mac for captions and the teleprompter.</string>" \
     "</dict></plist>"
 __attribute__((used, section("__TEXT,__info_plist")))
@@ -133,18 +135,11 @@ typedef void (*SampleHandler)(void *, CMSampleBufferRef, NSInteger, double);
     }
 }
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if (type == SCStreamOutputTypeScreen) {
-        NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
-        NSNumber *status = [attachments.firstObject objectForKey:SCStreamFrameInfoStatus];
-        if (!status || status.integerValue != SCFrameStatusComplete) return;
-    }
     [self submit:sample kind:type];
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    NSDictionary *warning = @{@"event": @"warning", @"message": [@"Capture stream stopped: " stringByAppendingString:error.localizedDescription]};
-    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:warning options:0 error:nil] mutableCopy];
-    [line appendBytes:"\n" length:1];
-    [NSFileHandle.fileHandleWithStandardOutput writeData:line];
+    extern void cue_stream_error(void *);
+    cue_stream_error((__bridge void *)error);
 }
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
     [self submit:sample kind:output == self.phoneAudio ? 1 : output == self.microphone ? 2 : 0];

@@ -36,7 +36,7 @@ priv fn asset_root(start: str) -> Option<str> needs { std.sys.Fs } {
                 return .Some(root)
             }
         }
-        let .Ok(parent) = try std.path.parent(dir) else { break }
+        let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), dir) else { break }
         if parent == dir { break }
         dir = parent
     }
@@ -48,7 +48,7 @@ pub fn Resources.dir() -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("CUE_ASSETS") is .Some(dir) { return dir }
     if std.sys.Env.arg0_bytes() is .Some(arg) {
         let exe = std.text.from_utf8_lossy(arg)
-        if (try std.path.parent(exe)) is .Ok(bin) {
+        if (try std.path.parent_in(std.path.host_flavor(), exe)) is .Ok(bin) {
             if asset_root(bin) is .Some(root) { return root }
         }
     }
