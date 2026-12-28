@@ -47,6 +47,7 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
         s.rendering = .None
         for d in mut s.documents {
             if d.id != reply.id { continue }
+            d.reusable = .Some(move reply.request)
             match move reply.frame {
                 .Ok(.Draw(frame)) => install_frame(mut r, mut d, move frame)
                 .Ok(.Unchanged) => ()
@@ -62,10 +63,8 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: previ
         if !d.checked { load_tracks(mut d); d.checked = true }
         let key = frame_key(d, info)
         if s.rendering.is_none() && d.rendered != .Some(key) {
-            d.rendered = .Some(key)
             s.rendering = .Some(d.id)
-            worker.request(preview.Request { id: d.id, dir: d.dir.clone(), snapshot: preview.Snapshot.new(d.model.project),
-                size: key.size, t: key.t, force_draw: d.model.image.is_none(), decode_max_w: preview.PREVIEW_DECODE_MAX_W })
+            worker.request(next_frame(mut d, key))
             r.wake_now()
         }
         if d.model.crop.is_some() && d.model.crop_image.is_none() {
@@ -119,6 +118,23 @@ priv fn inspector_thumbnail(mut r: ui.app.Runner<Window, Msg>, mut d: Document, 
 
 @derive(Copy, Eq)
 priv struct FrameKey { revision: u64, size: (u32, u32), t: f64 }
+
+priv fn next_frame(mut d: Document, key: FrameKey) -> preview.Request {
+    let previous = d.rendered
+    d.rendered = .Some(key)
+    let request = match move std.mem.replace(mut d.reusable, .None) {
+        .Some(req) => {
+            if !(previous is .Some(k) && k.revision == key.revision) { req.snapshot.update(d.model.project) }
+            req.t = key.t
+            req.size = key.size
+            move req
+        }
+        .None => preview.Request { id: d.id, dir: d.dir.clone(), snapshot: preview.Snapshot.new(d.model.project),
+            size: key.size, t: key.t }
+    }
+    request.force_draw = d.model.image.is_none()
+    move request
+}
 
 priv fn frame_key(d: Document, info: ui.WindowInfo) -> FrameKey {
     let size = d.model.preview_size(info.w, info.h, info.scale)

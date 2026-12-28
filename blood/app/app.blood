@@ -4,7 +4,7 @@ namespace app
 pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker, Prompt, Camera }
 
 pub enum Msg {
-    Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
+    ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
     PairWith(u64, str), Import, Page(bool), Client(u64), CopyAgent(bool), ClearCopy(u64)
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
@@ -20,6 +20,7 @@ priv struct Document {
     saved: u64 = 0
     checked: bool = false
     rendered: Option<FrameKey> = .None
+    reusable: Option<preview.Request> = .None
 }
 
 pub struct App {
@@ -75,12 +76,13 @@ priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
 
 priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
     sh.on_quit(.Quit)
-    sh.every("pump", std.time.millis(if s.rendering.is_some() { 12 } else if s.prompt.window().is_some() { 16 } else if s.camera.device.is_some() { 32 } else { 80 }), .Pump)
+    if !s.actions.is_empty() || s.reveal.is_some() || s.bar.due.is_some() {
+        sh.every("pump", std.time.millis(12), .Pump)
+    }
     if s.library_open {
         sh.window_with(.Library, "Blood Studio", ui.app.WindowSpec { kind: .Standard {
             initial_size: ui.app.Size.new(1180.0, 780.0), min: .Some(ui.app.Size.new(820.0, 480.0)) } })
         sh.on_close(.Close(.Library))
-        sh.every("library", std.time.millis(1200), .Refresh)
     }
     if s.prefs.open {
         sh.window_with(.Settings, "Settings", ui.app.WindowSpec { kind: .Standard {
@@ -229,10 +231,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         }
         .Pulse => update_elapsed(mut s.hud)
         .Pump => {
-            if s.lib.cards.is_empty() && !s.lib.agents {
-                let t = (std.sys.Clock.now() % 2000000000).to_f32() / 1000000000.0
-                s.lib.pulse = 0.3 + 0.7 * (1.0 - (t - 1.0).abs())
-            }
             if move std.mem.replace(mut s.reveal, .None) is .Some(path) {
                 cmds.send(.Reveal(if std.os.target() is .Linux { project_library(path) } else { path.clone() }))
             }
@@ -267,7 +265,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             }
             break
         }
-        .Refresh => if !s.hud.active { refresh(mut s) }
         .PairWith(id, dir) => choose_pair(mut s, id, dir)
         .Import => { dismiss(mut s); import_capture(mut s) }
         .Page(agents) => { dismiss(mut s); s.lib.agents = agents }
@@ -423,7 +420,8 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
-        if !mcp.disabled() { runner.set_idle_wait_ms(50) }
+        let scan_at = std.sys.Clock.now() + 1200000000
+        runner.set_idle_wait_ms(50)
         let playback = Playback {}
         defer Playback.close(move playback)
         let feed: Option<media.CameraFeed> = .None
@@ -441,6 +439,25 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
             if runner.open_error_count() > 0 {
                 std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
                 return 2
+            }
+            // Polling for background work must not create application messages that
+            // invalidate every window. Redraw only when a result changes its owner.
+            let now = std.sys.Clock.now()
+            if s.library_open && !s.hud.active && now >= scan_at {
+                scan_at = now + 1200000000
+                match try scan(mut s.lib) {
+                    .Ok(true) => runner.invalidate(.Library)
+                    .Ok(false) => ()
+                    .Err(_) => if s.error.is_empty() {
+                        s.error = "Cannot read ${s.lib.root}."
+                        runner.invalidate(.Library)
+                    }
+                }
+            }
+            if s.library_open && s.lib.cards.is_empty() && !s.lib.agents && !s.hud.active {
+                let t = (now % 2000000000).to_f32() / 1000000000.0
+                s.lib.pulse = 0.3 + 0.7 * (1.0 - (t - 1.0).abs())
+                runner.invalidate(.Library)
             }
             sync_automation(mut runner, mut s, bridge, mut remote)
             if remote.recording() && s.hud.action is .Some(.Start) {
@@ -462,6 +479,8 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
             if sync_recording(mut recording, mut s, mut feed) { runner.invalidate_all(); runner.wake_now() }
             sync_prompt(mut runner, mut s, mut voice, was_recording, action)
             sync_camera(mut s, mut feed, mut runner)
+            runner.set_idle_wait_ms(if s.rendering.is_some() { 8 } else if s.prompt.window().is_some() { 16 }
+                else if s.camera.device.is_some() { 32 } else { 50 })
         }
         0
 }

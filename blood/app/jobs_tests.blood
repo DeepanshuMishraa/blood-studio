@@ -49,3 +49,22 @@ test "pairing stays in the active library and persists the relative sibling name
         assert p == s.documents[0].model.project
     }
 }
+
+test "recycled playback requests keep their snapshot until an edit, without missing updates" {
+    let d = Document { id: 7, dir: "/lib/demo", model: editorui.Model.open(stored_project("Take")) }
+    let key = FrameKey { revision: 0, size: (320, 180), t: 0.0 }
+    let first = next_frame(mut d, key)
+    assert first.force_draw && first.snapshot.project.name == "Take"
+    d.reusable = .Some(move first)
+    d.model.image = ui.ImageId { raw: 1 }
+    key.t = 0.25
+    let later = next_frame(mut d, key)
+    assert !later.force_draw && later.id == 7 && later.t == 0.25 && d.reusable.is_none()
+    d.reusable = .Some(move later)
+    d.model.project.name = "Revised"
+    d.model.changed()
+    key.revision = d.model.revision
+    key.size = (640, 360)
+    let edit = next_frame(mut d, key)
+    assert edit.snapshot.project.name == "Revised" && edit.size == key.size
+}

@@ -1,6 +1,8 @@
 namespace preview
 
-pub struct Reply { pub id: u64, pub frame: Result<Update, PreviewError> }
+// Return ownership of the snapshot to the caller. Playback can change only
+// the clock and move the same project and text tracks back to this worker.
+pub struct Reply { pub id: u64, pub frame: Result<Update, PreviewError>, pub request: Request }
 
 pub struct Previewer {
     priv root: str
@@ -66,7 +68,7 @@ pub fn Previewer.worker(p: Previewer, renderer: render.Renderer) needs { std.sys
             if slot.is_none() { slot = state.click_times() }
         }
         if p.requests.len() == 0 {
-            latest(p.replies, Reply { id: req.id, frame: move frame })
+            latest(p.replies, Reply { id: req.id, frame: move frame, request: move req })
         } else {
             state.reuse = render.FrameReuse.new()
         }
