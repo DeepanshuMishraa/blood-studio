@@ -1,0 +1,163 @@
+namespace app
+
+@derive(Copy)
+pub enum RecordAction { Start, Pause, Resume, Stop, Restart, Discard, Confirm(Option<bool>), Drag(ui.DragEvent) }
+
+priv struct RecordingHud {
+    active: bool = false
+    action: Option<RecordAction> = .None
+    started: u64 = 0
+    paused: Option<u64> = .None
+    elapsed: f64 = 0.0
+    message: str = ""
+    confirm_restart: Option<bool> = .None
+    origin: ui.app.Point = ui.app.Point { x: 12.0, y: 64.0 }
+    system_audio: bool = false
+    mic: bool = false
+}
+
+priv fn next_device(list: [media.DeviceInfo], now: Option<str>) -> Option<str> {
+    if list.is_empty() { return .None }
+    if now is .Some(id) {
+        for i in 0..list.len() {
+            if list[i].id == id && i + 1 < list.len() { return .Some(list[i + 1].id.clone()) }
+        }
+        return .None
+    }
+    .Some(list[0].id.clone())
+}
+
+priv fn device_label(label: str, list: [media.DeviceInfo], id: Option<str>) -> str {
+    if list.is_empty() { return "$label: none" }
+    if id is .Some(val) { for item in list { if item.id == val { return "$label: ${item.name}" } } }
+    "$label: off"
+}
+
+priv fn recording_inputs(s: App, mut v: ui.View<Msg>) {
+    let b = s.bar
+    let p = s.palette
+    v.row("inputs", ui.Box { gap: 8.0, justify: .Center }) { v =>
+        button(mut v, p, "cam", device_label("Camera", b.devices.cameras, b.camera), .Bar(.Camera), b.camera.is_some())
+        button(mut v, p, "mic", device_label("Mic", b.devices.mics, b.mic), .Bar(.Mic), b.mic.is_some())
+        button(mut v, p, "audio", "System audio", .Bar(.SystemAudio), s.settings.system_audio)
+        if std.os.target() is .MacOs { button(mut v, p, "keys", "Keystrokes", .Bar(.Keys), s.settings.record_keys) }
+    }
+}
+
+priv fn recording_shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
+    let h: f32 = if s.hud.message.is_empty() { 64.0 } else { 118.0 }
+    sh.window_with(.Hud, "Recording", ui.app.WindowSpec { screen_share_private: true, kind: .OverlayHud {
+        size: ui.app.Size.new(464.0, h), origin: .Some(s.hud.origin), close: .Ask } })
+    sh.on_close(.Close(.Hud))
+    sh.every("clock", std.time.millis(250), .Pulse)
+}
+
+priv fn update_elapsed(mut hud: RecordingHud) needs { std.sys.Clock } {
+    if !hud.active { return }
+    let now = hud.paused ?? std.sys.Clock.now()
+    hud.elapsed = now.saturating_sub(hud.started).to_f64() / 1000000000.0
+}
+
+priv fn draw_hud(s: App, mut v: ui.View<Msg>) {
+    let h = s.hud
+    let p = s.palette
+    v.col("hud", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, p, 32.0) }) { v =>
+        v.row("controls", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
+            if h.confirm_restart is .Some(restart) {
+                v.text("question", if restart { "Start over?" } else { "Discard this recording?" }, type_of(mut v, p.text, 14.0))
+                button(mut v, p, "cancel", "Cancel", .Record(.Confirm(.None)))
+                button(mut v, p, "confirm", if restart { "Restart" } else { "Discard" }, .Record(if restart { .Restart } else { .Discard }), true)
+            } else {
+                let paused = h.paused.is_some()
+                let pulse = v.spring("pulse", if paused || h.elapsed.to_u64() % 2 == 0 { 1.0 } else { 0.35 }, GROW)
+                v.rect("lamp", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(hue(if paused { p.muted } else { p.signal }, ui.clamp01(pulse))) }) })
+                v.stack("grip", ui.Box { w: .Fixed(58.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { v =>
+                    v.text("time", core.format_duration(h.elapsed.floor()), type_of(mut v, p.text, 14.0, ui.FACE_TABULAR_MONO))
+                    bare(mut v, "handle", "Move recording controls", .Pulse)
+                    v.on_drag { ev => .Some(.Record(.Drag(ev))) }
+                }
+                button(mut v, p, "pause", if paused { "Resume" } else { "Pause" }, .Record(if paused { .Resume } else { .Pause }))
+                button(mut v, p, "redo", "Restart", .Record(.Confirm(.Some(true))))
+                button(mut v, p, "trash", "Discard", .Record(.Confirm(.Some(false))))
+                button(mut v, p, "stop", "Stop", .Record(.Stop), true)
+            }
+        }
+        if !h.message.is_empty() { v.text_box("warning", h.message, .Fill, .Hug, type_of(mut v, p.muted)) }
+    }
+}
+
+priv fn close_recording(move recording: Option<media.Recording>) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    match move recording {
+        .None => ()
+        .Some(session) => if (try media.Recording.stop(move session)) is .Err(e) { std.sys.Stdio.eprintln(e.message()) }
+    }
+}
+
+priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.Host } {
+    let dir = core.new_capture_dir(.Recording) catch { e => { s.bar.open = true; s.bar.notice = "Cannot create recording folder: $e"; return .None } }
+    let phone = s.bar.target is .Phone(_)
+    let opts = media.RecordOptions {
+        camera: if phone { .None } else { s.bar.camera.clone() }, camera_preview: s.settings.camera_preview,
+        mic: s.bar.mic.clone(), system_audio: s.settings.system_audio, keys: s.settings.record_keys && std.os.target() is .MacOs, fps: 60,
+    }
+    let session = media.Recording.start(s.bar.target, dir, opts) catch { e => { s.bar.open = true; s.bar.notice = e.message(); return .None } }
+    let origin = ui.app.Point.new(12.0, 64.0)
+    for screen in s.bar.devices.displays {
+        if s.bar.target is .Display(id) && id != screen.id { continue }
+        origin.x = screen.x + if s.settings.hud_edge is .Left { 12.0 } else { (screen.width - 476.0).max(0.0) }
+        origin.y = screen.y + (screen.height - 100.0).max(0.0)
+        break
+    }
+    s.hud = RecordingHud { active: true, started: std.sys.Clock.now(), origin, mic: opts.mic.is_some(), system_audio: opts.system_audio }
+    s.bar.open = false
+    .Some(move session)
+}
+
+priv fn finish_recording(mut s: App, move session: media.Recording, action: RecordAction) needs { std.sys.Host } {
+    s.hud.active = false
+    let dir = media.Recording.stop(move session) catch { e => { s.library_open = true; s.error = e.message(); return } }
+    if action is .Discard | .Restart {
+        if (try core.delete(dir)) is .Err(e) { s.error = "Couldn’t delete $dir: $e" }
+        s.library_open = true
+        return
+    }
+    let result = if s.bar.target is .Phone(_) { try core.import_phone_recording(dir) } else {
+        try core.import_recording(dir, s.hud.system_audio, s.hud.mic, s.bar.target.framing())
+    }
+    if result is .Err(e) {
+        s.library_open = true
+        s.error = "The recording was saved to $dir but could not be opened: ${e.message()}"
+        return
+    }
+    refresh(mut s)
+    open_project(mut s, dir)
+}
+
+priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App) -> bool needs { std.sys.Host } {
+    let action = std.mem.replace(mut s.hud.action, .None)
+    if action.is_none() && !s.hud.active { return false }
+    let current = std.mem.replace(mut recording, .None)
+    match move current {
+        .None => if action is .Some(.Start) { close_recording(std.mem.replace(mut recording, start_recording(mut s))) }
+        .Some(session) => {
+            if action is .Some(a) && a is .Stop | .Discard | .Restart {
+                finish_recording(mut s, move session, a)
+                if a is .Restart && s.error.is_empty() { close_recording(std.mem.replace(mut recording, start_recording(mut s))) }
+                return true
+            }
+            if action is .Some(.Pause) && s.hud.paused.is_none() {
+                if (try session.pause()) is .Err(e) { s.hud.message = e.message() }
+                else { s.hud.paused = .Some(std.sys.Clock.now()) }
+            }
+            if action is .Some(.Resume) && s.hud.paused is .Some(t) {
+                if (try session.resume()) is .Err(e) { s.hud.message = e.message() }
+                else { s.hud.started += std.sys.Clock.now().saturating_sub(t); s.hud.paused = .None }
+            }
+            if action is .Some(.Confirm(which)) { s.hud.confirm_restart = which }
+            if action is .Some(.Drag(ev)) && ev.kind is .End { s.hud.origin.x += ev.dx; s.hud.origin.y += ev.dy }
+            for warning in session.warnings() { s.hud.message = warning.clone() }
+            close_recording(std.mem.replace(mut recording, .Some(move session)))
+        }
+    }
+    action.is_some()
+}

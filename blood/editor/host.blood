@@ -40,6 +40,7 @@ pub fn Model.pair_with(mut s: Model, capture: str, other: cue.Project) {
 
 pub fn Model.set_transcript(mut s: Model, move transcript: cue.Transcript) {
     s.transcribing = false
+    s.captions.clear_search()
     s.history.snapshot(s.project)
     s.project.captions.transcript = .Some(move transcript)
     s.changed()

@@ -45,6 +45,8 @@ fn thread(w: f32, c: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle 
 fn pill(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
     let st = ui.Style { color: .Some(if selected { bone() } else { dust() }),
         bg: .Some(if selected { blood() } else { plate() }), hover_bg: .Some(if selected { hot() } else { hue(0x38252A, 1.0) }),
+        pressed_bg: .Some(if selected { blood() } else { hue(0x482C32, 1.0) }),
+        border_w: if selected { 1.0 } else { 0.0 }, border: .Some(hot()),
         radius: 14.0, font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(11.0, 7.0), animate: true }
     v.button_styled(key, label, v.style(st), move msg)
 }

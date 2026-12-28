@@ -1,0 +1,267 @@
+namespace editorui
+
+@derive(Copy, Eq)
+pub enum CaptionTab { Transcript, Templates, Saved, Style }
+
+pub enum CaptionAction {
+    Tab(CaptionTab), Query(str), Page(u64), Edit, Draft(str), Cancel, Save, StyleName(str), SaveStyle, RemoveStyle(u64)
+}
+
+@derive(Copy)
+pub enum CaptionEdit {
+    Delete, Font(cue.CaptionFont), Case(cue.LetterCase), Reveal(cue.Reveal), Growth(cue.Growth), Active(cue.Active), Saved(u64)
+}
+
+pub struct CaptionPanel {
+    pub saved: Vec<cue.SavedStyle> = []
+    pub saved_revision: u64 = 0
+    tab: CaptionTab = .Transcript
+    name: str = ""
+    draft: Option<str> = .None
+    query: str = ""
+    matches: Vec<u64> = []
+    page: u64 = 0
+}
+
+fn CaptionEdit.apply(edit: CaptionEdit, mut s: Model) {
+    match edit {
+        .Delete => {
+            s.project.captions.transcript = .None
+            s.captions.clear_search()
+            s.toast("Transcript deleted. Transcribe the microphone track to bring captions back.")
+        }
+        .Font(v) => s.project.captions.style.font = v
+        .Case(v) => s.project.captions.style.case = v
+        .Reveal(v) => s.project.captions.style.reveal = v
+        .Growth(v) => s.project.captions.style.growth = v
+        .Active(v) => s.project.captions.style.active = v
+        .Saved(i) => {
+            if i >= s.captions.saved.len() { return }
+            s.project.captions.style = s.captions.saved[i].style
+            s.project.captions.visible = true
+        }
+    }
+}
+
+fn CaptionPanel.clear_search(mut p: CaptionPanel) {
+    p.page = 0
+    p.query = ""
+    p.draft = .None
+    p.matches.clear()
+}
+
+fn Model.caption_action(mut s: Model, move action: CaptionAction) {
+    match move action {
+        .Tab(tab) => s.captions.tab = tab
+        .Query(query) => {
+            s.captions.page = 0
+            if s.project.captions.transcript is .Some(t) { s.captions.matches = t.search(query) }
+            s.captions.query = move query
+        }
+        .Page(page) => s.captions.page = page
+        .Edit => {
+            if s.project.captions.transcript is .Some(t) { s.captions.draft = .Some(t.text()) }
+        }
+        .Draft(text) => s.captions.draft = .Some(move text)
+        .Cancel => s.captions.draft = .None
+        .Save => {
+            let .Some(t) = s.project.captions.transcript else { return }
+            let .Some(text) = s.captions.draft else { return }
+            match try t.edited(text) {
+                .Ok(next) => { s.set_transcript(move next); s.toast("Transcript updated") }
+                .Err(e) => s.toast(e.message())
+            }
+        }
+        .StyleName(name) => s.captions.name = move name
+        .SaveStyle => {
+            let typed = s.captions.name.trim()
+            let name = if typed.is_empty() { "Style ${s.captions.saved.len() + 1}" } else { typed.clone() }
+            s.captions.saved.retain { style => style.name != name }
+            let style = cue.SavedStyle { name: move name, style: s.project.captions.style }
+            if (try s.captions.saved.insert(0, move style)).is_ok() {
+                s.captions.saved_revision += 1
+                s.captions.name = ""
+                s.captions.tab = .Saved
+                s.toast("Caption style saved")
+            }
+        }
+        .RemoveStyle(i) => { if (try s.captions.saved.remove(i)).is_ok() { s.captions.saved_revision += 1 } }
+    }
+}
+
+priv fn transcript_view(s: Model, mut v: ui.View<Msg>) {
+    if s.transcribing { note(mut v, "Transcribing…"); return }
+    let .Some(t) = s.project.captions.transcript else {
+        note(mut v, "Turn the microphone track into captions.")
+        pill(mut v, "transcribe", "Transcribe", true, .Host(.Transcribe))
+        return
+    }
+    if s.captions.draft is .Some(draft) {
+        note(mut v, "Words you keep stay in time.")
+        note(mut v, "Changed words replace the original words.")
+        v.field("transcript", "Edit transcript", draft, ui.FieldSpec { h: .Fixed(100.0) }) { move text => .Caption(.Draft(move text)) }
+        v.row("actions", ui.Box { gap: 6.0 }) { v =>
+            pill(mut v, "cancel", "Cancel", false, .Caption(.Cancel))
+            pill(mut v, "save", "Save", true, .Caption(.Save))
+        }
+        return
+    }
+    v.row("edit", ui.Box { gap: 6.0 }) { v =>
+        pill(mut v, "copy", "Copy transcript", false, .Host(.CopyTranscript))
+        pill(mut v, "edit", "Edit transcript", false, .Caption(.Edit))
+    }
+    pill(mut v, "again", "Transcribe again", false, .Host(.Transcribe))
+    pill(mut v, "delete", "Delete transcript", false, .CaptionLook(.Delete))
+    v.field("search", "Search", s.captions.query, ui.FieldSpec {}) { move q => .Caption(.Query(move q)) }
+    let filtered = !s.captions.query.trim().is_empty()
+    let count = if filtered { s.captions.matches.len() } else { t.words.len() }
+    let first = s.captions.page * 36
+    let end = std.num.min(first + 36, count)
+    if filtered && count == 0 { note(mut v, "No matches"); return }
+    note(mut v, "Click a word to jump there.")
+    let times = s.project.out_times()
+    if first > 0 || end < count {
+        v.row("pages", ui.Box { gap: 8.0, align: .Center }) { v =>
+            if first > 0 { pill(mut v, "prev", "‹", false, .Caption(.Page(s.captions.page - 1))) }
+            note(mut v, "${first + 1}–${end} / ${count}")
+            if end < count { pill(mut v, "next", "›", false, .Caption(.Page(s.captions.page + 1))) }
+        }
+    }
+    for row in first..end {
+        let index = if filtered { s.captions.matches[row] } else { row }
+        if index >= t.words.len() { continue }
+        let start = t.words[index].start
+        let word = t.words[index].text
+        if times.at(s.project, start) is .Some(pos) {
+            let live = s.playhead >= pos && s.playhead < pos + (t.words[index].end - start)
+            pill(mut v, "${index}", "${fmt_time(pos)}    ${word}", live, .Seek(pos))
+        } else {
+            v.stack_at("cut", index, ui.Box { w: .Fill, h: .Fixed(20.0) }) { v =>
+                let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                let width = v.measure_text(word, font)
+                note(mut v, word)
+                v.canvas("strike", ui.Size { w: width, h: 20.0 }) { mut g, _ =>
+                    g.line(pt(0.0, 8.0), pt(width, 8.0), thread(1.0, dust()))
+                }
+            }
+        }
+    }
+}
+
+priv fn sample(mut v: ui.View<Msg>, style: cue.CaptionStyle, time: f64) {
+    let words: [str; 3] = ["Every", "word", "tells"]
+    let index = std.num.min((time.rem_euclid(2.4) / 0.6).to_u64(), 2)
+    let size = (style.size * 0.4).clamp(13.0, 26.0)
+    let bg = if style.backdrop is .Some(b) { hue(b.color.u32(), b.opacity / 100.0) } else { ui.Color.clear() }
+    let face = match style.font { .Bold => ui.FACE_BOLD, .Mono => ui.FACE_MONO, _ => ui.FACE_MEDIUM }
+    v.row("sample", ui.Box { h: .Fixed(58.0), gap: size * 0.28, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: size * 0.3, clip_children: true }) }) { v =>
+        for i in 0..3 {
+            if style.reveal is .Word && i > index { continue }
+            if style.reveal is .Single && i != index { continue }
+            let fill = style.fill
+            let mark = ui.Color.clear()
+            if i == index {
+                match style.active {
+                    .Plain => {}
+                    .Fill(color) => fill = color
+                    .Marker { swatch, text } => { fill = text; mark = hue(swatch.u32(), 1.0) }
+                }
+            }
+            let alpha: f32 = if i == index { 1.0 } else { style.rest_opacity / 100.0 }
+            let st = ui.Style { color: .Some(hue(fill.u32(), alpha)), bg: .Some(mark), radius: 3.0, font: ui.Font.sized(size, face), animate: true }
+            v.text("${i}", style.case.apply(words[i]), v.style(st))
+        }
+    }
+}
+
+priv fn style_view(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let style = s.project.captions.style
+    note(mut v, "Word reveal")
+    for reveal in [cue.Reveal.Line, cue.Reveal.Word, cue.Reveal.Single] {
+        let label = match reveal { .Line => "Line", .Word => "Word by word", .Single => "One word" }
+        pill(mut v, label, label, style.reveal == reveal, .CaptionLook(.Reveal(reveal)))
+    }
+    if style.reveal is .Word {
+        note(mut v, "Line growth")
+        for growth in [cue.Growth.Full, cue.Growth.Expanding, cue.Growth.Centered] {
+            let label = match growth { .Full => "Full line", .Expanding => "Expanding", .Centered => "Centered" }
+            pill(mut v, label, label, style.growth == growth, .CaptionLook(.Growth(growth)))
+        }
+    }
+    note(mut v, "Text")
+    for font in cue.CAPTION_FONT_ALL { pill(mut v, font.label(), font.label(), style.font == font, .CaptionLook(.Font(font))) }
+    v.row("case", ui.Box { gap: 4.0 }) { v =>
+        for mode in [cue.LetterCase.AsSpoken, cue.LetterCase.Upper, cue.LetterCase.Title, cue.LetterCase.Lower] {
+            let label = match mode { .AsSpoken => "As spoken", .Upper => "AA", .Title => "Aa", .Lower => "aa" }
+            pill(mut v, label, label, style.case == mode, .CaptionLook(.Case(mode)))
+        }
+    }
+    sliders(s, mut v, [Param.CaptionSize, Param.CaptionRest, Param.CaptionShadow], w)
+    color_field(s, mut v, "Color", .Caption)
+    flip(mut v, "Outline", style.stroke is .Some(_), .Toggle(.Stroke))
+    if style.stroke is .Some(_) {
+        sliders(s, mut v, [Param.CaptionStroke], w)
+        color_field(s, mut v, "Outline color", .Stroke)
+    }
+    flip(mut v, "Background", style.backdrop is .Some(_), .Toggle(.Backdrop))
+    if style.backdrop is .Some(_) {
+        sliders(s, mut v, [Param.CaptionBg], w)
+        color_field(s, mut v, "Background color", .Backdrop)
+    }
+    note(mut v, "Active word")
+    v.row("active", ui.Box { gap: 4.0 }) { v =>
+        pill(mut v, "plain", "Same", style.active is .Plain, .CaptionLook(.Active(.Plain)))
+        pill(mut v, "fill", "Color", style.active is .Fill(_), .CaptionLook(.Active(.Fill(cue.rgb(0xFFE03A)))))
+        pill(mut v, "marker", "Marker", style.active is .Marker { .. }, .CaptionLook(.Active(.Marker { swatch: cue.rgb(0xFFE03A), text: cue.rgb(0) })))
+    }
+    if style.active is .Fill(_) { color_field(s, mut v, "Active color", .Active) }
+    if style.active is .Marker { .. } {
+        color_field(s, mut v, "Marker", .Marker)
+        color_field(s, mut v, "Marker text", .MarkerText)
+    }
+    note(mut v, "Position")
+    grid(s, mut v, .Captions, w)
+    v.field("name", "Style name", s.captions.name, ui.FieldSpec {}) { move name => .Caption(.StyleName(move name)) }
+    pill(mut v, "save", "Save", true, .Caption(.SaveStyle))
+}
+
+fn captions_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+    flip(mut v, "Show captions", s.project.captions.visible, .Toggle(.Captions))
+    for i in 0..2 {
+        v.row_at("tabs", i, ui.Box { gap: 6.0 }) { v =>
+            let tabs = [CaptionTab.Transcript, CaptionTab.Style, CaptionTab.Templates, CaptionTab.Saved]
+            for j in 0..2 {
+                let tab = tabs[i * 2 + j]
+                let name = match tab { .Transcript => "Transcript", .Style => "Style", .Templates => "Templates", .Saved => "Saved" }
+                pill(mut v, name, name, s.captions.tab == tab, .Caption(.Tab(tab)))
+            }
+        }
+    }
+    match s.captions.tab {
+        .Transcript => transcript_view(s, mut v)
+        .Style => { sample(mut v, s.project.captions.style, s.elapsed); style_view(s, mut v, w) }
+        .Saved => {
+            if s.captions.saved.is_empty() {
+                note(mut v, "Nothing saved")
+                note(mut v, "Edit a template and save it to keep it here.")
+            }
+            for i in 0..s.captions.saved.len() {
+                v.col_at("saved", i, ui.Box { gap: 4.0 }) { v =>
+                    sample(mut v, s.captions.saved[i].style, s.elapsed)
+                    v.row("buttons", ui.Box { gap: 6.0 }) { v =>
+                        pill(mut v, "apply", s.captions.saved[i].name, s.project.captions.style == s.captions.saved[i].style, .CaptionLook(.Saved(i)))
+                        pill(mut v, "remove", "Remove", false, .Caption(.RemoveStyle(i)))
+                    }
+                }
+            }
+        }
+        .Templates => {
+            for t in cue.TEMPLATE_ALL {
+                v.col(t.name(), ui.Box { gap: 4.0 }) { v =>
+                    sample(mut v, t.style(), s.elapsed)
+                    pill(mut v, "apply", t.name(), s.project.captions.style == t.style(), .Template(t))
+                }
+            }
+        }
+    }
+}
