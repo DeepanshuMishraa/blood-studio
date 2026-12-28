@@ -1,5 +1,29 @@
 namespace cue.track_tests
 
+test "inspector fields accept Unicode space and the original numeric forms" {
+    assert cue.Rgb.parse("　##AaBBcc ") == .Some(cue.rgb(0xaabbcc))
+    assert cue.Rgb.parse("#+00fff") == .Some(cue.rgb(0x000fff))
+    assert cue.parse_speed("　2 × ")? == 2.0
+    assert cue.parse_speed("+2e0x")? == 2.0
+    assert cue.parse_speed(".5")? == 0.5
+    assert cue.SpeedError.OutOfRange(12.0).message() == "12x is out of range. Choose a speed from 0.1x to 8x."
+    assert cue.SpeedError.OutOfRange(-0.0000001).message().starts_with("-0.0000001x")
+    assert cue.SpeedError.OutOfRange(1.0e20).message().starts_with("100000000000000000000x")
+}
+
+test "active music borrows the selected bed only while both levels are on" {
+    let a = cue.Audio {}
+    assert a.active_music().is_none()
+    a.music = .Some(cue.Music.new("bed", cue.FULL_LEVEL, 2.0))
+    let .Some(m) = a.active_music() else { assert false; return }
+    assert m.file == "bed" && m.clips.len() == 1
+    a.master.on = false
+    assert !a.music_active()
+    a.master.on = true
+    a.edit_music { mut music => music.level.on = false }
+    assert !a.music_active()
+}
+
 test "Unicode casing keeps title scalar based and search context sensitive" {
     assert cue.LetterCase.Title.apply("ßTRΑẞΕ") == "SStrαßε"
     assert cue.LetterCase.Upper.apply("Straße ﬃ κόσμος") == "STRASSE FFI ΚΌΣΜΟΣ"

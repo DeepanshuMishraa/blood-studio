@@ -1,0 +1,72 @@
+namespace helper
+
+test "pauses are idempotent, remove wall time, and stop on the wire command" {
+    let pause = Pause {}
+    assert control(mut pause, "pause\n", 10.25)
+    assert control(mut pause, " pause ", 11.25)
+    assert control(mut pause, "resume", 20.0)
+    assert control(mut pause, "resume", 24.0)
+    assert pause.offset == 9.75
+    assert control(mut pause, "pause", 100.0)
+    assert control(mut pause, "resume", 101.5)
+    assert pause.offset == 11.25
+    assert !control(mut pause, " stop\r\n", 102.0)
+}
+
+test "writer bit rate respects the 6 and 30 megabit caps" {
+    assert bitrate(640, 480) == 6000000
+    assert bitrate(3840, 2160) == 16588800
+    assert bitrate(7680, 4320) == 30000000
+    assert std.mem.size_of<Timing>() == 72
+    assert std.mem.size_of<Event>() == 40
+}
+
+test "cursor and shortcut records use screen time and local point coordinates" {
+    let events = Events {}
+    let rect = Rect { x: -1024.0, y: 40.0, w: 1000.0, h: 600.0 }
+    let labels: Vec<str> = ["a"]
+    let event = Event { time: 9.0, x: -1000.5, y: 200.0, kind: 1, button: 1, code: 0, flags: 0 }
+    log_event(mut events, event, 10.0, rect, labels)
+    assert events.pointers.len() == 1
+    assert events.pointers[0].t == 0.0
+    assert events.pointers[0].x == 23.5 && events.pointers[0].y == 160.0
+    assert events.pointers[0].k == "down" && events.pointers[0].b == 1
+    event.kind = 3
+    event.time = 11.0
+    event.flags = 0x1e0000
+    log_event(mut events, event, 10.0, rect, labels)
+    event.kind = 4
+    event.time = 11.5
+    log_event(mut events, event, 10.0, rect, labels)
+    assert events.keys.contains(r#""mods":["ctrl","alt","shift","cmd"]"#)
+    assert events.keys.ends_with(r#"{"t":1.5,"k":"up","code":0}"#)
+    let meta = Meta { width: 2000, height: 1200, scale: 2.0, fps: 60, points_w: rect.w, points_h: rect.h,
+        has_system_audio: true, has_mic: true }
+    assert !cursor_log(meta, events, .None).contains("keys")
+    let blob = cursor_log(meta, events, .Some(true))
+    assert std.json.Cursor.new(blob).field("keys_access")?.as_bool()?
+    assert std.json.Cursor.new(blob).field("meta")?.field("points_w")?.as_f64()? == 1000.0
+}
+
+test "window pill detector and antialiasing" {
+    assert purple(213, 63, 122)
+    assert !purple(170, 63, 122)
+    assert !purple(220, 150, 180)
+    assert !purple(213, 77, 77)
+    assert mix(0, 255, 0.5) == 128
+    assert mix(251, 10, 1.0) == 10
+}
+
+test "only consented non-secure presses contribute labels, without repeats" {
+    let state = InputState { clock: NIL, events: NIL, keys: 0 }
+    assert !key_changed(mut state, 0, true, false)
+    state.keys = 1
+    assert !key_changed(mut state, 55, true, false)
+    assert !key_changed(mut state, 11, true, true)
+    assert !key_changed(mut state, 11, false, false)
+    assert key_changed(mut state, 123, true, false)
+    assert !key_changed(mut state, 123, true, false)
+    assert key_changed(mut state, 123, false, false)
+    assert special(123) == .Some("left")
+    assert special(99) == .Some("F3")
+}

@@ -1,0 +1,100 @@
+namespace editorui
+
+fn recording() -> Model {
+    Model.open(cue.Project.new("Studio", cue.Source {
+        kind: .Recording, width: 1920, height: 1080, fps: 60.0, duration: 24.0,
+        has_camera: true, camera_offset: 0.0, has_system_audio: true, has_mic: true,
+        points_w: 960.0, points_h: 540.0,
+    }))
+}
+
+test "visible bars keep their bucket at fractional and extreme scroll" {
+    assert visible_samples(-4.5, 3.0, 20, 9.0) == (1, 5)
+    assert visible_samples(-6.0, 3.0, 20, 9.0) == (2, 5)
+    assert visible_samples(10.0, 3.0, 20, 9.0) == (0, 0)
+    assert visible_samples(-60.0, 3.0, 20, 9.0) == (20, 20)
+    assert visible_samples(-12.0, 3.0, 0, 9.0) == (0, 0)
+    assert visible_samples(-1200000.0, 3.0, 960000, 1200.0) == (400000, 400400)
+}
+
+test "split keeps every character and puts tenths last" {
+    let times: [f64; 6] = [0.0, 0.05, 9.96, 59.95, 61.3, 3599.9]
+    for t in times {
+        let (whole, sub) = split_timecode(t)
+        assert "${whole}${sub}" == fmt_time(t)
+        assert sub.starts_with(".") && sub.len() == 2
+        assert !whole.contains(".")
+    }
+    let (whole, sub) = split_timecode(65.3)
+    assert whole == "1:05" && sub == ".3"
+}
+
+test "sheet curve runs from rest to rest and front loads" {
+    assert ease_sheet(0.0).abs() < 0.001
+    assert (ease_sheet(1.0) - 1.0).abs() < 0.001
+    assert ease_sheet(0.3) > 0.6
+    let last: f32 = 0.0
+    for i in 0..21 {
+        let y = ease_sheet(i.to_f32() / 20.0)
+        assert y + 0.0001 >= last
+        last = y
+    }
+}
+
+test "canvas keeps its margin and never reaches under the deck" {
+    assert canvas_insets(.None, .None) == (40.0, 32.0, 40.0, 32.0)
+    assert canvas_insets(.Some((52.0, 600.0)), .Some(612.0)) == (40.0, 32.0, 40.0, 32.0)
+    let (_, _, _, bottom) = canvas_insets(.Some((52.0, 640.0)), .Some(600.0))
+    assert 640.0 - bottom == 600.0 - 32.0
+}
+
+test "a slider drag edits a single keyframe and records one undo" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .AddZoom, mut cmds)
+    on(mut s, .Keyframed, mut cmds)
+    on(mut s, .Side(.End), mut cmds)
+    let before = s.project.clone()
+    on(mut s, .Set { param: .ZoomScale, value: 2.5, kind: .Start }, mut cmds)
+    on(mut s, .Set { param: .ZoomScale, value: 2.7, kind: .Move }, mut cmds)
+    on(mut s, .Set { param: .ZoomScale, value: 3.2, kind: .End }, mut cmds)
+    assert s.project.zoom.blocks[0].scale == 1.8
+    assert s.project.zoom.blocks[0].keyframe(.End).scale == 3.2
+    on(mut s, .Undo, mut cmds)
+    assert s.project == before
+    on(mut s, .Redo, mut cmds)
+    assert s.project.zoom.blocks[0].keyframe(.End).scale == 3.2
+}
+
+test "the timeline trims in source time and zooms around the playhead" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.project.segments[0].speed = 2.0
+    let g = TrackEvent { item: .Segment(0), kind: .Start, grab: .Left, delta: 0.0, start: 0.0, end: 24.0 }
+    s.track_event(g)
+    s.track_event(TrackEvent { kind: .Move, delta: 1.25, ..g })
+    s.track_event(TrackEvent { kind: .End, delta: 1.25, ..g })
+    assert s.project.segments[0].start == 2.5
+    assert s.duration() == 10.75
+    s.seek(5.0)
+    let x = s.axis(1024.0).x(s.playhead)
+    on(mut s, .Scale { factor: 2.0, width: 1024.0 }, mut cmds)
+    assert (x - s.axis(1024.0).x(s.playhead)).abs() < 0.001
+    on(mut s, .Split, mut cmds)
+    assert s.project.segments.len() == 2
+    assert s.project.segments[0].end == 12.5
+}
+
+test "all editor drawers declare real project controls" {
+    let s = recording()
+    s.project.keys.capture = .Recorded
+    s.project.pair = .Some(cue.Pair { capture: "second" })
+    s.image = ui.ImageId { raw: 1 }
+    let _ = s.add_zoom(1.0)
+    for p in [Panel.Zoom, Panel.Background, Panel.Window, Panel.Cursor, Panel.Camera, Panel.Sound, Panel.Captions, Panel.Keys, Panel.Pair, Panel.Layout] {
+        s.panel = p
+        let v = ui.View.new<Msg>(512, 1280.0, 768.0)
+        draw(s, mut v)
+        assert v.node_count() > 60
+    }
+}

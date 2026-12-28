@@ -225,7 +225,7 @@ pub fn Settings.reset_shortcuts(mut s: Settings) {
 }
 
 pub fn Settings.path() -> str needs { std.sys.Env } {
-    std.path.join(config_root(), "settings.json")
+    child(config_root(), "settings.json")
 }
 
 pub fn Settings.load() -> (Settings, Option<str>) needs { std.sys.Env, std.sys.Fs } {

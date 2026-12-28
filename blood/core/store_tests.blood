@@ -1,0 +1,103 @@
+namespace core
+
+test "index observes atomic replacements and forgets deleted and invalid captures" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("index")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let dir = base.join("recording")?
+        std.sys.Fs.make_dir_all(dir)?
+        let p = import_screenshot(dir, 640, 480, .Bare)?
+        p.source.kind = .Recording
+        p.name = "first"
+        p.segments.push(cue.Segment { start: 1.0, end: 9.0, speed: 1.0, hide_cursor: false })
+        save(dir, p)?
+        let index = Index {}
+        let first = index.scan(base.path())
+        assert first[0].duration == .Some(8.0)
+        assert index.scan(base.path()) == first
+        let path = project_path(dir)
+        let stamp = std.sys.Fs.stat(path)?.modified
+        p.name = "other"
+        p.segments[0].speed = 2.0
+        save(dir, p)?
+        std.sys.Fs.set_times(path, .Omit, .At(stamp))?
+        let edited = index.scan(base.path())
+        assert edited[0].name == "other"
+        assert edited[0].duration == .Some(4.0)
+        std.sys.write_text(path, "{")?
+        assert index.scan(base.path()).is_empty()
+        save(dir, p)?
+        assert index.scan(base.path()) == edited
+        delete(dir)?
+        assert index.scan(base.path()).is_empty()
+        assert index.projects.is_empty()
+        std.sys.Fs.make_dir_all(dir)?
+        assert index.scan(base.path()).is_empty()
+        save(dir, p)?
+        assert index.scan(base.path())[0].name == "other"
+        let renamed = base.join("renamed")?
+        std.sys.Fs.rename(dir, renamed)?
+        assert index.scan(base.path())[0].dir == renamed
+        delete(renamed)?
+    }
+}
+
+test "project round trips through disk" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = import_screenshot(tmp.path(), 800, 600, .Bare)?
+        assert load(tmp.path())? == p
+    }
+}
+
+test "corrupt project error names file and reassures" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.write_text(project_path(tmp.path()), "{nope")?
+        let .Err(e) = try load(tmp.path()) else { assert false; return }
+        assert e.message.contains("project.json") && e.message.contains("untouched")
+    }
+}
+
+test "durations format as m:ss" {
+    assert format_duration(44.2) == "0:44"
+    assert format_duration(125.0) == "2:05"
+}
+
+test "capture names and timestamped folders preserve legacy formatting" {
+    let time = std.time.utc(std.time.parse_rfc3339("2024-03-01T15:09:18.006150Z")?)
+    assert default_name(.Screenshot, time) == "Screenshot 03/01/24, 3:09 PM"
+    assert folder_name(.Recording, time) == "rec-20240301-150918-006"
+    let midnight = std.time.utc(std.time.Timestamp { ns: 0 })
+    assert default_name(.Recording, midnight) == "Screen Recording 01/01/70, 12:00 AM"
+    assert folder_name(.Screenshot, midnight) == "shot-19700101-000000-000"
+}
+
+test "legacy project folders survive load and save byte for byte" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("golden")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for kind in ["shot", "rec"] {
+            let dir = "blood/core/fixtures/$kind"
+            let expected = std.sys.Fs.read(project_path(dir))?
+            let p = load(dir)?
+            assert p.name == kind
+            save(tmp.path(), p)?
+            assert std.sys.Fs.read(project_path(tmp.path()))? == expected
+        }
+    }
+}
+
+test "migration recognises only a legacy library" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("migration")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("rec-20240301-150918-006")?
+        std.sys.Fs.make_dir_all(dir)?
+        assert !legacy_library(tmp.path())
+        let _ = import_screenshot(dir, 42, 24, .Bare)?
+        assert legacy_library(tmp.path())
+    }
+}

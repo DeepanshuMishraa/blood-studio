@@ -38,6 +38,17 @@ test "spring lags behind raw motion" {
     assert s.vx > 0.0
 }
 
+test "spring and camera follow match the recorded Rust samples" {
+    let t = track([
+        event(0.0, 10.0, 22.0, .Move), event(1.11, 89.0, 40.0, .Down),
+        event(1.2, 83.0, 41.0, .Up), event(3.2, 13.0, 97.0, .Move),
+    ])
+    t.rebuild(cue.CURSOR_GLIDE)
+    assert t.at(0.1).get()? == cue.CursorSample { x: 0.10688481, y: 0.22156873, vx: 0.18799682, vy: 0.042834554 }
+    assert t.at(73.0 / 60.0).get()? == cue.CursorSample { x: 0.81576324, y: 0.38613188, vx: 0.31099963, vy: 0.14834945 }
+    assert t.follow_at(2.5).get()? == cue.V2 { x: 0.60005933, y: 0.58515185 }
+}
+
 test "weight slows response" {
     let ev: Vec<cue.RawEvent> = [event(0.0, 0.0, 0.0, .Move), event(0.01, 100.0, 0.0, .Move)]
     let light = track(ev)

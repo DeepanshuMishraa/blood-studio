@@ -1,0 +1,46 @@
+namespace app
+
+priv fn load_picture(dir: str, full: bool) -> Option<image.Image> needs { std.sys.Fs } {
+    let thumb = std.path.join(dir, "thumb.png")
+    let source = std.path.join(dir, "source.png")
+    let path = if full && (std.sys.Fs.exists(source) ?? false) || !(std.sys.Fs.exists(thumb) ?? false) { source } else { thumb }
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return .None }
+    if stat.len > 134217728 { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let .Ok(im) = try image.png_decode(bytes, image.Caps { max_pixels: 33554432 }, .Libpng) else { return .None }
+    if !full && im.w > 640 {
+        let height = std.num.max(640 * im.h.to_u64() / im.w.to_u64(), 1).to_u32()
+        return (try image.resize(im, 640, height)).ok()
+    }
+    .Some(move im)
+}
+
+priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } {
+    let .Some(im) = load_picture(dir, !(id is .Library)) else { return ui.ImageId.none() }
+    let image_id = ui.ImageId.none()
+    let _ = r.with_window(id) { w => image_id = w.upload_image(im.pixels, im.w.to_u64(), im.h.to_u64()) }
+    r.invalidate(id)
+    image_id
+}
+
+priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.WindowHost, std.sys.Fs } {
+    if r.is_open(.Library) {
+        if !s.lib.retired.is_empty() {
+            let _ = r.with_window(.Library) { w => for id in s.lib.retired { w.release_image(id) } }
+            s.lib.retired.clear()
+        }
+        let remaining = false
+        for c in mut s.lib.cards {
+            if c.checked { continue }
+            if remaining { r.wake_now(); break }
+            c.image = upload_picture(mut r, .Library, c.dir)
+            c.checked = true
+            remaining = true
+        }
+    }
+    for d in mut s.documents {
+        if d.checked || !r.is_open(.Project(d.id)) { continue }
+        d.image = upload_picture(mut r, .Project(d.id), d.dir)
+        d.checked = true
+    }
+}

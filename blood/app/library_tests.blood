@@ -1,0 +1,65 @@
+namespace app
+
+priv fn fixture_card(t: std.time.Timestamp) -> Card {
+    let stat = std.sys.Stat { kind: .File, len: 1, modified: t, inode: 1 }
+    Card { name: "x", dir: "x", date: std.time.utc(t).date, time: "00:00", duration: .None, created: t, revision: stat }
+}
+
+test "days read as today yesterday then dates" {
+    let now = std.time.civil_from_days(20000)
+    assert day_label(now, now) == "Today"
+    assert day_label(std.time.add_days(now, -1), now) == "Yesterday"
+    let old = day_label(std.time.add_days(now, -40), now)
+    let digit = false
+    for c in old.chars() { if c >= '0' && c <= '9' { digit = true } }
+    assert digit
+    assert day_label(std.time.add_days(now, -4), now) == "Monday"
+    assert day_label(std.time.civil_from_days(0), now) == "January 1, 1970"
+}
+
+test "sheet groups by day and wraps rows at the column count" {
+    let now = std.time.Timestamp { ns: 1728000000000000000 }
+    let older = std.time.Timestamp { ns: now.ns - 3 * 86400000000000 }
+    let caps: Vec<Card> = [fixture_card(now), fixture_card(now), fixture_card(now), fixture_card(older)]
+    let ids: [u64; 4] = [0, 1, 2, 3]
+    let rows = sheet_rows(caps, ids, 2, std.time.utc(now).date)
+    assert rows.len() == 5
+    assert rows[0] is .Day { count: 3, .. }
+    assert rows[1] == .Cards([0, 1])
+    assert rows[2] == .Cards([2])
+    assert rows[3] is .Day { count: 1, .. }
+    assert rows[4] == .Cards([3])
+}
+
+priv fn stored_project(name: str) -> cue.Project {
+    cue.Project.new(name, cue.Source { kind: .Recording, width: 1200, height: 800, duration: 30.0, fps: 60.0,
+        has_camera: false, has_system_audio: true, has_mic: false, camera_offset: 0.0, points_w: 600.0, points_h: 400.0 })
+}
+
+test "library scans valid projects and notices same sized atomic saves" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/clips/a")?
+        std.sys.Fs.make_dir_all("/clips/b")?
+        std.sys.write_text("/clips/a/project.json", std.json.encode(stored_project("Checkouts")))?
+        std.sys.write_text("/clips/b/project.json", "{")?
+        let s = App { lib: Library { root: "/clips", today: std.time.civil_from_days(0) } }
+        assert scan(mut s.lib)?
+        assert s.lib.cards.len() == 1
+        assert s.lib.cards[0].name == "Checkouts"
+        assert s.lib.cards[0].duration == .Some(30.0)
+        assert !scan(mut s.lib)?
+        assert (try load_project("/clips/b")) is .Err(.Invalid(_))
+        std.sys.write_text("/clips/a/next", std.json.encode(stored_project("New name!")))?
+        std.sys.Fs.rename("/clips/a/next", "/clips/a/project.json")?
+        assert scan(mut s.lib)?
+        assert s.lib.cards[0].name == "New name!"
+        s.lib.query = "NAME"
+        assert order(s.lib, true) == [0]
+        s.lib.kind = 1
+        assert order(s.lib, false).is_empty()
+        open_project(mut s, "/clips/a")
+        open_project(mut s, "/clips/a")
+        assert s.documents.len() == 1
+        assert s.documents[0].project == stored_project("New name!")
+    }
+}

@@ -1,0 +1,144 @@
+namespace media
+
+pub struct MaskTrack {
+    pub w: u32
+    pub h: u32
+    pub fps: f32
+    priv fd: std.os.Fd
+    priv frame_len: u64
+    priv count: u64
+}
+
+pub fn MaskTrack.load(path: str) -> Option<MaskTrack> needs { std.sys.Fs } {
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(f) => move f, .Err(_) => return .None }
+    let b = std.bytes.Bytes.new()
+    let len = std.sys.Fs.size(fd) ?? 0
+    if len > 16 && (std.sys.Fs.read_at(fd, 0, 16, mut b) ?? 0) == 16 {
+        let w = std.bytes.load_u32_le(b.view_of(), 0)
+        let h = std.bytes.load_u32_le(b.view_of(), 4)
+        let count = std.bytes.load_u32_le(b.view_of(), 8).to_u64()
+        let fps = std.bytes.load_u32_le(b.view_of(), 12).to_f32().max(1.0)
+        let frame_len = w.to_u64() * h.to_u64()
+        if count > 0 && frame_len > 0 && frame_len <= (len - 16) / count {
+            return .Some(MaskTrack { w, h, fps, fd: move fd, frame_len, count })
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    .None
+}
+
+pub fn MaskTrack.close(move m: MaskTrack) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move m.fd) }
+
+pub fn close_mask(move mask: Option<MaskTrack>) needs { std.sys.Fs } {
+    match move mask {
+        .Some(m) => MaskTrack.close(move m)
+        .None => ()
+    }
+}
+
+pub fn MaskTrack.at(m: MaskTrack, t: f64) -> Option<cue.Mask8> needs { std.sys.Fs } {
+    let i = (t * m.fps.to_f64()).clamp(0.0, (m.count - 1).to_f64()).to_u64()
+    let data = std.bytes.Bytes.with_capacity(m.frame_len)
+    if (std.sys.Fs.read_at(m.fd, 16 + i * m.frame_len, m.frame_len, mut data) ?? 0) != m.frame_len { return .None }
+    .Some(cue.Mask8 { w: m.w, h: m.h, data: std.bytes.Bytes.into_vec(move data) })
+}
+
+priv fn valid_mask(path: str) -> bool needs { std.sys.Fs } {
+    let mask = MaskTrack.load(path)
+    let ok = mask is .Some
+    close_mask(move mask)
+    ok
+}
+
+priv fn segment_to_file(helper: str, camera: str, out: str, cancel: std.sync.Atomic<bool>, total: u64, on_frames: (u64, u64) -> ()) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { MediaError } {
+    let reader = start_lines(helper, ["segment", "--in", camera.clone(), "--out", out.clone(), "--temporary"])?
+    reader.child.close_stdin()
+    let last: Option<Event> = .None
+    while !cancel.load(.Relaxed) {
+        match move (try next_line(mut reader, std.sys.Clock.now() + 100000000)) {
+            .Ok(line) => if line is .Some(text) {
+                if (try std.json.decode<Event>(text)) is .Ok(e) {
+                    if e.frames is .Some(n) { on_frames(if n < total { n } else { total }, total) }
+                    last = .Some(e.clone())
+                }
+            } else { break }
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+    }
+    if cancel.load(.Relaxed) { std.sys.IoChild.abort(move reader.child); return false }
+    let status = try { std.sys.IoChild.close_exit(move reader.child)? } catch { e => fail MediaError.Io(e) }
+    if last is .Some(e) {
+        if e.event == "error" { fail MediaError.Helper(e.message.clone()) }
+        if status == .Code(0) && e.event == "segmented" && valid_mask(out) { return true }
+    }
+    fail MediaError.Helper("Camera analysis stopped before the mask was complete. Retry background removal.")
+}
+
+pub fn segment(camera: str, out: str, cancel: std.sync.Atomic<bool>, on_frames: (u64, u64) -> ()) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { MediaError } {
+    if cancel.load(.Relaxed) { return false }
+    if valid_mask(out) { return true }
+    let guard = try { std.sys.Fs.open(camera, .Read)? } catch { e => fail MediaError.Io(e) }
+    defer std.sys.Fs.close_quiet(move guard)
+    while !cancel.load(.Relaxed) {
+        match try std.sys.Fs.lock(guard, .ExclusiveNonBlocking) {
+            .Ok => break
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail MediaError.Io(e.clone()) }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+        }
+    }
+    if cancel.load(.Relaxed) { return false }
+    if valid_mask(out) { return true }
+    let total = match try probe(camera) {
+        .Ok(p) => (p.duration * p.fps.to_f64()).round().max(1.0).to_u64()
+        .Err(_) => 1u64
+    }
+    let (pid, seed) = std.sys.Fs.temp_seed(out)
+    let staging = "$out.$pid.$seed.partial"
+    let result = try segment_to_file(helper_path(), camera, staging, cancel, total, on_frames)
+    if result is .Ok(done) && done && !cancel.load(.Relaxed) {
+        match try std.sys.Fs.rename(staging, out) {
+            .Ok => return true
+            .Err(e) => { let _ = try std.sys.Fs.remove(staging); fail MediaError.Io(e.clone()) }
+        }
+    }
+    let _ = try std.sys.Fs.remove(staging)
+    if result is .Err(e) { fail e.clone() }
+    false
+}
+
+test "mask track round trips header and rejects truncation and overflow" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let (pid, seed) = std.sys.Fs.temp_seed("mask")
+        let path = std.path.join(std.sys.temp_dir(), "studio-mask-$pid-$seed.bin")
+        let b = std.bytes.Bytes.new()
+        for v in [2u32, 2u32, 2u32, 30u32] { b.push_u32_le(v) }
+        let first: Vec<u8> = [0, 64, 128, 255]
+        let last: Vec<u8> = [1, 2, 3, 4]
+        b.push_bytes(first)
+        b.push_bytes(last)
+        std.sys.Fs.write_atomic(path, b.view_of())?
+        let loaded = MaskTrack.load(path)
+        assert loaded is .Some
+        match move loaded {
+            .Some(m) => {
+                defer MaskTrack.close(move m)
+                assert m.at(0.0) is .Some(x) && x.data == first
+                assert m.at(1.0) is .Some(y) && y.data == last
+                assert m.at(-1.0) is .Some(z) && z.data == first
+                let fd = std.sys.Fs.open(path, .Truncate)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, Vec.filled(16, 1u8))?
+                assert !valid_mask(path)
+                assert m.at(0.0).is_none()
+            }
+            .None => ()
+        }
+        for v in [0u8, 255u8] {
+            std.sys.Fs.write(path, Vec.filled(16, v))?
+            assert !valid_mask(path)
+        }
+        std.sys.Fs.remove(path)?
+    }
+}

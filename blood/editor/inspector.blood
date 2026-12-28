@@ -1,0 +1,220 @@
+namespace editorui
+
+@derive(Copy)
+pub enum Switch {
+    Cursor, Idle, Pointer, Ripple, MotionBlur, Click, Camera, Mirror, Silence, Shrink
+    Master, Mic, System, Music, Captions, Keys, Shortcuts, Joined, Stroke, Backdrop
+}
+
+fn Switch.apply(toggle: Switch, mut s: Model) {
+    let layer = s.layer()
+    match toggle {
+        .Cursor => s.project.cursor.visible = !s.project.cursor.visible
+        .Idle => s.project.cursor.hide_idle = !s.project.cursor.hide_idle
+        .Pointer => s.project.cursor.always_pointer = !s.project.cursor.always_pointer
+        .Ripple => s.project.cursor.click_ripple = !s.project.cursor.click_ripple
+        .MotionBlur => s.project.cursor.motion_blur = !s.project.cursor.motion_blur
+        .Click => {
+            if s.project.cursor.click_sound is .None { s.project.cursor.click_sound = .Some(cue.ClickTone { sound: .Mx, volume: 25.0 }) }
+            else { s.project.cursor.click_sound = .None }
+        }
+        .Camera => s.project.camera.edit_look(layer) { mut l => l.visible = !l.visible }
+        .Mirror => s.project.camera.edit_look(layer) { mut l => l.mirror = !l.mirror }
+        .Silence => s.project.camera.hide_during_silence = !s.project.camera.hide_during_silence
+        .Shrink => {
+            if s.project.camera.shrink_during_zoom is .None { s.project.camera.shrink_during_zoom = .Some(70.0) }
+            else { s.project.camera.shrink_during_zoom = .None }
+        }
+        .Master => s.project.audio.master.on = !s.project.audio.master.on
+        .Mic => s.project.audio.mic.on = !s.project.audio.mic.on
+        .System => s.project.audio.system.on = !s.project.audio.system.on
+        .Music => {
+            match std.mem.replace(mut s.project.audio.music, .None) {
+                .Some(m) => { m.level.on = !m.level.on; s.project.audio.music = .Some(move m) }
+                .None => {}
+            }
+        }
+        .Captions => s.project.captions.visible = !s.project.captions.visible
+        .Keys => s.project.keys.visible = !s.project.keys.visible
+        .Shortcuts => {
+            if s.project.keys.style.filter is .All { s.project.keys.style.filter = .Shortcuts }
+            else { s.project.keys.style.filter = .All }
+        }
+        .Joined => {
+            if s.project.keys.style.layout is .Joined { s.project.keys.style.layout = .Separate }
+            else { s.project.keys.style.layout = .Joined }
+        }
+        .Stroke => {
+            if s.project.captions.style.stroke is .None { s.project.captions.style.stroke = .Some(cue.Stroke { width: 2.0, color: cue.rgb(0) }) }
+            else { s.project.captions.style.stroke = .None }
+        }
+        .Backdrop => {
+            if s.project.captions.style.backdrop is .None { s.project.captions.style.backdrop = .Some(cue.Backdrop { opacity: 80.0, color: cue.rgb(0) }) }
+            else { s.project.captions.style.backdrop = .None }
+        }
+    }
+}
+
+fn Model.panels(s: Model) -> Vec<Panel> {
+    let video = s.project.source.kind is .Recording
+    let result: Vec<Panel> = []
+    if !video { result.push(.Zoom) }
+    result.push(.Background)
+    result.push(.Window)
+    if s.has_timeline() { result.push(.Cursor) }
+    if video && s.project.source.has_camera { result.push(.Camera) }
+    if s.has_timeline() { result.push(.Sound) }
+    if video && s.project.source.has_mic { result.push(.Captions) }
+    if video && !(s.project.keys.capture is .Off) { result.push(.Keys) }
+    result.push(.Pair)
+    result.push(.Layout)
+    result
+}
+
+fn Panel.title(p: Panel) -> str {
+    match p {
+        .Zoom => "Zoom"
+        .Background => "Background"
+        .Window => "Window"
+        .Cursor => "Cursor"
+        .Camera => "Camera"
+        .Sound => "Sound"
+        .Captions => "Captions"
+        .Keys => "Keys"
+        .Pair => "Pair"
+        .Layout => "Canvas"
+    }
+}
+
+fn note(mut v: ui.View<Msg>, text: str) {
+    v.label_styled(text, type_of(mut v, dust(), 12.0, ui.FACE_MEDIUM))
+}
+
+fn zoom_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
+    if s.effect() is .Some(i) {
+        let b = s.project.zoom.blocks[i]
+        let animated = b.to is .Some(_)
+        flip(mut v, "Keyframes", animated, .Keyframed)
+        if animated {
+            v.row("sides", ui.Box { gap: 6.0 }) { v =>
+                pill(mut v, "start", "Start", s.side is .Start, .Side(.Start))
+                pill(mut v, "end", "End", s.side is .End, .Side(.End))
+                pill(mut v, "swap", "Swap", false, .Swap)
+            }
+        }
+        flip(mut v, "Follow the cursor", b.keyframe(s.side).focus is .None, .AutoFocus)
+        note(mut v, "Easing")
+        for e in cue.EASING_ALL { pill(mut v, e.label(), e.label(), b.easing == e, .Easing(e)) }
+    } else {
+        v.row("mode", ui.Box { gap: 6.0 }) { v =>
+            let mode = s.project.zoom.mode
+            pill(mut v, "off", "None", mode is .None, .Zoom(.None))
+            pill(mut v, "manual", "Manual", mode is .Manual, .Zoom(.Manual))
+            if s.has_timeline() { pill(mut v, "auto", "Auto", mode is .Auto, .Zoom(.Auto)) }
+        }
+        if s.project.zoom.mode is .Auto { sliders(s, mut v, [Param.AutoZoomScale], w) }
+    }
+    sliders(s, mut v, [Param.ZoomScale, Param.PosX, Param.PosY, Param.RotX, Param.RotY, Param.RotZ], w)
+}
+
+fn inspector(s: Model, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let w = width - 40.0
+    v.scroll(s.panel.title(), ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(well()), radius: 22.0, clip_children: true }) }) { v =>
+        v.col("controls", ui.Box { w: .Fixed(width), h: .Hug, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
+            v.text("title", s.panel.title(), v.style(ui.Style { color: .Some(bone()), font: ui.Font.sized(23.0, ui.FACE_BOLD), animate: true, fade_enter: true, enter_dy: 10.0 }))
+            match s.panel {
+                .Zoom => zoom_controls(s, mut v, w)
+                .Background => {
+                    sliders(s, mut v, [Param.Padding, Param.BgBlur, Param.BgNoise], w)
+                    if s.project.appearance.scene_shadow is .Some(_) { sliders(s, mut v, [Param.SceneShadowOpacity], w) }
+                }
+                .Window => {
+                    note(mut v, "Border")
+                    sliders(s, mut v, [Param.Radius, Param.BorderThickness], w)
+                    note(mut v, "Shadow")
+                    sliders(s, mut v, [Param.ShadowOpacity, Param.ShadowBlur], w)
+                    note(mut v, "Browser frame")
+                    for style in cue.BROWSER_CHROME_ALL {
+                        pill(mut v, "${style}", "${style}", s.project.appearance.browser.chrome == style, .Chrome(style))
+                    }
+                    sliders(s, mut v, [Param.BrowserSize], w)
+                }
+                .Cursor => {
+                    flip(mut v, "Show cursor", s.project.cursor.visible, .Toggle(.Cursor))
+                    sliders(s, mut v, [Param.CursorSize, Param.CursorRotate], w)
+                    flip(mut v, "Always use pointer", s.project.cursor.always_pointer, .Toggle(.Pointer))
+                    flip(mut v, "Hide when idle", s.project.cursor.hide_idle, .Toggle(.Idle))
+                    flip(mut v, "Click ripple", s.project.cursor.click_ripple, .Toggle(.Ripple))
+                    flip(mut v, "Click sound", s.project.cursor.click_sound is .Some(_), .Toggle(.Click))
+                    if s.project.cursor.click_sound is .Some(_) { sliders(s, mut v, [Param.ClickVolume], w) }
+                    flip(mut v, "Motion blur", s.project.cursor.motion_blur, .Toggle(.MotionBlur))
+                    if s.project.cursor.motion_blur { sliders(s, mut v, [Param.MotionBlur], w) }
+                    note(mut v, "Movement")
+                    sliders(s, mut v, [Param.Tilt, Param.Snappiness, Param.Drag, Param.Weight], w)
+                }
+                .Camera => {
+                    let layout = s.project.camera.layout
+                    let look = s.project.camera.look()
+                    if s.layer() is .Some(i) {
+                        layout = s.project.camera.clips[i].layout
+                        look = s.project.camera.clips[i].look ?? look
+                    }
+                    flip(mut v, "Show camera", look.visible, .Toggle(.Camera))
+                    flip(mut v, "Mirror", look.mirror, .Toggle(.Mirror))
+                    for l in cue.CAMERA_LAYOUT_ALL { pill(mut v, "${l}", "${l}", layout == l, .Layout(l)) }
+                    sliders(s, mut v, [Param.CamSize, Param.CamPadding, Param.Roundness], w)
+                    flip(mut v, "Hide during silence", s.project.camera.hide_during_silence, .Toggle(.Silence))
+                    flip(mut v, "Shrink during zoom", s.project.camera.shrink_during_zoom is .Some(_), .Toggle(.Shrink))
+                    if s.project.camera.shrink_during_zoom is .Some(_) { sliders(s, mut v, [Param.ShrinkSize], w) }
+                    if s.project.camera.border is .Some(_) { sliders(s, mut v, [Param.CamBorderThickness], w) }
+                    sliders(s, mut v, [Param.PopOut, Param.CamBgBlur, Param.EdgeSoftness, Param.EdgeInset], w)
+                }
+                .Sound => {
+                    flip(mut v, "Master", s.project.audio.master.on, .Toggle(.Master))
+                    sliders(s, mut v, [Param.MasterVolume], w)
+                    if s.project.source.has_mic {
+                        flip(mut v, "Microphone", s.project.audio.mic.on, .Toggle(.Mic))
+                        sliders(s, mut v, [Param.MicVolume], w)
+                        for voice in cue.VOICE_MODE_ALL { pill(mut v, voice.label(), voice.label(), s.project.audio.voice == voice, .Voice(voice)) }
+                    }
+                    if s.project.source.has_system_audio {
+                        flip(mut v, "System audio", s.project.audio.system.on, .Toggle(.System))
+                        sliders(s, mut v, [Param.SystemVolume], w)
+                    }
+                    if s.project.audio.music is .Some(m) {
+                        flip(mut v, "Background music", m.level.on, .Toggle(.Music))
+                        sliders(s, mut v, [Param.MusicVolume], w)
+                    }
+                }
+                .Captions => {
+                    flip(mut v, "Show captions", s.project.captions.visible, .Toggle(.Captions))
+                    for t in cue.TEMPLATE_ALL { pill(mut v, t.name(), t.name(), s.project.captions.style == t.style(), .Template(t)) }
+                    sliders(s, mut v, [Param.CaptionSize, Param.CaptionRest, Param.CaptionShadow], w)
+                    flip(mut v, "Stroke", s.project.captions.style.stroke is .Some(_), .Toggle(.Stroke))
+                    if s.project.captions.style.stroke is .Some(_) { sliders(s, mut v, [Param.CaptionStroke], w) }
+                    flip(mut v, "Backdrop", s.project.captions.style.backdrop is .Some(_), .Toggle(.Backdrop))
+                    if s.project.captions.style.backdrop is .Some(_) { sliders(s, mut v, [Param.CaptionBg], w) }
+                }
+                .Keys => {
+                    flip(mut v, "Show keystrokes", s.project.keys.visible, .Toggle(.Keys))
+                    for p in cue.KEY_PRESET_ALL { pill(mut v, p.name(), p.name(), cue.KeyPreset.of(s.project.keys.style) == .Some(p), .Preset(p)) }
+                    flip(mut v, "Shortcuts only", s.project.keys.style.filter is .Shortcuts, .Toggle(.Shortcuts))
+                    flip(mut v, "Joined", s.project.keys.style.layout is .Joined, .Toggle(.Joined))
+                    sliders(s, mut v, [Param.KeySize, Param.KeyLinger], w)
+                }
+                .Pair => {
+                    if s.project.pair is .Some(p) {
+                        note(mut v, p.capture)
+                        sliders(s, mut v, [Param.PairGap, Param.PairMargin, Param.PairBalance, Param.PairSize, Param.PairX, Param.PairY], w)
+                    } else { note(mut v, "No paired capture") }
+                }
+                .Layout => {
+                    for preset in cue.ASPECT_PRESETS {
+                        let a = cue.AspectRatio { w: preset.w, h: preset.h }
+                        pill(mut v, "${preset.group}-${preset.label}", preset.label, s.project.appearance.aspect == a, .Aspect(a))
+                    }
+                }
+            }
+        }
+    }
+}

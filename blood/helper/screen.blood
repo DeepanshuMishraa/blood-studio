@@ -1,0 +1,258 @@
+namespace helper
+
+@derive(Copy, Eq, Show)
+@repr(C)
+priv struct Rect { x: f64 = 0.0, y: f64 = 0.0, w: f64, h: f64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Time { value: i64, scale: i32, flags: u32 = 1, epoch: i64 = 0 }
+
+priv const BGRA: u32 = 0x42475241
+priv const NV12: u32 = 0x34323076
+
+priv extern service Screen {
+    fn content(visible: u8) -> Obj = "cue_content"
+    fn wait(reply: Obj, mut err: Option<Obj>) -> Option<Obj> = "cue_wait"
+    fn shot(filter: Obj, config: Obj, mut err: Option<Obj>) -> Option<Obj> = "cue_shot"
+    @objc("displays") fn displays(content: Obj) -> Obj
+    @objc("applications") fn applications(content: Obj) -> Obj
+    @objc("windows") fn windows(content: Obj) -> Obj
+    @objc("width") fn width(display: Obj) -> i64
+    @objc("height") fn height(display: Obj) -> i64
+    @objc("frame") fn frame(obj: Obj) -> Rect
+    @objc("displayID") fn id(display: Obj) -> u32
+    @objc("windowID") fn window_id(window: Obj) -> u32
+    @objc_class("NSScreen") fn screen() -> Obj
+    @objc("screens") fn screens(cls: Obj) -> Obj
+    @objc("deviceDescription") fn device(screen: Obj) -> Obj
+    @objc("backingScaleFactor") fn scale(screen: Obj) -> f64
+    fn parent() -> i32 = "getppid"
+    @objc_class("NSRunningApplication") fn running() -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") fn process(cls: Obj, pid: i32) -> Option<Obj>
+    @objc("bundleIdentifier") fn bundle_id(app: Obj) -> Option<Obj>
+    @objc("processID") fn pid(app: Obj) -> i32
+    @objc_class("SCContentFilter") fn filter() -> Obj
+    @objc("initWithDesktopIndependentWindow:") fn window(obj: Obj, window: Obj) -> Obj
+    @objc("initWithDisplay:excludingWindows:") fn display(obj: Obj, display: Obj, exclude: Obj) -> Obj
+    @objc("initWithDisplay:excludingApplications:exceptingWindows:") fn excluding(obj: Obj, display: Obj, apps: Obj, windows: Obj) -> Obj
+    @objc_class("SCStreamConfiguration") fn config() -> Obj
+    @objc("setWidth:") fn set_width(config: Obj, value: u64)
+    @objc("setHeight:") fn set_height(config: Obj, value: u64)
+    @objc("setSourceRect:") fn set_rect(config: Obj, move rect: Rect)
+    @objc("setShowsCursor:") fn cursor(config: Obj, value: u8)
+    @objc("setMinimumFrameInterval:") fn interval(config: Obj, move value: Time)
+    @objc("setPixelFormat:") fn pixels(config: Obj, value: u32)
+    @objc("setQueueDepth:") fn depth(config: Obj, value: i64)
+    @objc("setColorMatrix:") fn matrix(config: Obj, value: Obj)
+    @objc("setColorSpaceName:") fn space(config: Obj, value: Obj)
+    @c_symbol("kCVImageBufferYCbCrMatrix_ITU_R_709_2") fn bt709() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<Obj>
+    fn image_width(image: Obj) -> u64 = "CGImageGetWidth"
+    fn image_height(image: Obj) -> u64 = "CGImageGetHeight"
+    fn release(image: Obj) = "CGImageRelease"
+    fn dest(url: Obj, format: Obj, count: u64, options: Option<Obj>) -> Option<Obj> = "CGImageDestinationCreateWithURL"
+    fn add(dest: Obj, image: Obj, props: Option<Obj>) = "CGImageDestinationAddImage"
+    fn finish(dest: Obj) -> u8 = "CGImageDestinationFinalize"
+    fn cf_release(obj: Obj) = "CFRelease"
+}
+
+priv fn scale_for(id: u32) -> f64 needs { Mac, Screen } {
+    let screens = Screen.screens(Screen.screen())
+    let number = ns("NSScreenNumber")
+    for i in 0..Mac.count(screens) {
+        let s = Mac.at(screens, i)
+        if Mac.get(Screen.device(s), number) is .Some(n) && Mac.uint(n) == id { return Screen.scale(s) }
+    }
+    2.0
+}
+
+priv fn parent_apps(query: Obj) -> Obj needs { Mac, Screen } {
+    let result = Mac.array(Mac.list())
+    let err: Option<Obj> = .None
+    let .Some(all) = Screen.wait(query, mut err) else { return result }
+    let apps = Screen.applications(all)
+    let pid = Screen.parent()
+    let bundle = ""
+    if Screen.process(Screen.running(), pid) is .Some(parent) && Screen.bundle_id(parent) is .Some(b) {
+        bundle = text(b)
+    }
+    for i in 0..Mac.count(apps) {
+        let app = Mac.at(apps, i)
+        if Screen.pid(app) == pid || (!bundle.is_empty() && Screen.bundle_id(app) is .Some(b) && text(b) == bundle) {
+            Mac.add(result, app)
+        }
+    }
+    result
+}
+
+@derive(Copy, Eq, Show)
+priv enum Kind { Display, Window, Area }
+
+@derive(Copy, Eq, Show)
+priv struct Spec { kind: Kind, id: u32, rect: Option<Rect> = .None }
+
+priv fn bad_target(kind: Kind, spec: str) -> Error {
+    match kind {
+        .Display => error("Unknown display in target '$spec'.")
+        .Window => error("Unknown window in target '$spec'. It may have been closed.")
+        .Area => error("Bad area target '$spec'. Expected area:DISPLAY:x:y:w:h.")
+    }
+}
+
+priv fn target_spec(spec: str) -> Spec fails { Error } {
+    let parts = spec.split(":")
+    parts.retain { p => !p.is_empty() }
+    let kind: Kind = match parts.get(0) ?? "" {
+        "display" => .Display
+        "window" => .Window
+        "area" => .Area
+        _ => fail error("Unknown target '$spec'.")
+    }
+    let count: u64 = if kind == .Area { 6 } else { 2 }
+    if parts.len() != count { fail bad_target(kind, spec) }
+    let id = std.num.parse_u64(parts[1]) ?? fail bad_target(kind, spec)
+    if id > std.u32.MAX { fail bad_target(kind, spec) }
+    if kind != .Area { return Spec { kind, id: id.to_u32() } }
+    let coords: [f64; 4] = [0.0; 4]
+    for i in 0..4 {
+        coords[i] = std.num.parse_f64(parts[i + 2]) ?? fail bad_target(kind, spec)
+        if !coords[i].is_finite() { fail bad_target(kind, spec) }
+    }
+    Spec { kind, id: id.to_u32(), rect: .Some(Rect { x: coords[0], y: coords[1], w: coords[2], h: coords[3] }) }
+}
+
+// Odd source dimensions make ScreenCaptureKit letterbox the edge of an area.
+priv fn area(r: Rect, scale: f64) -> Rect {
+    let x = r.x.floor()
+    let y = r.y.floor()
+    let w = (r.x + r.w).round() - x
+    let h = (r.y + r.h).round() - y
+    if (w * scale).to_i64() % 2 != 0 { w -= 1.0 }
+    if (h * scale).to_i64() % 2 != 0 { h -= 1.0 }
+    Rect { x, y, w: w.max(2.0), h: h.max(2.0) }
+}
+
+priv fn intersects(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+priv struct Target {
+    filter: Obj
+    audio: Option<Obj> = .None
+    excluded: u64 = 0
+    frame: Rect
+    source: Option<Rect> = .None
+    width: u64
+    height: u64
+    scale: f64
+}
+
+priv fn find_display(items: Obj, spec: Spec, window: Option<Rect>) -> Option<Obj> needs { Mac, Screen } {
+    for i in 0..Mac.count(items) {
+        let d = Mac.at(items, i)
+        if window is .Some(frame) {
+            if intersects(Screen.frame(d), frame) { return .Some(d) }
+        } else if spec.id == 0 || Screen.id(d) == spec.id { return .Some(d) }
+    }
+    if window.is_some() && Mac.count(items) > 0 { return .Some(Mac.at(items, 0)) }
+    .None
+}
+
+priv fn make_target(name: str, content: Obj, ours: Option<Obj>) -> Target needs { Mac, Screen } fails { Error } {
+    let spec = target_spec(name)?
+    let window: Option<Obj> = .None
+    let bounds: Option<Rect> = .None
+    if spec.kind == .Window {
+        let windows = Screen.windows(content)
+        for i in 0..Mac.count(windows) {
+            let w = Mac.at(windows, i)
+            if Screen.window_id(w) == spec.id {
+                window = .Some(w)
+                bounds = .Some(Screen.frame(w))
+                break
+            }
+        }
+        if window.is_none() { fail bad_target(spec.kind, name) }
+    }
+    let .Some(d) = find_display(Screen.displays(content), spec, bounds) else { fail bad_target(spec.kind, name) }
+    let scale = scale_for(Screen.id(d))
+    let frame = Screen.frame(d)
+    frame.w = Screen.width(d).to_f64()
+    frame.h = Screen.height(d).to_f64()
+    let source: Option<Rect> = .None
+    if spec.rect is .Some(r) {
+        let crop = area(r, scale)
+        source = .Some(crop)
+        frame = Rect { x: frame.x + crop.x, y: frame.y + crop.y, w: crop.w, h: crop.h }
+    }
+    let excluded: u64 = if ours is .Some(apps) { Mac.count(apps) } else { 0 }
+    let audio: Option<Obj> = .None
+    let empty = Mac.array(Mac.list())
+    let filter = if window is .Some(w) {
+        frame = Screen.frame(w)
+        if ours is .Some(apps) {
+            audio = .Some(Mac.auto(Screen.excluding(Mac.alloc(Screen.filter()), d, apps, empty)))
+        }
+        Screen.window(Mac.alloc(Screen.filter()), w)
+    } else if ours is .Some(apps) {
+        Screen.excluding(Mac.alloc(Screen.filter()), d, apps, empty)
+    } else {
+        Screen.display(Mac.alloc(Screen.filter()), d, empty)
+    }
+    Target { filter: Mac.auto(filter), audio, excluded, frame, source, scale,
+        width: (frame.w * scale).to_u64(), height: (frame.h * scale).to_u64() }
+}
+
+priv fn resolve(spec: str, recording: bool) -> Target needs { Mac, Screen } fails { Error } {
+    let visible = Screen.content(1)
+    let ours: Option<Obj> = if recording { .Some(parent_apps(Screen.content(0))) } else { .None }
+    let err: Option<Obj> = .None
+    let .Some(content) = Screen.wait(visible, mut err) else {
+        fail error("Screen Recording permission missing: ${message(err)}")
+    }
+    make_target(spec, content, ours)?
+}
+
+priv fn config(t: Target, fps: i32, recording: bool) -> Obj needs { Native } {
+    let c = Mac.auto(Mac.new(Screen.config()))
+    Screen.set_width(c, t.width & ~1)
+    Screen.set_height(c, t.height & ~1)
+    if t.source is .Some(rect) { Screen.set_rect(c, rect) }
+    Screen.cursor(c, 0)
+    Screen.interval(c, Time { value: 1, scale: fps })
+    Screen.depth(c, if recording { 3 } else { 1 })
+    if recording && t.audio.is_none() {
+        Screen.pixels(c, NV12)
+        Screen.matrix(c, Screen.bt709().read())
+        Screen.space(c, Screen.srgb().read())
+    } else {
+        Screen.pixels(c, BGRA)
+    }
+    c
+}
+
+priv fn png(img: Obj, out: str) needs { Mac, Screen } fails { Error } {
+    let .Some(dest) = Screen.dest(file_url(out), ns("public.png"), 1, .None) else {
+        fail error("Could not create $out.")
+    }
+    defer Screen.cf_release(dest)
+    Screen.add(dest, img, .None)
+    if Screen.finish(dest) == 0 { fail error("Could not write $out.") }
+}
+
+priv fn image_reply(img: Obj, out: str, id: str, event: str) needs { Screen, std.sys.Stdio } {
+    let w = Screen.image_width(img)
+    let h = Screen.image_height(img)
+    emit("{$id\"event\":\"$event\",\"path\":${std.json.encode(out)},\"width\":$w,\"height\":$h}")
+}
+
+priv fn shoot(target: Target, out: str, id: str) needs { Native } fails { Error } {
+    let err: Option<Obj> = .None
+    let .Some(img) = Screen.shot(target.filter, config(target, 1, false), mut err) else {
+        fail error("Screenshot failed: ${message(err)}")
+    }
+    defer Screen.release(img)
+    png(img, out)?
+    image_reply(img, out, id, "screenshot")
+}

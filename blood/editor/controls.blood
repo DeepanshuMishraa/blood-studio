@@ -1,0 +1,107 @@
+namespace editorui
+
+const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.34, bounce: 0.28 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.34 } }
+const TAIL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.32, bounce: 0.2 }, exit: ui.motion.Spring { duration: 0.32, bounce: 0.2 } }
+/// A moving selection's edges: whichever leads runs ahead of the one that follows.
+const LEFT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.36, bounce: 0.1 }, exit: ui.motion.Spring { duration: 0.17, bounce: 0.0 } }
+const RIGHT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.17, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.1 } }
+
+fn hue(n: u32, a: f32) -> ui.Color { ui.Color.from_rgb(n, a) }
+fn ink() -> ui.Color { hue(0x0C0809, 1.0) }
+fn stage() -> ui.Color { hue(0x080506, 1.0) }
+fn plate() -> ui.Color { hue(0x1A1214, 1.0) }
+fn well() -> ui.Color { hue(0x120C0E, 1.0) }
+fn bone() -> ui.Color { hue(0xF6EEE8, 1.0) }
+fn dust() -> ui.Color { hue(0xA8968F, 1.0) }
+fn blood() -> ui.Color { hue(0xE3152F, 1.0) }
+fn hot() -> ui.Color { hue(0xFF5A4D, 1.0) }
+fn line() -> ui.Color { hue(0xFFE9E0, 0.09) }
+
+fn type_of(mut v: ui.View<Msg>, c: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(size, face) })
+}
+
+@inline
+fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, st: ui.StyleId, body: (mut ui.View<Msg>) -> ()) {
+    v.col("${key}-at", ui.Box { pad: ui.Insets { left: x.max(0.0), top: y.max(0.0) }, w: .Hug, h: .Hug }) { v =>
+        v.stack(key, ui.Box { w: .Fixed(w.max(0.0)), h: .Fixed(h.max(0.0)), style: st }) { v => body(mut v) }
+    }
+}
+
+fn hit(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), hover_bg: .Some(hue(0xFFE9E0, 0.07)), pressed_bg: .Some(hue(0xFFE9E0, 0.13)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    v.button_box(key, label, .Fill, .Fill, st, move msg)
+}
+
+/// A target over a picture or a track, which a hover tint would wash out.
+fn bare(mut v: ui.View<Msg>, key: str, label: str, radius: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(hue(0xFFFFFF, 0.0)), radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0) })
+    v.button_box(key, label, .Fill, .Fill, st, move msg)
+}
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+fn thread(w: f32, c: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: w, ink: c, caps: ui.CAP_ROUND } }
+
+fn pill(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
+    let st = ui.Style { color: .Some(if selected { bone() } else { dust() }),
+        bg: .Some(if selected { blood() } else { plate() }), hover_bg: .Some(if selected { hot() } else { hue(0x38252A, 1.0) }),
+        radius: 14.0, font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(11.0, 7.0), animate: true }
+    v.button_styled(key, label, v.style(st), move msg)
+}
+
+fn slider(s: Model, mut v: ui.View<Msg>, param: Param, w: f32) {
+    let (lo, hi) = param.range()
+    let value = s.param_value(param)
+    let ratio = (value - lo) / (hi - lo)
+    let x = v.spring("x", ratio, ui.motion.POP).clamp(0.0, 1.05)
+    let lag = v.spring("lag", ratio, TAIL)
+    v.col("sl", ui.Box { w: .Fixed(w), gap: 8.0 }) { v =>
+        v.row("cap", ui.Box { justify: .SpaceBetween }) { v =>
+            v.text("n", param.label(), type_of(mut v, dust(), 13.0, ui.FACE_MEDIUM))
+            v.text("v", param.fmt(value), type_of(mut v, bone(), 13.0, ui.FACE_TABULAR_MONO))
+        }
+        v.stack("tr", ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { v =>
+            v.canvas("c", ui.Size { w, h: 26.0 }) { mut g, _ =>
+                let head = 9.0 + x * (w - 18.0)
+                // The cord sags away from a knob that moves faster than it can follow.
+                let sag = ((x - lag) * 90.0).clamp(-9.0, 9.0)
+                g.line(pt(9.0, 13.0), pt(w - 9.0, 13.0), thread(4.0, hue(0xFFE9E0, 0.10)))
+                g.quad_bezier(pt(9.0, 13.0), pt((9.0 + head) / 2.0, 13.0 + sag * 2.0), pt(head, 13.0), thread(4.0, blood()))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(18.0, bone()))
+                g.line(pt(head, 13.0), pt(head + 0.01, 13.0), thread(6.0, blood()))
+            }
+            bare(mut v, "h", param.label(), 13.0, .Set { param, value, kind: .End })
+            v.on_drag { ev =>
+                let f = ui.clamp01((ev.x - ev.rect.x - 9.0) / (ev.rect.w - 18.0))
+                let step = param.step()
+                .Some(.Set { param, value: ((lo + (hi - lo) * f) / step).round() * step, kind: ev.kind })
+            }
+        }
+    }
+}
+
+fn sliders(s: Model, mut v: ui.View<Msg>, params: [Param], w: f32) {
+    for i in 0..params.len() {
+        v.col("${params[i]}", ui.Box { style: v.style(ui.Style { animate: true, fade_enter: true, enter_dy: 8.0 + i.to_f32() * 5.0, transition: .Curve(LIFT.enter) }) }) { v =>
+            slider(s, mut v, params[i], w)
+        }
+    }
+}
+
+fn flip(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
+    v.col(label, ui.Box {}) { v =>
+    let l = v.spring("l", if on { 17.0 } else { 3.0 }, LEFT_EDGE)
+    let r = v.spring("r", if on { 35.0 } else { 21.0 }, RIGHT_EDGE)
+    let k = v.spring("k", if on { 1.0 } else { 0.0 }, ui.motion.SNAP)
+    v.stack("fl", ui.Box { w: .Fill, h: .Fixed(38.0) }) { v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("n", label, type_of(mut v, bone(), 13.0, ui.FACE_MEDIUM))
+            v.stack("sw", ui.Box { w: .Fixed(38.0), h: .Fixed(24.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.mix_srgb(hue(0x3A2C2F, 1.0), blood(), ui.clamp01(k))) }) }) { v =>
+                at(mut v, "th", l, 3.0, r - l, 18.0, v.style(ui.Style { radius: 9.0, bg: .Some(bone()) })) { _ => {} }
+            }
+        }
+        hit(mut v, "h", label, 10.0, msg)
+        v.describe_switch(on)
+    }
+    }
+}

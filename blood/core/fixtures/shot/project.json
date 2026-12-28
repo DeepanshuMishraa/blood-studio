@@ -1,0 +1,178 @@
+{
+  "name": "shot",
+  "source": {
+    "kind": "Screenshot",
+    "width": 640,
+    "height": 480,
+    "fps": 0.0,
+    "duration": 0.0,
+    "has_camera": false,
+    "camera_offset": 0.0,
+    "has_system_audio": false,
+    "has_mic": false,
+    "points_w": 640.0,
+    "points_h": 480.0
+  },
+  "mode": "Static",
+  "appearance": {
+    "background": {
+      "fill": "None",
+      "padding": 0.0,
+      "blur": 0.0,
+      "noise": 0.0
+    },
+    "border": {
+      "radius": 0.0,
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "thickness": 0.0
+    },
+    "shadow": {
+      "opacity": 30.0,
+      "blur": 30.0,
+      "offset": [
+        0.0,
+        0.0
+      ]
+    },
+    "browser": {
+      "chrome": "None",
+      "size": 1.0,
+      "url": "",
+      "tab": ""
+    },
+    "aspect": {
+      "w": 1920,
+      "h": 1080
+    },
+    "scene_shadow": null,
+    "crop": null,
+    "device": null
+  },
+  "cursor": {
+    "visible": true,
+    "style": "Pointer",
+    "size": 1.0,
+    "rotate": 0.0,
+    "always_pointer": false,
+    "click_sound": null,
+    "click_ripple": true,
+    "motion": {
+      "tilt": 100.0,
+      "snappiness": 160.0,
+      "drag": 27.0,
+      "weight": 1.0
+    },
+    "motion_blur": true,
+    "motion_blur_amount": 50.0,
+    "hide_idle": false
+  },
+  "camera": {
+    "visible": true,
+    "mirror": false,
+    "hide_during_silence": false,
+    "layout": "Default",
+    "layout_variant": 0,
+    "shrink_during_zoom": 70.0,
+    "shape": "Square",
+    "roundness": 40.0,
+    "size": 40.0,
+    "padding": 20.0,
+    "anchor": [
+      1.0,
+      1.0
+    ],
+    "border": null,
+    "style": "Background",
+    "removal": {
+      "edge_softness": 40.0,
+      "edge_inset": 20.0,
+      "pop_out": 0.0,
+      "replacement": "None",
+      "replacement_blur": 0.0
+    },
+    "clips": []
+  },
+  "zoom": {
+    "mode": "Manual",
+    "scale": 1.0,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "rotation": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "blocks": [],
+    "auto_scale": 1.8,
+    "smoothing": 0.5
+  },
+  "audio": {
+    "master": {
+      "on": true,
+      "volume": 100.0
+    },
+    "mic": {
+      "on": true,
+      "volume": 100.0
+    },
+    "voice": "Standard",
+    "system": {
+      "on": true,
+      "volume": 100.0
+    },
+    "music": null
+  },
+  "segments": [],
+  "annotations": [],
+  "captions": {
+    "visible": true,
+    "transcript": null,
+    "style": {
+      "font": "Simple",
+      "size": 44.0,
+      "case": "AsSpoken",
+      "fill": [
+        255,
+        255,
+        255
+      ],
+      "rest_opacity": 100.0,
+      "stroke": null,
+      "backdrop": null,
+      "shadow": 45.0,
+      "active": "Plain",
+      "reveal": "Word",
+      "growth": "Centered",
+      "position": [
+        0.5,
+        0.86
+      ]
+    }
+  },
+  "keys": {
+    "visible": false,
+    "capture": "Off",
+    "presses": [],
+    "style": {
+      "finish": "Keycap",
+      "tone": "Dark",
+      "motion": "Pop",
+      "filter": "Shortcuts",
+      "layout": "Separate",
+      "size": 34.0,
+      "linger": 0.9,
+      "position": [
+        0.5,
+        0.86
+      ]
+    }
+  },
+  "pair": null,
+  "next_id": 1
+}

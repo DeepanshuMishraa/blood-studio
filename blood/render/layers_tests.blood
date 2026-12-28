@@ -1,0 +1,28 @@
+namespace render
+
+test "cross dissolve clamps opacity and scales the held frame" {
+    let base = solid(4, 1, 0x0000ff)?
+    let over = solid(2, 1, 0xff0000)?
+    over.px[4] = 0
+    over.px[5] = 255
+    assert dissolve(base, over, -1.0) == base
+    let full = dissolve(base, over, 2.0)
+    assert full.px[0] == 255 && full.px[1] == 0
+    assert full.px[4] == 191 && full.px[5] == 64
+    assert full.px[12] == 0 && full.px[13] == 255
+    let half = dissolve(base, over, 0.5)
+    assert half.px[2] == 128 && half.px[3] == 255
+    let equal = dissolve(base, full, 0.5)
+    assert equal.px[0] == 128 && equal.px[2] == 127
+}
+
+test "mask, negative placement and mirror are clipped to the canvas" {
+    let dst = solid(3, 1, 0x000000)?
+    let src = solid(2, 1, 0xffffff)?
+    src.px[4] = 0
+    let mask = gfx.Mask { w: 3, h: 1, px: [255, 0, 255] }
+    stamp(mut dst, src, -1, 0, 1.0, .Some(mask))
+    assert dst.px[0] == 0 && dst.px[1] == 255 && dst.px[4] == 0
+    dst.draw_pixmap(0, 0, src, gfx.PixmapPaint {}, gfx.Transform { sx: -1.0, tx: 3.0 }, .Some(mask))
+    assert dst.px[4] == 0 && dst.px[5] == 0 && dst.px[8] == 255
+}

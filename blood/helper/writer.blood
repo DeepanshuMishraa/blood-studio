@@ -1,0 +1,188 @@
+namespace helper
+
+@derive(Copy)
+@repr(C)
+priv struct Timing { duration: Time, pts: Time, dts: Time }
+
+priv extern service Writer {
+    @objc_class("AVAssetWriter") fn cls() -> Obj
+    @objc("assetWriterWithURL:fileType:error:") fn create(cls: Obj, url: Obj, format: Obj, mut err: Option<Obj>) -> Option<Obj>
+    @objc_class("AVAssetWriterInput") fn input_cls() -> Obj
+    @objc("assetWriterInputWithMediaType:outputSettings:") fn input(cls: Obj, media: Obj, settings: Obj) -> Obj
+    @objc("setExpectsMediaDataInRealTime:") fn realtime(input: Obj, live: u8)
+    @objc("addInput:") fn add(writer: Obj, input: Obj)
+    @objc("startWriting") fn start(writer: Obj) -> u8
+    @objc("status") fn status(writer: Obj) -> i64
+    @objc("error") fn error(writer: Obj) -> Option<Obj>
+    @objc("startSessionAtSourceTime:") fn begin(writer: Obj, move pts: Time)
+    @objc("endSessionAtSourceTime:") fn end(writer: Obj, move pts: Time)
+    @objc("markAsFinished") fn done(input: Obj)
+    @objc("isReadyForMoreMediaData") fn ready(input: Obj) -> u8
+    @objc("appendSampleBuffer:") fn append(input: Obj, sample: Obj) -> u8
+    fn finish(writer: Obj) = "cue_finish"
+    fn image(sample: Obj) -> Option<Obj> = "CMSampleBufferGetImageBuffer"
+    fn pixel_width(buffer: Obj) -> u64 = "CVPixelBufferGetWidth"
+    fn pixel_height(buffer: Obj) -> u64 = "CVPixelBufferGetHeight"
+    fn pixel_format(buffer: Obj) -> u32 = "CVPixelBufferGetPixelFormatType"
+    fn lock(buffer: Obj, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn unlock(buffer: Obj, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn base(buffer: Obj) -> Option<std.ffi.MutPtr<u8>> = "CVPixelBufferGetBaseAddress"
+    fn stride(buffer: Obj) -> u64 = "CVPixelBufferGetBytesPerRow"
+    fn pts(sample: Obj) -> Time = "CMSampleBufferGetPresentationTimeStamp"
+    fn seconds(move time: Time) -> f64 = "CMTimeGetSeconds"
+    fn time(seconds: f64, scale: i32) -> Time = "CMTimeMakeWithSeconds"
+    fn add_time(move time: Time, move delta: Time) -> Time = "CMTimeAdd"
+    fn subtract(move time: Time, move delta: Time) -> Time = "CMTimeSubtract"
+    fn timings(sample: Obj, count: i64, @ptr mut items: [Timing], mut needed: i64) -> i32 = "CMSampleBufferGetSampleTimingInfoArray"
+    fn shifted(allocator: Option<Obj>, sample: Obj, count: i64, @ptr items: [Timing], mut result: Option<Obj>) -> i32 = "CMSampleBufferCreateCopyWithNewTiming"
+    @c_symbol("AVFileTypeMPEG4") fn mp4() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoCodecKey") fn codec() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoCodecTypeHEVC") fn hevc() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoCodecTypeH264") fn h264() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoWidthKey") fn width() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoHeightKey") fn height() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoColorPropertiesKey") fn colors() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoColorPrimariesKey") fn primaries() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoTransferFunctionKey") fn transfer() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoYCbCrMatrixKey") fn matrix() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoColorPrimaries_ITU_R_709_2") fn primaries_709() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoTransferFunction_ITU_R_709_2") fn transfer_709() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoYCbCrMatrix_ITU_R_709_2") fn matrix_709() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoCompressionPropertiesKey") fn compression() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoAverageBitRateKey") fn bitrate() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoExpectedSourceFrameRateKey") fn rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoMaxKeyFrameIntervalKey") fn keyframes() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVVideoAllowFrameReorderingKey") fn reorder() -> std.ffi.Ptr<Obj>
+    @c_symbol("kVTCompressionPropertyKey_RealTime") fn live() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVFormatIDKey") fn format() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVNumberOfChannelsKey") fn channels() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVSampleRateKey") fn sample_rate() -> std.ffi.Ptr<Obj>
+    @c_symbol("AVEncoderBitRateKey") fn audio_bitrate() -> std.ffi.Ptr<Obj>
+}
+
+priv const INVALID: Time = Time { value: 0, scale: 0, flags: 0, epoch: 0 }
+priv const NIL: Obj = Obj { raw: 0 }
+
+@derive(Copy)
+@repr(C)
+priv struct Track {
+    writer: Obj = NIL
+    video: Obj = NIL
+    system: Obj = NIL
+    mic: Obj = NIL
+    start: Time = INVALID
+    last: Time = INVALID
+    points_w: f64 = 0.0
+}
+
+priv fn bitrate(width: u64, height: u64) -> i64 {
+    let pixels = std.num.min(width, 15000000) * std.num.min(height, 15000000)
+    std.num.clamp(pixels * 2, 6000000, 30000000).to_i64()
+}
+
+priv fn video_settings(w: u64, h: u64, fps: i64, camera: bool) -> Obj needs { Mac, Writer, std.Unsafe } {
+    let colors = dict()
+    Mac.set(colors, Writer.primaries_709().read(), Writer.primaries().read())
+    Mac.set(colors, Writer.transfer_709().read(), Writer.transfer().read())
+    Mac.set(colors, Writer.matrix_709().read(), Writer.matrix().read())
+    let compression = dict()
+    Mac.set(compression, number(if camera { 4500000 } else { bitrate(w, h) }), Writer.bitrate().read())
+    Mac.set(compression, number(fps), Writer.rate().read())
+    Mac.set(compression, number(fps * 2), Writer.keyframes().read())
+    Mac.set(compression, boolean(false), Writer.reorder().read())
+    Mac.set(compression, boolean(true), Writer.live().read())
+    let settings = dict()
+    Mac.set(settings, if camera { Writer.h264().read() } else { Writer.hevc().read() }, Writer.codec().read())
+    Mac.set(settings, number(w.to_i64()), Writer.width().read())
+    Mac.set(settings, number(h.to_i64()), Writer.height().read())
+    Mac.set(settings, colors, Writer.colors().read())
+    Mac.set(settings, compression, Writer.compression().read())
+    settings
+}
+
+priv fn add_input(writer: Obj, media: Obj, settings: Obj) -> Obj needs { Writer } {
+    let input = Writer.input(Writer.input_cls(), media, settings)
+    Writer.realtime(input, 1)
+    Writer.add(writer, input)
+    input
+}
+
+priv fn open_track(url: Obj, settings: Obj, system: bool, mic: bool) -> Track needs { Mac, Writer, Devices, std.Unsafe } fails { Error } {
+    remove_file(url)
+    let err: Option<Obj> = .None
+    let .Some(writer) = Writer.create(Writer.cls(), url, Writer.mp4().read(), mut err) else { fail error(message(err)) }
+    let video = add_input(writer, Devices.video().read(), settings)
+    let track = Track { writer, video }
+    if system || mic {
+        let aset = dict()
+        Mac.set(aset, number(0x61616320), Writer.format().read())
+        Mac.set(aset, number(2), Writer.channels().read())
+        Mac.set(aset, number(48000), Writer.sample_rate().read())
+        Mac.set(aset, number(160000), Writer.audio_bitrate().read())
+        if system { track.system = add_input(writer, Devices.audio().read(), aset) }
+        if mic { track.mic = add_input(writer, Devices.audio().read(), aset) }
+    }
+    track
+}
+
+priv fn finish(track: Track) needs { Mac, Writer } fails { Error } {
+    let w = track.writer
+    if Writer.status(w) == 1 {
+        Writer.done(track.video)
+        if track.system != NIL { Writer.done(track.system) }
+        if track.mic != NIL { Writer.done(track.mic) }
+        if track.last.flags & 1 != 0 { Writer.end(w, track.last) }
+        Writer.finish(w)
+    }
+    if Writer.status(w) != 2 { fail error("Recording stopped early: ${message(Writer.error(w))}. What was captured so far is kept.") }
+}
+
+priv fn shift(sample: Obj, delta: Time) -> Option<Obj> needs { Writer } {
+    let count: i64 = 0
+    let first: [Timing; 1] = [Timing { pts: INVALID, duration: INVALID, dts: INVALID }]
+    let _ = Writer.timings(sample, 1, mut first, mut count)
+    if count < 1 { return .None }
+    let timing = Vec.filled(count.to_u64(), first[0])
+    if count > 1 {
+        let n = count
+        if Writer.timings(sample, n, mut timing.view_of_mut(), mut count) != 0 { return .None }
+    }
+    for t in mut timing {
+        t.pts = Writer.add_time(t.pts, delta)
+        if t.dts.flags & 1 != 0 { t.dts = Writer.add_time(t.dts, delta) }
+    }
+    let out: Option<Obj> = .None
+    let _ = Writer.shifted(.None, sample, count, timing, mut out)
+    out
+}
+
+priv fn append_sample(mut t: Track, sample: Obj, kind: i64) needs { Writer } {
+    let pts = Writer.pts(sample)
+    if kind == 0 {
+        if t.start.flags == 0 {
+            t.start = pts
+            Writer.begin(t.writer, pts)
+        }
+        if Writer.ready(t.video) != 0 && Writer.append(t.video, sample) != 0 { t.last = pts }
+    } else if t.start.flags != 0 {
+        let input = if kind == 1 { t.system } else { t.mic }
+        if input != NIL && Writer.ready(input) != 0 && Writer.seconds(pts) >= Writer.seconds(t.start) {
+            let _ = Writer.append(input, sample)
+        }
+    }
+}
+
+@c_fn("cue_screen_sample")
+pub fn screen_sample(state: std.ffi.MutPtr<Track>, sample: Obj, kind: i64, offset: f64) {
+    provide { std.Unsafe, Writer, Screen } {
+        let t = state.read()
+        if kind == 0 && t.points_w > 0.0 && Writer.image(sample) is .Some(pb) { mask_pill(pb, t.points_w) }
+        if offset == 0.0 {
+            append_sample(mut t, sample, kind)
+        } else if shift(sample, Writer.time(-offset, 1000000000)) is .Some(adjusted) {
+            defer Screen.cf_release(adjusted)
+            append_sample(mut t, adjusted, kind)
+        }
+        state.write(t)
+    }
+}

@@ -248,21 +248,36 @@ pub enum SpeedError {
     OutOfRange(f32)
 }
 
+/// The inspector prints speeds in plain decimal, even when the shortest form uses an exponent.
+priv fn speed_text(v: f32) -> str {
+    let s = "${v}"
+    if s.ends_with(".0") { return s[0..s.len() - 2].clone() }
+    let .Ok(parts) = try s.split_once("e") else { return s }
+    let exponent: Option<i32> = try std.num.parse_i32(parts.after)
+    let .Some(exp) = exponent else { return s }
+    let sign = if v < 0.0 { "-" } else { "" }
+    let digits = parts.before.replace("-", "").replace(".", "")
+    if exp < 0 { return "${sign}0.${"0".repeat((-exp - 1).to_u64())}${digits}" }
+    let point = exp.to_u64() + 1
+    if point < digits.len() { return "${sign}${digits[0..point]}.${digits[point..digits.len()]}" }
+    "${sign}${digits}${"0".repeat(point - digits.len())}"
+}
+
 pub fn SpeedError.message(e: SpeedError) -> str {
     match e {
         .NotANumber(s) => if s.is_empty() { "Type a speed, like 1.5 or 2x." } else { "\"$s\" isn't a speed. Type a number, like 1.5 or 2x." },
-        .OutOfRange(v) => "${v}x is out of range. Choose a speed from ${SPEED_MIN}x to ${SPEED_MAX}x.",
+        .OutOfRange(v) => "${speed_text(v)}x is out of range. Choose a speed from ${speed_text(SPEED_MIN)}x to ${speed_text(SPEED_MAX)}x.",
     }
 }
 
 /// Read a typed playback speed such as "1.5", "2x" or "x0.5".
 pub fn parse_speed(text: str) -> f32 fails { SpeedError } {
-    let t = text.trim()
+    let t = cue.text.trim(text)
     let from: u64 = 0
     let to = t.len()
     if t.ends_with("x") || t.ends_with("X") { to -= 1 } else if t.ends_with("×") { to -= 2 } else if t.starts_with("x") || t.starts_with("X") { from = 1 } else if t.starts_with("×") { from = 2 }
-    let v = try { std.num.parse_f64(t[from..to].trim())?.to_f32() } catch { _ => fail .NotANumber(t.clone()) }
-    if !v.is_finite() { fail .NotANumber(t.clone()) }
+    let v = try { std.num.parse_f32(cue.text.trim(t[from..to]))? } catch { _ => fail .NotANumber(t.to_owned()) }
+    if !v.is_finite() { fail .NotANumber(t.to_owned()) }
     if v < SPEED_MIN || v > SPEED_MAX { fail .OutOfRange(v) }
     v
 }
@@ -276,10 +291,15 @@ pub struct Audio {
     pub music: Option<Music> = .None
 }
 
-/// Whether a music bed is chosen and switched on.
-pub fn Audio.music_active(a: Audio) -> bool {
-    if a.music is .Some(m) { m.level.on && a.master.on } else { false }
+/// The music bed, when one is chosen and switched on.
+pub fn Audio.active_music(a: Audio) -> Option<view Music> {
+    if a.music is .Some(m) {
+        if m.level.on && a.master.on { return .Some(m) }
+    }
+    .None
 }
+
+pub fn Audio.music_active(a: Audio) -> bool { a.active_music().is_some() }
 
 /// Change the music bed in place, when there is one.
 pub fn Audio.edit_music(mut a: Audio, f: (mut Music) -> ()) {
