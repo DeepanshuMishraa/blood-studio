@@ -1,5 +1,6 @@
 Package {
     name: "prompter"
+    ffi: Ffi {}
     deps: [
         Dep { name: "core" }
         Dep { name: "typeface" }

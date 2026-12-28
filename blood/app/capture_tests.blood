@@ -1,0 +1,36 @@
+namespace app
+
+test "switching capture modes closes the current menu and invalid web sizes cannot index the presets" {
+    provide { std.sys.Host, core.Desktop.Memory(core.DesktopState {}) } {
+        let s = App { lib: Library { root: "/shots", today: std.time.civil_from_days(0) } }
+        let cmds = ui.Cmds.new<Msg>()
+        s.bar.open = true
+        on_bar(mut s, .Menu(.Script), mut cmds)
+        assert s.bar.menu == .Some(.Script)
+        on_bar(mut s, .Mode(2), mut cmds)
+        assert s.bar.menu.is_none()
+        on_bar(mut s, .Size(1), mut cmds)
+        on_bar(mut s, .Size(77), mut cmds)
+        assert s.bar.web.width == 1440 && s.bar.web.height == 900
+        on_bar(mut s, .Begin, mut cmds)
+        assert s.bar.due.is_none() && !s.bar.notice.is_empty()
+    }
+}
+
+test "all capture menus and recording states draw in both palettes" {
+    let s = App { lib: Library { root: "/shots", today: std.time.civil_from_days(0) } }
+    s.bar.open = true
+    for palette in [widgets.DARK, widgets.LIGHT] {
+        s.palette = palette
+        for menu in [BarMenu.Camera, BarMenu.Mic, BarMenu.Screens, BarMenu.Timer, BarMenu.Script, BarMenu.Size, BarMenu.Web, BarMenu.Phone] {
+            s.bar.menu = .Some(menu)
+            s.bar.mode = match menu { .Web | .Size => 2, .Phone => 3, _ => 1 }
+            let v = ui.View.new<Msg>(512, 730.0, 400.0)
+            draw_capture(s, mut v)
+            assert v.node_count() > 20
+        }
+        let hud = ui.View.new<Msg>(128, 56.0, 212.0)
+        draw_hud(s, mut hud)
+        assert hud.node_count() > 12
+    }
+}

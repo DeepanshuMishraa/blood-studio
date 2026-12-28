@@ -1,0 +1,188 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum BarMenu { Timer, Camera, Mic, Script, Size, Web, Screens, Phone }
+
+priv const CAPTURE_ICONS: [str; 20] = [
+    "square-dashed", "app-window", "monitor", "scan-text", "timer", "grip-vertical", "x", "video", "video-off",
+    "mic", "mic-off", "volume-2", "volume-x", "keyboard", "keyboard-off", "scroll-text", "settings-2",
+    "chevrons-up-down", "globe", "scan"
+]
+
+priv fn bar_key(mut v: ui.View<Msg>, b: CaptureBar, p: widgets.Palette, name: str, label: str,
+    on: bool, move msg: Msg, compact: bool = true) {
+    let w = if compact { 34.0 } else { 42.0 + v.measure_text(label, ui.Font.sized(13.0, typeface.MEDIUM)).ceil() }
+    v.stack(name, ui.Box { w: .Fixed(w), h: .Fixed(34.0), style: v.style(if on { widgets.accent() } else { ui.Style {} }) }) { v =>
+        let over = v.hover_within(v.scope_id())
+        if on { widgets.shine(mut v, 9.0, 34.0) }
+        v.row("body", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0,
+            style: v.style(ui.Style { radius: 9.0, bg: .Some(hue(p.text, if over { 0.06 } else { 0.0 })) }) }) { v =>
+            symbol(mut v, b.icons, name, 16.0, on)
+            if !compact { v.text("label", label, type_of(mut v, if on { p.on_signal } else { p.text })) }
+        }
+        bare(mut v, "press", label, move msg)
+    }
+}
+
+priv fn bar_menu_height(b: CaptureBar) -> f32 {
+    match b.menu {
+        .Some(.Script) => 248.0
+        .Some(.Camera) | .Some(.Mic) | .Some(.Phone) | .Some(.Screens) => 196.0
+        .Some(.Web) => 160.0
+        .Some(_) => 64.0
+        .None => 0.0
+    }
+}
+
+priv fn capture_shell(b: CaptureBar, mut sh: ui.app.Shell<Window, Msg>) {
+    let w: f32 = if b.countdown > 0 { 180.0 } else if b.mode == 2 { 704.0 } else if b.mode == 1 { 730.0 } else { 600.0 }
+    let h: f32 = if b.countdown > 0 { 104.0 } else {
+        122.0 + bar_menu_height(b) + if b.menu.is_some() { 10.0 } else { 0.0 } + if b.notice.is_empty() { 0.0 } else { 60.0 }
+    }
+    let origin: Option<ui.app.Point> = .None
+    if b.devices.displays.get_view(0) is .Some(screen) {
+        let x = screen.x + (screen.width - w) * 0.5 + b.dx
+        let y = screen.y + if std.os.target() is .MacOs { 16.0 + b.dy } else { screen.height - h - 16.0 + b.dy }
+        origin = .Some(ui.app.Point.new(x, y))
+    }
+    sh.window_with(.Capture, "New Capture", ui.app.WindowSpec { screen_share_private: true, kind: .FloatingPanel {
+        size: ui.app.Size.new(w, h), origin, visible: !b.hidden, focus: .Activating } })
+    sh.on_close(.Close(.Capture))
+}
+
+priv fn inputs(s: App, mut v: ui.View<Msg>) {
+    let b = s.bar
+    let p = s.palette
+    if b.mode == 1 {
+        bar_key(mut v, b, p, if b.camera.is_some() { "video" } else { "video-off" },
+            "Camera", b.camera.is_some(), .Bar(.Menu(.Camera)))
+    }
+    bar_key(mut v, b, p, if b.mic.is_some() { "mic" } else { "mic-off" }, "Microphone", b.mic.is_some(), .Bar(.Menu(.Mic)))
+    bar_key(mut v, b, p, if s.settings.system_audio { "volume-2" } else { "volume-x" }, "System audio", s.settings.system_audio, .Bar(.SystemAudio))
+    if b.mode == 1 {
+        if std.os.target() is .MacOs {
+            bar_key(mut v, b, p, if s.settings.record_keys { "keyboard" } else { "keyboard-off" }, "Keystrokes", s.settings.record_keys, .Bar(.Keys))
+        }
+        bar_key(mut v, b, p, "scroll-text", "Teleprompter", s.settings.prompter_on || b.menu == .Some(.Script), .Bar(.Menu(.Script)))
+    }
+}
+
+priv fn script_sheet(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let text = s.settings.prompter_script
+    v.row("head", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { v =>
+        symbol(mut v, s.bar.icons, "scroll-text", 15.0)
+        v.text_box("title", "Teleprompter", .Fill, .Fixed(18.0), type_of(mut v, p.text, 13.0, typeface.SEMIBOLD))
+        v.col("switch", ui.Box { w: .Fixed(198.0) }) { v =>
+            switch_row(mut v, p, "enabled", "Show while recording", s.settings.prompter_on, .Bar(.Prompt))
+        }
+    }
+    field(mut v, p, "script", "Type or paste your script", text) { move value => .Bar(.Script(move value)) }
+    v.scroll("preview", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 9.0, bg: .Some(hue(p.well)) }) }) { v =>
+        v.text_box("body", if text.trim().is_empty() { "Type or paste your script above." } else { text.clone() },
+            .Fill, .Hug, type_of(mut v, if text.trim().is_empty() { p.muted } else { p.text }, 15.0))
+    }
+    v.row("foot", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { v =>
+        symbol(mut v, s.bar.icons, "mic", 12.0)
+        v.text_box("hint", "Follows your voice during recording.", .Fill, .Fixed(18.0), type_of(mut v, p.muted, 11.5))
+        v.text("count", "${core.Script.parse(text).len()} words", type_of(mut v, p.muted, 11.5, typeface.MONO))
+    }
+}
+
+priv fn choices(s: App, mut v: ui.View<Msg>, menu: BarMenu) {
+    let b = s.bar
+    let p = s.palette
+    v.col("choices", ui.Box { w: .Fixed(540.0), h: .Fixed(bar_menu_height(b)), gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, p) }) { v =>
+        match menu {
+            .Script => script_sheet(s, mut v)
+            .Timer => {
+                let index: u64 = match s.settings.countdown { 3 => 1, 5 => 2, 10 => 3, _ => 0 }
+                tabs(mut v, p, "times", ["Off", "3s", "5s", "10s"], index, 127.0) { i => .Bar(.Timer(TIMES[i])) }
+            }
+            .Size => tabs(mut v, p, "sizes", ["1280 × 800", "1440 × 900", "1920 × 1080"], b.size, 169.0) { i => .Bar(.Size(i)) }
+            .Web => {
+                switch_row(mut v, p, "dark", "Dark mode", b.web.dark, .Bar(.Dark))
+                switch_row(mut v, p, "chat", "Hide chat widgets", b.web.hide_chat, .Bar(.Chat))
+                switch_row(mut v, p, "cookies", "Hide cookie banners", b.web.hide_cookies, .Bar(.Cookies))
+            }
+            .Screens => v.scroll("screens", ui.Box { h: .Fill, gap: 4.0 }) { v =>
+                for i in 0..b.devices.displays.len() {
+                    let screen = b.devices.displays[i]
+                    button(mut v, p, "screen-$i", "Display ${i + 1}   ·   ${screen.width.to_u64()} × ${screen.height.to_u64()}", .Bar(.Display(i)), b.target is .Display(id) && id == screen.id)
+                }
+                if b.devices.displays.is_empty() { v.text("hint", "Choose a screen in the system picker when capture starts.", type_of(mut v, p.muted)) }
+            }
+            .Phone => v.scroll("phones", ui.Box { h: .Fill, gap: 4.0 }) { v =>
+                for i in 0..b.phones.len() { button(mut v, p, "phone-$i", b.phones[i].name, .Bar(.Phone(i))) }
+                if b.phones.is_empty() { v.text("hint", "Connect your iPhone by cable, unlock it and tap Trust.", type_of(mut v, p.muted)) }
+                button(mut v, p, "reload", "Refresh", .Bar(.Mode(3)))
+            }
+            .Camera | .Mic => v.scroll("devices", ui.Box { h: .Fill, gap: 4.0 }) { v =>
+                let cam = menu is .Camera
+                let current = if cam { b.camera.clone() } else { b.mic.clone() }
+                let list = if cam { b.devices.cameras } else { b.devices.mics }
+                button(mut v, p, "off", if cam { "Camera off" } else { "Microphone off" }, .Bar(.Device(cam, .None)), current.is_none())
+                for i in 0..list.len() {
+                    let item = list[i]
+                    button(mut v, p, "device-$i", item.name, .Bar(.Device(cam, .Some(item.id.clone()))), current is .Some(id) && id == item.id)
+                }
+                if list.is_empty() { v.text("none", "No devices available.", type_of(mut v, p.muted)) }
+            }
+        }
+    }
+}
+
+priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let b = s.bar
+    v.key(.Escape, ui.Mods {}, if b.menu.is_some() { .Bar(.Dismiss) } else { .Close(.Capture) })
+    v.col("bar", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { v =>
+        if b.countdown > 0 {
+            v.row("counter", ui.Box { h: .Fill, align: .Center, justify: .Center, style: panel(mut v, p) }) { v =>
+                v.text("count", "${b.countdown}", type_of(mut v, p.text, 60.0, typeface.MONO))
+            }
+            return
+        }
+        if b.menu.is_none() { v.key(.Enter, ui.Mods {}, .Bar(.Begin)) }
+        if !b.notice.is_empty() {
+            v.row("status", ui.Box { w: .Fixed(560.0), h: .Fixed(50.0), align: .Center, pad: ui.Insets.xy(14.0, 6.0), style: panel(mut v, p) }) { v =>
+                v.text_box("notice", b.notice, .Fill, .Hug, type_of(mut v, p.text))
+            }
+        }
+        if b.menu is .Some(menu) { choices(s, mut v, menu) }
+        if std.os.target() is .MacOs {
+            tabs(mut v, p, "modes", ["Still", "Record", "Web", "iPhone"], b.mode, 76.0) { i => .Bar(.Mode(i)) }
+        } else { tabs(mut v, p, "modes", ["Still", "Record", "Web"], b.mode, 76.0) { i => .Bar(.Mode(i)) } }
+        v.row("controls", ui.Box { w: .Hug, h: .Fixed(50.0), pad: ui.Insets.xy(6.0, 4.0), gap: 3.0, align: .Center, style: panel(mut v, p, 16.0) }) { v =>
+            v.stack("grip", ui.Box { w: .Fixed(22.0), h: .Fixed(34.0) }) { v =>
+                v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => symbol(mut v, b.icons, "grip-vertical", 14.0) }
+                bare(mut v, "drag", "Move capture controls", .Pump)
+                v.on_drag { ev => if ev.kind is .End { .Some(.Bar(.Move(ev.dx, ev.dy))) } else { .None } }
+            }
+            if b.mode == 2 {
+                bar_key(mut v, b, p, "monitor", "${b.web.width} × ${b.web.height}", b.menu == .Some(.Size), .Bar(.Menu(.Size)), false)
+                bar_key(mut v, b, p, "settings-2", "Config", b.menu == .Some(.Web), .Bar(.Menu(.Web)), false)
+                bar_key(mut v, b, p, "chevrons-up-down", "Scroll", b.web.full_page, .Bar(.Full), false)
+                v.col("address", ui.Box { w: .Fixed(245.0) }) { v =>
+                    field(mut v, p, "url", "Enter URL…", b.url) { move val => .Bar(.Url(move val)) }
+                }
+                bar_key(mut v, b, p, "scan", "Capture page", true, .Bar(.Begin))
+            } else if b.mode == 3 {
+                button(mut v, p, "phones", "iPhone", .Bar(.Menu(.Phone)))
+                inputs(s, mut v)
+                button(mut v, p, "photo", "Screenshot", .Bar(.PhoneStart(false)))
+                button(mut v, p, "record", "Record", .Bar(.PhoneStart(true)), true)
+            } else {
+                bar_key(mut v, b, p, "square-dashed", "Area", false, .Pick(.Begin(.Area)), false)
+                bar_key(mut v, b, p, "app-window", "Window", false, .Pick(.Begin(.Window)), false)
+                bar_key(mut v, b, p, "monitor", "Display", b.menu == .Some(.Screens), .Bar(.Menu(.Screens)), false)
+                if b.mode == 0 { bar_key(mut v, b, p, "scan-text", "Capture text", false, .Pick(.Begin(.Text))) }
+                else { inputs(s, mut v) }
+                let timer = s.settings.countdown
+                bar_key(mut v, b, p, "timer", if timer == 0 { "Timer" } else { "${timer}s" }, timer != 0 || b.menu == .Some(.Timer), .Bar(.Menu(.Timer)), timer == 0)
+                button(mut v, p, "start", if b.mode == 1 { "Record" } else { "Capture" }, .Bar(.Begin), true)
+            }
+            bar_key(mut v, b, p, "x", "Close", false, .Close(.Capture))
+        }
+    }
+}

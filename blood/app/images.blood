@@ -24,6 +24,8 @@ priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) 
 }
 
 priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    window_symbols(mut r, .Hud, mut s.hud.icons, s.palette, assets, HUD_ICONS)
+    window_symbols(mut r, .Capture, mut s.bar.icons, s.palette, assets, CAPTURE_ICONS)
     window_symbols(mut r, .Settings, mut s.prefs.icons, s.palette, assets,
         ["appearance-fill", "keyboard-fill", "speaker-fill", "video-camera-fill", "monitor", "sun", "moon"])
     if r.is_open(.Library) {

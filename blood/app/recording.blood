@@ -1,9 +1,10 @@
 namespace app
 
 @derive(Copy)
-pub enum RecordAction { Start, Pause, Resume, Stop, Restart, Discard, Confirm(Option<bool>), Drag(ui.DragEvent) }
+pub enum RecordAction { Start, Pause, Resume, Stop, Restart, Discard, Dismiss, HidePrompt, Confirm(Option<bool>), Drag(ui.DragEvent) }
 
 priv struct RecordingHud {
+    icons: Icons = Icons {}
     active: bool = false
     action: Option<RecordAction> = .None
     started: u64 = 0
@@ -16,40 +17,14 @@ priv struct RecordingHud {
     mic: bool = false
 }
 
-priv fn next_device(list: [media.DeviceInfo], now: Option<str>) -> Option<str> {
-    if list.is_empty() { return .None }
-    if now is .Some(id) {
-        for i in 0..list.len() {
-            if list[i].id == id && i + 1 < list.len() { return .Some(list[i + 1].id.clone()) }
-        }
-        return .None
-    }
-    .Some(list[0].id.clone())
-}
-
-priv fn device_label(label: str, list: [media.DeviceInfo], id: Option<str>) -> str {
-    if list.is_empty() { return "$label: none" }
-    if id is .Some(val) { for item in list { if item.id == val { return "$label: ${item.name}" } } }
-    "$label: off"
-}
-
-priv fn recording_inputs(s: App, mut v: ui.View<Msg>) {
-    let b = s.bar
-    let p = s.palette
-    v.row("inputs", ui.Box { gap: 8.0, justify: .Center }) { v =>
-        button(mut v, p, "cam", device_label("Camera", b.devices.cameras, b.camera), .Bar(.Camera), b.camera.is_some())
-        button(mut v, p, "mic", device_label("Mic", b.devices.mics, b.mic), .Bar(.Mic), b.mic.is_some())
-        button(mut v, p, "audio", "System audio", .Bar(.SystemAudio), s.settings.system_audio)
-        if std.os.target() is .MacOs {
-            button(mut v, p, "keys", if s.settings.record_keys { "Recording keys: on" } else { "Record keys: off" }, .Bar(.Keys), s.settings.record_keys)
-        }
-    }
-}
+priv const HUD_ICONS: [str; 5] = ["pause", "play", "rotate-ccw", "trash", "grip-horizontal"]
 
 priv fn recording_shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
-    let h: f32 = if s.hud.message.is_empty() { 64.0 } else { 118.0 }
+    let extra = s.hud.confirm_restart.is_some() || !s.hud.message.is_empty()
+    let origin = s.hud.origin
+    if extra && s.settings.hud_edge is .Right { origin.x -= 284.0 }
     sh.window_with(.Hud, "Recording", ui.app.WindowSpec { screen_share_private: true, kind: .OverlayHud {
-        size: ui.app.Size.new(464.0, h), origin: .Some(s.hud.origin), close: .Ask } })
+        size: ui.app.Size.new(if extra { 340.0 } else { 56.0 }, 212.0), origin: .Some(origin), close: .Ask } })
     sh.on_close(.Close(.Hud))
     sh.every("clock", std.time.millis(250), .Pulse)
 }
@@ -60,31 +35,57 @@ priv fn update_elapsed(mut hud: RecordingHud) needs { std.sys.Clock } {
     hud.elapsed = now.saturating_sub(hud.started).to_f64() / 1000000000.0
 }
 
+priv fn hud_key(mut v: ui.View<Msg>, s: App, name: str, label: str, action: RecordAction) {
+    v.stack(name, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { v =>
+        let over = v.hover_within(v.scope_id())
+        v.row("icon", ui.Box { h: .Fill, align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(hue(s.palette.text, if over { 0.1 } else { 0.0 })), radius: 9.0 }) }) { v =>
+            symbol(mut v, s.hud.icons, name, 16.0)
+        }
+        bare(mut v, "press", label, .Record(action))
+    }
+}
+
 priv fn draw_hud(s: App, mut v: ui.View<Msg>) {
     let h = s.hud
     let p = s.palette
-    v.col("hud", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, p, 32.0) }) { v =>
-        v.row("controls", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
-            if h.confirm_restart is .Some(restart) {
-                v.text("question", if restart { "Start over?" } else { "Discard this recording?" }, type_of(mut v, p.text, 14.0))
-                button(mut v, p, "cancel", "Cancel", .Record(.Confirm(.None)))
-                button(mut v, p, "confirm", if restart { "Restart" } else { "Discard" }, .Record(if restart { .Restart } else { .Discard }), true)
-            } else {
-                let paused = h.paused.is_some()
-                let pulse = v.spring("pulse", if paused || h.elapsed.to_u64() % 2 == 0 { 1.0 } else { 0.35 }, GROW)
-                v.rect("lamp", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(hue(if paused { p.muted } else { p.danger }, ui.clamp01(pulse))) }) })
-                v.stack("grip", ui.Box { w: .Fixed(58.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { v =>
-                    v.text("time", core.format_duration(h.elapsed.floor()), type_of(mut v, p.text, 14.0, typeface.MONO))
-                    bare(mut v, "handle", "Move recording controls", .Pulse)
-                    v.on_drag { ev => .Some(.Record(.Drag(ev))) }
+    let paused = h.paused.is_some()
+    v.row("hud", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { v =>
+        v.col("strip", ui.Box { w: .Fixed(56.0), h: .Fill, align: .Center, justify: .Center, gap: 4.0, style: panel(mut v, p, 16.0) }) { v =>
+            v.stack("grip", ui.Box { w: .Fixed(42.0), h: .Fixed(20.0) }) { v =>
+                v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => symbol(mut v, h.icons, "grip-horizontal", 14.0) }
+                bare(mut v, "handle", "Move recording controls", .Pulse)
+                v.on_drag { ev => .Some(.Record(.Drag(ev))) }
+            }
+            v.stack("stop", ui.Box { w: .Fixed(40.0), h: .Fixed(50.0),
+                style: v.style(ui.Style { radius: 9.0, bg: .Some(hue(p.danger, 0.13)) }) }) { v =>
+                v.col("clock", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { v =>
+                    let pulse = v.spring("pulse", if paused || h.elapsed.to_u64() % 2 == 0 { 1.0 } else { 0.35 }, GROW)
+                    v.rect("tally", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: v.style(ui.Style { radius: 2.5,
+                        bg: .Some(hue(if paused { p.muted } else { p.danger }, ui.clamp01(pulse))) }) })
+                    v.text("time", core.format_duration(h.elapsed.floor()), type_of(mut v, p.text, if h.elapsed < 3600.0 { 11.5 } else { 8.0 }, typeface.MONO))
                 }
-                button(mut v, p, "pause", if paused { "Resume" } else { "Pause" }, .Record(if paused { .Resume } else { .Pause }))
-                button(mut v, p, "redo", "Restart", .Record(.Confirm(.Some(true))))
-                button(mut v, p, "trash", "Discard", .Record(.Confirm(.Some(false))))
-                button(mut v, p, "stop", "Stop", .Record(.Stop), true)
+                bare(mut v, "stop", "Stop and open", .Record(.Stop))
+            }
+            hud_key(mut v, s, if paused { "play" } else { "pause" }, if paused { "Resume" } else { "Pause" }, if paused { .Resume } else { .Pause })
+            v.rect("rule", ui.Box { w: .Fixed(24.0), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.1)) }) })
+            hud_key(mut v, s, "rotate-ccw", "Start over", .Confirm(.Some(true)))
+            hud_key(mut v, s, "trash", "Delete", .Confirm(.Some(false)))
+        }
+        if h.confirm_restart.is_some() || !h.message.is_empty() {
+            v.col("dialog", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets.all(16.0), style: panel(mut v, p) }) { v =>
+                if h.confirm_restart is .Some(restart) {
+                    v.text("question", if restart { "Start over?" } else { "Discard this recording?" }, type_of(mut v, p.text, 15.0, typeface.SEMIBOLD))
+                    v.row("buttons", ui.Box { gap: 8.0 }) { v =>
+                        button(mut v, p, "cancel", "Cancel", .Record(.Confirm(.None)))
+                        button(mut v, p, "confirm", if restart { "Restart" } else { "Discard" }, .Record(if restart { .Restart } else { .Discard }), true)
+                    }
+                } else {
+                    v.text_box("warning", h.message, .Fill, .Hug, type_of(mut v, p.muted))
+                    button(mut v, p, "dismiss", "OK", .Record(.Dismiss))
+                }
             }
         }
-        if !h.message.is_empty() { v.text_box("warning", h.message, .Fill, .Hug, type_of(mut v, p.muted)) }
     }
 }
 
@@ -106,8 +107,8 @@ priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.H
     let origin = ui.app.Point.new(12.0, 64.0)
     for screen in s.bar.devices.displays {
         if s.bar.target is .Display(id) && id != screen.id { continue }
-        origin.x = screen.x + if s.settings.hud_edge is .Left { 12.0 } else { (screen.width - 476.0).max(0.0) }
-        origin.y = screen.y + (screen.height - 100.0).max(0.0)
+        origin.x = screen.x + if s.settings.hud_edge is .Left { 12.0 } else { (screen.width - 68.0).max(0.0) }
+        origin.y = screen.y + ((screen.height - 212.0) * 0.5).max(0.0)
         break
     }
     s.hud = RecordingHud { active: true, started: std.sys.Clock.now(), origin, mic: opts.mic.is_some(), system_audio: opts.system_audio }
@@ -159,11 +160,29 @@ priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App) -> bo
                 if (try session.resume()) is .Err(e) { s.hud.message = e.message() }
                 else { s.hud.started += std.sys.Clock.now().saturating_sub(t); s.hud.paused = .None }
             }
+            if action is .Some(.Dismiss) { s.hud.message = "" }
             if action is .Some(.Confirm(which)) { s.hud.confirm_restart = which }
-            if action is .Some(.Drag(ev)) && ev.kind is .End { s.hud.origin.x += ev.dx; s.hud.origin.y += ev.dy }
+            if action is .Some(.Drag(ev)) && ev.kind is .End { s.hud.origin.x += ev.dx; s.hud.origin.y += if std.os.target() is .MacOs { -ev.dy } else { ev.dy } }
             for warning in session.warnings() { s.hud.message = warning.clone() }
             close_recording(std.mem.replace(mut recording, .Some(move session)))
         }
     }
     action.is_some()
+}
+
+priv fn sync_prompt(mut runner: ui.app.Runner<Window, Msg>, mut s: App, mut voice: prompter.Voice,
+    was_recording: bool, action: Option<RecordAction>) needs { ui.WindowHost, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if !s.hud.active || action is .Some(.HidePrompt) {
+        if was_recording { s.prompt.close(mut voice) }
+    } else if !was_recording {
+        if s.bar.mode == 1 && s.settings.prompter_on && !s.settings.prompter_script.trim().is_empty() {
+            s.prompt.open(mut voice, s.settings.prompter_script, s.bar.mic)
+        }
+    } else if action is .Some(.Restart) { s.prompt.restart() }
+    if s.prompt.window().is_some() {
+        s.prompt.set_paused(s.hud.paused.is_some())
+        s.prompt.tick(mut voice)
+        s.prompt.sync(mut runner, Window.Prompt)
+        runner.invalidate(.Prompt)
+    }
 }

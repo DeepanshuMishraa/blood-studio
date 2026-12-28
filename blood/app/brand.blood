@@ -127,7 +127,7 @@ priv fn empty_state(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
 
 priv fn window_symbols(mut runner: ui.app.Runner<Window, Msg>, id: Window, mut icons: Icons, p: widgets.Palette, assets: gfx.Resources, names: [str])
     needs { std.sys.Fs, ui.WindowHost } {
-    if !runner.is_open(id) { icons = Icons {}; return }
+    if !runner.is_open(id) { if icons.color != 0 { icons = Icons {} }; return }
     if icons.color == p.muted { return }
     let _ = runner.with_window(id) { w =>
         icons.items.for_each { _, image_id => w.release_image(image_id) }
