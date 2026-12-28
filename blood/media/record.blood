@@ -1,0 +1,111 @@
+namespace media
+
+@derive(Eq, Show)
+pub struct RecordOptions {
+    pub camera: Option<str> = .None
+    pub camera_preview: bool = false
+    pub mic: Option<str> = .None
+    pub system_audio: bool = false
+    pub keys: bool = false
+    pub fps: u32 = 0
+}
+
+pub struct Recording {
+    pub dir: str
+    pub excluded_apps: Option<u64>
+    priv reader: Lines
+    priv feed: Option<CameraFeed>
+}
+
+priv fn close_camera(move feed: Option<CameraFeed>) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    match move feed {
+        .Some(f) => CameraFeed.close(move f)
+        .None => ()
+    }
+}
+
+priv fn wait_started(mut reader: Lines) -> Option<u64> needs { std.sys.Clock } fails { MediaError } {
+    let deadline = std.sys.Clock.now() + 60 * SECOND
+    while std.sys.Clock.now() < deadline {
+        let line = try { next_line(mut reader, deadline)? } catch { e => fail MediaError.Io(e) }
+        if line is .Some(text) {
+            if (try std.json.decode<Event>(text)) is .Ok(e) {
+                if e.event == "started" { return e.excluded_apps }
+                if e.event == "error" { fail MediaError.Helper(e.message.clone()) }
+            }
+        } else {
+            fail MediaError.Helper("The capture helper exited before recording started.")
+        }
+    }
+    fail MediaError.Timeout { what: "recording", secs: 60 }
+}
+
+priv fn record_args(target: Target, dir: str, opts: RecordOptions, preview: str) -> Vec<str> {
+    let fps = if opts.fps == 0 { 1u32 } else { opts.fps }
+    let args: Vec<str> = ["record", "--target", target.spec(), "--out", dir.clone(), "--fps", "$fps"]
+    if opts.camera is .Some(c) {
+        args.append_cloned(["--camera", c.clone()])
+        if preview != "" { args.append_cloned(["--camera-preview", preview.clone(), "--camera-preview-size", "$FRAME_SIDE"]) }
+    }
+    if opts.mic is .Some(m) { args.append_cloned(["--mic", m.clone()]) }
+    if opts.system_audio { args.push("--system-audio") }
+    if opts.keys { args.push("--keys") }
+    args
+}
+
+pub fn Recording.start(target: Target, dir: str, opts: RecordOptions) -> Recording needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net } fails { MediaError } {
+    let path = ""
+    let feed: Option<CameraFeed> = if opts.camera_preview && opts.camera is .Some(c) && !(std.os.target() is .Windows) {
+        let (pid, seed) = std.sys.Fs.temp_seed("cue-cam")
+        let socket = "${std.sys.temp_dir()}/cue-cam-$pid-$seed.sock"
+        match move (try camera_listener(c, socket)) {
+            .Ok(f) => { path = socket.clone(); Option.Some(move f) }
+            .Err(_) => Option.None
+        }
+    } else { Option.None }
+    let reader = match move (try start_lines(helper_path(), record_args(target, dir, opts, path))) {
+        .Ok(r) => move r
+        .Err(e) => { close_camera(move feed); fail e }
+    }
+    match move (try wait_started(mut reader)) {
+        .Ok(excluded_apps) => Recording { dir: dir.clone(), excluded_apps, reader: move reader, feed: move feed }
+        .Err(e) => {
+            close_camera(move feed)
+            std.sys.IoChild.abort(move reader.child)
+            fail e
+        }
+    }
+}
+
+pub fn Recording.take_camera_feed(mut r: Recording) -> Option<CameraFeed> {
+    std.mem.replace(mut r.feed, .None)
+}
+
+pub fn Recording.warnings(mut r: Recording) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for _ in 0..128 {
+        let line = next_line(mut r.reader, 0) ?? Option.None
+        if line is .Some(text) {
+            if (try std.json.decode<Event>(text)) is .Ok(e) && e.event == "warning" { out.push(e.message.clone()) }
+        } else { break }
+    }
+    out
+}
+
+pub fn Recording.pause(mut r: Recording) fails { MediaError } {
+    try { r.reader.child.write_all("pause\n")? } catch { e => fail MediaError.Io(e) }
+}
+
+pub fn Recording.resume(mut r: Recording) fails { MediaError } {
+    try { r.reader.child.write_all("resume\n")? } catch { e => fail MediaError.Io(e) }
+}
+
+pub fn Recording.stop(move r: Recording) -> str needs { std.sys.Process, std.sys.Net, std.sys.Fs } fails { MediaError } {
+    close_camera(move r.feed)
+    let _ = try r.reader.child.write_all("stop\n")
+    let status = try { std.sys.IoChild.close_exit(move r.reader.child)? } catch { e => fail MediaError.Io(e) }
+    if status != .Code(0) {
+        fail MediaError.Helper("The capture helper reported an error while finishing. The partial recording, if any, is in its folder.")
+    }
+    move r.dir
+}

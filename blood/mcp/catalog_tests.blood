@@ -1,0 +1,15 @@
+namespace mcp.catalog_tests
+
+test "every listed tool is dispatched" {
+    let tools = std.json.Value.parse(mcp.TOOLS)?
+    assert tools.len() == 49
+    let names: Set<str> = Set.new()
+    for i in 0..tools.len() {
+        let tool = tools.at(i)?
+        let name = tool.get("name")?.as_str() ?? ""
+        assert names.insert(name.clone())
+        assert (try mcp.Tool.parse(name)).is_ok()
+        assert tool.get("inputSchema")?.get("type")?.as_str() == .Some("object")
+    }
+    assert (try mcp.Tool.parse("unknown")).is_err()
+}

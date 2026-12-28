@@ -1,0 +1,104 @@
+namespace mcp.protocol_tests
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+priv const LIST: str = r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#
+priv const STATUS: str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_status"}}"#
+priv const ACCEPT: str = "application/json, text/event-stream"
+
+priv layer TestBridge: mcp.Bridge {
+    fn execute(command: mcp.Command) -> mcp.Output fails { mcp.Error } {
+        if command.tool != .AppStatus { fail mcp.Error { message: "No editor is open." } }
+        let data = std.json.object()
+        data.push("port", std.json.Value.from_u64(command.port.to_u64()))
+        mcp.Output { value: data.finish() }
+    }
+}
+
+priv fn post(body: str) -> http.TestReq {
+    http.TestReq.post("/mcp").host("localhost").header("Accept", ACCEPT).body_json(body)
+}
+
+test "HTTP rejects non-loopback clients and requires both media types" {
+    provide { std.sys.Host, TestBridge, mcp.Protocol(47821) } {
+        let bad_host = http.call_exchange(post(INIT).host("evil.com"))
+        assert bad_host.status == 403
+        assert bad_host.body_text()? == "MCP only accepts a loopback Host."
+        let bad_origin = http.call_exchange(post(INIT).header("Origin", "https://evil.com"))
+        assert bad_origin.status == 403
+        assert bad_origin.body_text()? == "MCP rejects a non-loopback Origin."
+        let bad_accept = http.call_exchange(http.TestReq.post("/mcp").host("localhost").body_json(INIT))
+        assert bad_accept.status == 406
+        let bad_type = http.call_exchange(http.TestReq.post("/mcp").host("localhost").header("Accept", ACCEPT).body_text(INIT))
+        assert bad_type.status == 415
+        assert http.call_exchange(post(LIST)).status == 400
+        assert http.call_exchange(post(LIST).header("Mcp-Session-Id", "missing")).status == 404
+    }
+}
+
+test "session negotiates a protocol and dispatches a tool through the bridge" {
+    provide { std.sys.Host, TestBridge, mcp.Protocol(47821) } {
+        let init = http.call_exchange(post(INIT))
+        assert init.status == 200
+        assert init.body_text()?.starts_with("data: \nid: 0\nretry: 3000\n\ndata: ")
+        assert init.body_text()?.contains(r#""protocolVersion":"2025-11-25""#)
+        let sid = init.headers_all("Mcp-Session-Id")[0].clone()
+        assert sid.len() == 36
+        assert http.call_exchange(post(READY).header("Mcp-Session-Id", sid)).status == 202
+        let listing = http.call_exchange(post(LIST).header("Mcp-Session-Id", sid))
+        let text = listing.body_text()?
+        assert text.starts_with("data: \nid: 0/0\nretry: 3000\n\ndata: ")
+        assert text.ends_with("\nid: 1/0\n\n")
+        assert text.contains(r#""id":"list""#)
+        assert text.contains(r#""name":"still_to_motion""#)
+        let answer = http.call_exchange(post(STATUS).header("Mcp-Session-Id", sid))
+        assert answer.body_text()?.contains(r#""structuredContent":{"port":47821},"isError":false"#)
+        assert answer.body_text()?.ends_with("\nid: 1/1\n\n")
+        let fail_call = http.call_exchange(post(STATUS.replace("app_status", "x")).header("Mcp-Session-Id", sid))
+        assert fail_call.body_text()?.contains("Unknown tool `x`.")
+        assert fail_call.body_text()?.contains(r#""isError":true"#)
+        let delete = http.TestReq.delete("/mcp").host("localhost").header("Mcp-Session-Id", sid)
+        assert http.call_exchange(delete).status == 202
+        assert http.call_exchange(post(LIST).header("Mcp-Session-Id", sid)).status == 404
+    }
+}
+
+test "busy loopback port falls back to an ephemeral listener" {
+    provide { std.sys.Host } {
+        let first = mcp.bind(0)?
+        defer std.sys.Net.close_quiet(move first)
+        let port = std.sys.Net.local_port(first)?
+        let second = mcp.bind(port)?
+        defer std.sys.Net.close_quiet(move second)
+        assert std.sys.Net.local_port(second)? != port
+    }
+}
+
+test "stateless tool list requires matching MCP headers and metadata" {
+    provide { std.sys.Host, TestBridge, mcp.Protocol(47821) } {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let request = post(body).header("Mcp-Protocol-Version", "2026-07-28")
+        let rejected = http.call_exchange(request)
+        assert rejected.status == 400
+        assert rejected.body_text()?.contains("missing required Mcp-Method header")
+        let accepted = http.call_exchange(request.header("Mcp-Method", "tools/list"))
+        assert accepted.status == 200
+        assert accepted.body_text()?.contains(r#""resultType":"complete","ttlMs":0,"cacheScope":"private","tools":["#)
+    }
+}
+
+test "bridge delivers commands and reports a closed app" {
+    let queue = std.sync.Channel.new<mcp.Command>(1)
+    defer std.sync.Channel.release(move queue)
+    let replies = std.sync.Channel.new<Result<mcp.Output, mcp.Error>>(1)
+    defer std.sync.Channel.release(move replies)
+    provide { mcp.Bridge.Queue(queue, replies) } {
+        assert replies.send(.Ok(mcp.Output { value: .Null })).is_ok()
+        assert mcp.call("project_get", .Null, 47821).contains(r#""isError":false"#)
+        let command = queue.recv()?
+        assert command.tool == .ProjectGet
+        assert command.port == 47821
+        queue.close()
+        assert mcp.call("app_status", .Null, 0).contains("shutting down")
+    }
+}

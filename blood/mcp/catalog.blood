@@ -1,0 +1,190 @@
+namespace mcp
+
+/// The wire schemas emitted by schemars and rmcp 3.9, in tool-list order.
+pub const TOOLS: str = """
+    [
+    {"name":"app_status","description":"Version, library root, open editors, MCP port and whether a recording is live.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"captures_list","description":"List capture folders in the Cue library, newest first.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"kind":{"default":null,"description":"\\"screenshot\\" or \\"recording\\"; omit for both.","type":["string","null"]}},"title":"CapturesListArgs","type":"object"}},
+    {"name":"capture_open","description":"Open a capture folder in the editor window.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}},
+    {"name":"capture_delete","description":"Delete a capture folder and everything in it. Requires confirm: true.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"confirm":{"default":null,"description":"Must be true. The folder and its media are removed permanently.","type":["boolean","null"]},"dir":{"default":null,"type":["string","null"]}},"title":"DeleteArgs","type":"object"}},
+    {"name":"displays_list","description":"Connected displays with their global frames, scale and pixel size.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"windows_list","description":"On-screen app windows that can be captured, front to back.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"devices_list","description":"Cameras and microphones available for recording.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"phones_list","description":"iPhones and iPads connected by cable. Pass an id as {\\"kind\\":\\"phone\\",\\"id\\":...} to screenshot or recording_start.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"capture_import","description":"Import an image or video file into the library as a new capture. PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"open_editor":{"default":null,"description":"Open the new capture in the editor. Default true.","type":["boolean","null"]},"path":{"description":"Absolute path of the image or video to import. The file is copied; the original is untouched.","type":"string"}},"required":["path"],"title":"CaptureImport","type":"object"}},
+    {"name":"project_get","description":"Read the full project for the active editor or a capture folder.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}},
+    {"name":"project_patch","description":"Apply an RFC 7396 JSON merge patch to the project. The escape hatch for any field the typed tools do not expose.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"patch":{"description":"Merge patch object applied to the project JSON."}},"required":["patch"],"title":"PatchArgs","type":"object"}},
+    {"name":"appearance_set","description":"Set background fill, padding (clamped to 0..40), blur, noise, border, shadow, aspect, browser chrome, scene shadow, crop or device mockup.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"aspect":{"default":null,"description":"Canvas aspect as [width, height].","items":{"format":"uint32","minimum":0,"type":"integer"},"maxItems":2,"minItems":2,"type":["array","null"]},"blur":{"default":null,"format":"float","type":["number","null"]},"border_color":{"default":null,"description":"Border colour as \\"#RRGGBB\\".","type":["string","null"]},"border_thickness":{"default":null,"format":"float","type":["number","null"]},"browser_chrome":{"default":null,"description":"none, light, dark, minimal, tabs, compact, plain or slate.","type":["string","null"]},"browser_size":{"default":null,"format":"float","type":["number","null"]},"browser_tab":{"default":null,"type":["string","null"]},"browser_url":{"default":null,"type":["string","null"]},"crop":{"default":null,"description":"{\\"x\\":0,\\"y\\":0,\\"w\\":1,\\"h\\":1}, or \\"none\\" to clear."},"device":{"default":null,"description":"iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded,\\nmacbook-pro-14-m4, macbook-pro-14-m4-closed, or \\"none\\"."},"dir":{"default":null,"type":["string","null"]},"fill":{"default":null,"description":"Background fill: \\"#RRGGBB\\", \\"none\\", {\\"gradient\\":{\\"from\\":\\"#..\\",\\"to\\":\\"#..\\"}}, {\\"wallpaper\\":0}, {\\"image\\":\\"/path\\"}."},"noise":{"default":null,"format":"float","type":["number","null"]},"padding":{"default":null,"format":"float","type":["number","null"]},"radius":{"default":null,"format":"float","type":["number","null"]},"scene_shadow":{"default":null,"description":"{\\"pattern\\":0,\\"opacity\\":50,\\"overlay\\":false}, or \\"none\\" to clear."},"shadow_blur":{"default":null,"format":"float","type":["number","null"]},"shadow_offset":{"default":null,"description":"Normalised offset, -1..1 on both axes.","items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"shadow_opacity":{"default":null,"format":"float","type":["number","null"]}},"title":"AppearanceArgs","type":"object"}},
+    {"name":"cursor_set","description":"Set cursor visibility, style, size, rotation, click sound, ripple and motion tuning.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"always_pointer":{"default":null,"type":["boolean","null"]},"click_ripple":{"default":null,"type":["boolean","null"]},"click_sound":{"default":null,"description":"mx, magic, plain or \\"none\\"."},"click_volume":{"default":null,"description":"0..100.","format":"float","type":["number","null"]},"dir":{"default":null,"type":["string","null"]},"hide_idle":{"default":null,"description":"Fade the cursor out while it rests and back in when it moves.","type":["boolean","null"]},"motion":{"default":null,"description":"{\\"tilt\\":100,\\"snappiness\\":280,\\"drag\\":28,\\"weight\\":1}."},"motion_blur":{"default":null,"type":["boolean","null"]},"motion_blur_amount":{"default":null,"format":"float","type":["number","null"]},"rotate":{"default":null,"format":"float","type":["number","null"]},"size":{"default":null,"format":"float","type":["number","null"]},"style":{"default":null,"description":"pointer, circle or wedge.","type":["string","null"]},"visible":{"default":null,"type":["boolean","null"]}},"title":"CursorArgs","type":"object"}},
+    {"name":"camera_set","description":"Set camera visibility, layout, shape, size, anchor, border, background removal and shrink-on-zoom.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"anchor":{"default":null,"description":"Camera position as [across, down], each 0..1: [0,0] top-left, [1,1] bottom-right.","items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"border":{"default":null,"description":"{\\"preset\\":0,\\"thickness\\":4,\\"color\\":\\"#ffffff\\"}, or \\"none\\"."},"dir":{"default":null,"type":["string","null"]},"hide_during_silence":{"default":null,"type":["boolean","null"]},"layout":{"default":null,"description":"default, fullscreen, presenter, short_form or split_screen.","type":["string","null"]},"layout_variant":{"default":null,"format":"uint8","maximum":255,"minimum":0,"type":["integer","null"]},"mirror":{"default":null,"type":["boolean","null"]},"padding":{"default":null,"format":"float","type":["number","null"]},"removal":{"default":null,"description":"{\\"edge_softness\\":40,\\"edge_inset\\":20,\\"pop_out\\":0,\\"replacement\\":fill,\\"replacement_blur\\":0}."},"roundness":{"default":null,"format":"float","type":["number","null"]},"shape":{"default":null,"description":"square, wide or tall.","type":["string","null"]},"shrink_during_zoom":{"default":null,"description":"Percent of the short side, or \\"none\\" to stop shrinking during zoom."},"size":{"default":null,"format":"float","type":["number","null"]},"style":{"default":null,"description":"background or cutout.","type":["string","null"]},"visible":{"default":null,"type":["boolean","null"]}},"title":"CameraArgs","type":"object"}},
+    {"name":"camera_clip_add","description":"Add a timeline span that overrides the camera layout.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"end":{"format":"double","type":"number"},"layout":{"default":null,"type":["string","null"]},"start":{"format":"double","type":"number"},"variant":{"default":null,"format":"uint8","maximum":255,"minimum":0,"type":["integer","null"]}},"required":["start","end"],"title":"CameraClipAdd","type":"object"}},
+    {"name":"camera_clip_update","description":"Change a camera layout clip's span, layout or variant.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"clip":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]},"end":{"default":null,"format":"double","type":["number","null"]},"layout":{"default":null,"type":["string","null"]},"start":{"default":null,"format":"double","type":["number","null"]},"variant":{"default":null,"format":"uint8","maximum":255,"minimum":0,"type":["integer","null"]}},"required":["clip"],"title":"CameraClipUpdate","type":"object"}},
+    {"name":"camera_clip_remove","description":"Remove a camera layout clip.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"clip":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]}},"required":["clip"],"title":"CameraClipRemove","type":"object"}},
+    {"name":"zoom_set","description":"Set zoom mode, static scale, position, rotation, auto-zoom scale and smoothing.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"auto_scale":{"default":null,"format":"float","type":["number","null"]},"dir":{"default":null,"type":["string","null"]},"mode":{"default":null,"description":"auto, manual or none.","type":["string","null"]},"position":{"default":null,"description":"Static focus offset in source pixels from centre, [x, y].","items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"rotation":{"default":null},"scale":{"default":null,"format":"float","type":["number","null"]},"smoothing":{"default":null,"format":"float","type":["number","null"]}},"title":"ZoomArgs","type":"object"}},
+    {"name":"timeline_get","description":"Read the timeline: mode, source, output duration, segments, zoom blocks, camera clips and timed annotations.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}},
+    {"name":"timeline_edit","description":"Edit segments or timeline mode. op: set_mode | set_still_length | set_segments | trim | split | speed | hide_cursor | remove_segment.","inputSchema":{"$$defs":{"SegmentArg":{"properties":{"end":{"format":"double","type":"number"},"hide_cursor":{"default":null,"type":["boolean","null"]},"speed":{"default":null,"format":"float","type":["number","null"]},"start":{"format":"double","type":"number"}},"required":["start","end"],"type":"object"}},"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"at":{"default":null,"format":"double","type":["number","null"]},"dir":{"default":null,"type":["string","null"]},"end":{"default":null,"format":"double","type":["number","null"]},"hidden":{"default":null,"type":["boolean","null"]},"mode":{"default":null,"description":"static or motion.","type":["string","null"]},"op":{"description":"set_mode | set_still_length | set_segments | trim | split | speed | hide_cursor | remove_segment.","type":"string"},"seconds":{"default":null,"format":"double","type":["number","null"]},"segment":{"default":null,"format":"uint","minimum":0,"type":["integer","null"]},"segments":{"items":{"$$ref":"#/$$defs/SegmentArg"},"type":["array","null"]},"speed":{"default":null,"format":"float","type":["number","null"]},"start":{"default":null,"format":"double","type":["number","null"]}},"required":["op"],"title":"TimelineEditArgs","type":"object"}},
+    {"name":"annotations_list","description":"List annotations with their ids, rectangles, kinds and timeline spans.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}},
+    {"name":"annotation_add","description":"Add a shape, text, pixelate, spotlight, pen or highlighter annotation.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"kind":{"description":"{\\"shape\\":\\"rect\\",\\"color\\":\\"#ff0000\\",\\"filled\\":false,\\"width\\":4}, {\\"text\\":\\"Hi\\",\\"size\\":48,...},\\n{\\"pixelate\\":12}, {\\"spotlight\\":60}, {\\"pen\\":{\\"points\\":[[x,y]],...}} or {\\"highlighter\\":{...}}."},"rect":{"description":"Canvas-normalised rectangle {\\"x\\":0,\\"y\\":0,\\"w\\":1,\\"h\\":1}."},"time":{"default":null,"description":"Optional output-timeline span [start, end].","items":{"format":"double","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]}},"required":["kind","rect"],"title":"AnnotationAdd","type":"object"}},
+    {"name":"annotation_update","description":"Change an annotation's kind, rectangle or timeline span.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"id":{"format":"uint64","minimum":0,"type":"integer"},"kind":{"default":null},"rect":{"default":null},"time":{"default":null,"description":"[start, end], or null to clear the timeline span. Omitted leaves the span alone."}},"required":["id"],"title":"AnnotationUpdate","type":"object"}},
+    {"name":"annotation_remove","description":"Remove an annotation by id.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"id":{"format":"uint64","minimum":0,"type":"integer"}},"required":["id"],"title":"AnnotationRemove","type":"object"}},
+    {"name":"zoom_block_add","description":"Add a zoom effect block. animation is global (one framing) or keyframes (glide from start to end).","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"animation":{"default":null,"description":"global or keyframes.","type":["string","null"]},"dir":{"default":null,"type":["string","null"]},"disabled":{"default":null,"type":["boolean","null"]},"easing":{"default":null,"description":"smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy.","type":["string","null"]},"end":{"default":null,"format":"double","type":["number","null"]},"end_focus":{"default":null},"end_position":{"default":null,"items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"end_rotation":{"default":null},"end_scale":{"default":null,"format":"float","type":["number","null"]},"focus":{"default":null,"description":"\\"auto\\", \\"manual\\", or [x, y] in source-normalised coordinates."},"position":{"default":null,"items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"rotation":{"default":null},"scale":{"default":null,"format":"float","type":["number","null"]},"start":{"format":"double","type":"number"}},"required":["start"],"title":"ZoomBlockAdd","type":"object"}},
+    {"name":"zoom_block_update","description":"Change a zoom block's timing, easing, disabled flag, animation mode or a keyframe.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"animation":{"default":null,"description":"global or keyframes.","type":["string","null"]},"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]},"disabled":{"default":null,"type":["boolean","null"]},"easing":{"default":null,"type":["string","null"]},"end":{"default":null,"format":"double","type":["number","null"]},"focus":{"default":null},"position":{"default":null,"items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"rotation":{"default":null},"scale":{"default":null,"format":"float","type":["number","null"]},"side":{"default":null,"description":"Which keyframe the framing fields edit: start or end. Default start.","type":["string","null"]},"start":{"default":null,"format":"double","type":["number","null"]}},"required":["block"],"title":"ZoomBlockUpdate","type":"object"}},
+    {"name":"zoom_block_remove","description":"Remove a zoom effect block.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]}},"required":["block"],"title":"ZoomBlockRemove","type":"object"}},
+    {"name":"zoom_block_animation","description":"Switch a zoom block between global and keyframes.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"animation":{"description":"global or keyframes.","type":"string"},"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]}},"required":["block","animation"],"title":"ZoomBlockAnimation","type":"object"}},
+    {"name":"keyframe_set","description":"Set the start or end keyframe of a zoom block: scale, focus, position, rotation and the device hinge (MacBook lid or iPhone Duo fold).","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]},"focus":{"default":null},"hinge":{"default":null,"description":"Device hinge at this keyframe: \\"open\\", \\"closed\\" (MacBook lid shut, Duo folded) or \\"rest\\"\\nto keep the mockup's resting state. Only the MacBook and iPhone Duo mockups have one.","type":["string","null"]},"position":{"default":null,"items":{"format":"float","type":"number"},"maxItems":2,"minItems":2,"type":["array","null"]},"rotation":{"default":null},"scale":{"default":null,"format":"float","type":["number","null"]},"side":{"default":null,"description":"start or end. Default start.","type":["string","null"]}},"required":["block"],"title":"KeyframeSet","type":"object"}},
+    {"name":"keyframe_swap","description":"Play a zoom block backwards by swapping its start and end keyframes.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]}},"required":["block"],"title":"KeyframeSwap","type":"object"}},
+    {"name":"keyframe_easing","description":"Set a zoom block's easing: smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]},"easing":{"description":"smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy.","type":"string"}},"required":["block","easing"],"title":"KeyframeEasing","type":"object"}},
+    {"name":"zoom_block_enabled","description":"Keep a zoom block on the timeline but disable it, or re-enable it.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"block":{"format":"uint","minimum":0,"type":"integer"},"dir":{"default":null,"type":["string","null"]},"enabled":{"type":"boolean"}},"required":["block","enabled"],"title":"ZoomBlockEnabled","type":"object"}},
+    {"name":"still_to_motion","description":"Turn a screenshot into a 5 second motion clip with a keyframed zoom and pan.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"duration":{"default":null,"description":"Seconds the still plays. Default 5.","format":"double","type":["number","null"]},"easing":{"default":null,"type":["string","null"]},"end_scale":{"default":null,"format":"float","type":["number","null"]},"focus":{"default":null,"description":"\\"manual\\" or [x, y]. Auto is rejected for stills because they have no cursor track."},"open_editor":{"default":null,"description":"Open the editor when the project was changed on disk. Default true.","type":["boolean","null"]},"start_scale":{"default":null,"format":"float","type":["number","null"]}},"title":"StillToMotion","type":"object"}},
+    {"name":"preview_frame","description":"Render one frame at an output time. Returns the image plus a PNG path.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"height":{"default":null,"format":"uint32","minimum":0,"type":["integer","null"]},"t":{"default":null,"description":"Output-timeline seconds. Default 0.","format":"double","type":["number","null"]},"width":{"default":null,"format":"uint32","minimum":0,"type":["integer","null"]}},"title":"PreviewFrame","type":"object"}},
+    {"name":"preview_seek","description":"Move the live editor's playhead to an output time.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"t":{"format":"double","type":"number"}},"required":["t"],"title":"PreviewSeek","type":"object"}},
+    {"name":"export_image","description":"Render a still at the project aspect and write a PNG or JPEG.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"format":{"default":null,"description":"png or jpeg. Default png.","type":["string","null"]},"path":{"default":null,"description":"Output path. Defaults to Documents/<project name>.<ext>.","type":["string","null"]},"scale":{"default":null,"description":"Multiplier on the aspect size. Default 1.","format":"float","type":["number","null"]}},"title":"ExportImage","type":"object"}},
+    {"name":"export_video","description":"Start an MP4 or GIF export. Returns a job id for job_status.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]},"format":{"default":null,"description":"mp4 or gif. Default mp4.","type":["string","null"]},"fps":{"default":null,"format":"uint32","minimum":0,"type":["integer","null"]},"path":{"default":null,"type":["string","null"]},"scale":{"default":null,"format":"float","type":["number","null"]}},"title":"ExportVideo","type":"object"}},
+    {"name":"job_status","description":"Progress, output path or error for an export job.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"job_id":{"type":"string"}},"required":["job_id"],"title":"JobStatusArgs","type":"object"}},
+    {"name":"job_cancel","description":"Cancel a running export job.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"job_id":{"type":"string"}},"required":["job_id"],"title":"JobCancelArgs","type":"object"}},
+    {"name":"screenshot","description":"Capture a display, window, area or connected iPhone and create a new screenshot project.","inputSchema":{"$$defs":{"TargetRequest":{"description":"A capture target as the MCP client describes it. Resolved to a [`media::Target`] on the\\nmain thread, because displays and the pointer are AppKit queries.","oneOf":[{"description":"The display under the pointer when `id` is omitted.","properties":{"id":{"format":"uint32","minimum":0,"type":["integer","null"]},"kind":{"const":"display","type":"string"}},"required":["kind"],"type":"object"},{"properties":{"id":{"format":"uint32","minimum":0,"type":"integer"},"kind":{"const":"window","type":"string"}},"required":["kind","id"],"type":"object"},{"description":"Display-local points. The display under the pointer is used when `display` is omitted.","properties":{"display":{"format":"uint32","minimum":0,"type":["integer","null"]},"h":{"format":"float","type":"number"},"kind":{"const":"area","type":"string"},"w":{"format":"float","type":"number"},"x":{"format":"float","type":"number"},"y":{"format":"float","type":"number"}},"required":["kind","x","y","w","h"],"type":"object"},{"description":"An iPhone or iPad on a cable, by its id from `phones_list`. The first connected one when\\n`id` is omitted.","properties":{"id":{"type":["string","null"]},"kind":{"const":"phone","type":"string"}},"required":["kind"],"type":"object"}]}},"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"open_editor":{"default":null,"description":"Open the new capture in the editor. Default true.","type":["boolean","null"]},"target":{"anyOf":[{"$$ref":"#/$$defs/TargetRequest"},{"type":"null"}],"description":"{\\"kind\\":\\"display\\",\\"id\\":1}, {\\"kind\\":\\"window\\",\\"id\\":123}, {\\"kind\\":\\"area\\",\\"display\\":1,\\"x\\":0,\\"y\\":0,\\"w\\":800,\\"h\\":600} or {\\"kind\\":\\"phone\\",\\"id\\":\\"...\\"}. Omit for the display under the pointer."}},"title":"ScreenshotArgs","type":"object"}},
+    {"name":"web_capture","description":"Render a web page by URL with WebKit and create a new screenshot project.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dark":{"default":null,"description":"Ask the page for its dark appearance. Default false.","type":["boolean","null"]},"full_page":{"default":null,"description":"Capture the whole scrolling document. Default false.","type":["boolean","null"]},"height":{"default":null,"description":"Viewport height in points. Default 1080. Ignored height-wise when full_page is true.","format":"uint32","minimum":0,"type":["integer","null"]},"hide_chat":{"default":null,"description":"Hide chat widgets. Default false.","type":["boolean","null"]},"hide_cookies":{"default":null,"description":"Hide cookie banners. Default false.","type":["boolean","null"]},"open_editor":{"default":null,"description":"Open the new capture in the editor. Default true.","type":["boolean","null"]},"url":{"description":"http or https URL of the page.","type":"string"},"width":{"default":null,"description":"Viewport width in points. Default 1920.","format":"uint32","minimum":0,"type":["integer","null"]}},"required":["url"],"title":"WebCapture","type":"object"}},
+    {"name":"text_recognize","description":"Read the text in a display, window, area or iPhone screen with on-device OCR. Creates no capture.","inputSchema":{"$$defs":{"TargetRequest":{"description":"A capture target as the MCP client describes it. Resolved to a [`media::Target`] on the\\nmain thread, because displays and the pointer are AppKit queries.","oneOf":[{"description":"The display under the pointer when `id` is omitted.","properties":{"id":{"format":"uint32","minimum":0,"type":["integer","null"]},"kind":{"const":"display","type":"string"}},"required":["kind"],"type":"object"},{"properties":{"id":{"format":"uint32","minimum":0,"type":"integer"},"kind":{"const":"window","type":"string"}},"required":["kind","id"],"type":"object"},{"description":"Display-local points. The display under the pointer is used when `display` is omitted.","properties":{"display":{"format":"uint32","minimum":0,"type":["integer","null"]},"h":{"format":"float","type":"number"},"kind":{"const":"area","type":"string"},"w":{"format":"float","type":"number"},"x":{"format":"float","type":"number"},"y":{"format":"float","type":"number"}},"required":["kind","x","y","w","h"],"type":"object"},{"description":"An iPhone or iPad on a cable, by its id from `phones_list`. The first connected one when\\n`id` is omitted.","properties":{"id":{"type":["string","null"]},"kind":{"const":"phone","type":"string"}},"required":["kind"],"type":"object"}]}},"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"copy":{"default":null,"description":"Also copy the text to the clipboard, as the app's Text capture does. Default false.","type":["boolean","null"]},"target":{"anyOf":[{"$$ref":"#/$$defs/TargetRequest"},{"type":"null"}],"description":"Same shapes as screenshot's target. Omit for the display under the pointer."}},"title":"TextRecognize","type":"object"}},
+    {"name":"recording_start","description":"Start recording a display, window, area or connected iPhone and create its folder. Returns a recording id.","inputSchema":{"$$defs":{"TargetRequest":{"description":"A capture target as the MCP client describes it. Resolved to a [`media::Target`] on the\\nmain thread, because displays and the pointer are AppKit queries.","oneOf":[{"description":"The display under the pointer when `id` is omitted.","properties":{"id":{"format":"uint32","minimum":0,"type":["integer","null"]},"kind":{"const":"display","type":"string"}},"required":["kind"],"type":"object"},{"properties":{"id":{"format":"uint32","minimum":0,"type":"integer"},"kind":{"const":"window","type":"string"}},"required":["kind","id"],"type":"object"},{"description":"Display-local points. The display under the pointer is used when `display` is omitted.","properties":{"display":{"format":"uint32","minimum":0,"type":["integer","null"]},"h":{"format":"float","type":"number"},"kind":{"const":"area","type":"string"},"w":{"format":"float","type":"number"},"x":{"format":"float","type":"number"},"y":{"format":"float","type":"number"}},"required":["kind","x","y","w","h"],"type":"object"},{"description":"An iPhone or iPad on a cable, by its id from `phones_list`. The first connected one when\\n`id` is omitted.","properties":{"id":{"type":["string","null"]},"kind":{"const":"phone","type":"string"}},"required":["kind"],"type":"object"}]}},"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"camera":{"default":null,"description":"Camera device id from devices_list.","type":["string","null"]},"fps":{"default":null,"format":"uint32","minimum":0,"type":["integer","null"]},"keys":{"default":null,"description":"Log key presses so the editor can show them (Keys panel). Default false.","type":["boolean","null"]},"mic":{"default":null,"description":"Microphone device id from devices_list.","type":["string","null"]},"system_audio":{"default":null,"type":["boolean","null"]},"target":{"anyOf":[{"$$ref":"#/$$defs/TargetRequest"},{"type":"null"}]}},"title":"RecordingStart","type":"object"}},
+    {"name":"recording_status","description":"Whether a recording is live, how long it has run and where it writes.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"recording_stop","description":"Stop the live recording, import it and optionally open the editor.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"open_editor":{"default":null,"description":"Open the imported recording in the editor. Default true.","type":["boolean","null"]}},"title":"RecordingStop","type":"object"}},
+    {"name":"recording_pause","description":"Pause the live recording.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"recording_resume","description":"Resume a paused recording.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","title":"Empty","type":"object"}},
+    {"name":"undo","description":"Undo the last edit in the live editor.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}},
+    {"name":"redo","description":"Redo the last undone edit in the live editor.","inputSchema":{"$$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"dir":{"default":null,"type":["string","null"]}},"title":"DirOnly","type":"object"}}
+    ]
+    """
+
+pub const INSTRUCTIONS: str = """
+    Blood Studio is a cross-platform screenshot and screen-recording studio. This server drives the running app.
+    
+    Typical flow:
+    1. `app_status` to confirm the app is up.
+    2. `captures_list` to find a capture folder, then `project_get` or `capture_open`.
+    3. Mutate with the typed tools (`appearance_set`, `zoom_set`, `zoom_block_add`, ...). Omit
+       `dir` only when an editor is the front window. Otherwise pass the capture folder. With no
+       editor for that folder the project is loaded, changed and saved on disk.
+    4. `preview_frame` renders a single frame and returns it as an image.
+    5. `export_image` writes a file and returns its path. `export_video` returns a `job_id` for
+       `job_status`.
+    
+    Zoom vocabulary matches the UI:
+    - `animation: "global"` holds one framing; `animation: "keyframes"` glides from the start
+      keyframe to the end keyframe.
+    - `side: "start" | "end"` chooses which keyframe a framing edit applies to.
+    - `focus: "auto"` follows the recorded cursor (recordings only), `"manual"` centres, or pass
+      `[x, y]` in 0..1 source-normalised coordinates.
+    - `keyframe_swap` plays a zoom block backwards.
+    - `still_to_motion` gives a screenshot a 5 second keyframed push-in.
+    
+    `project_patch` applies an RFC 7396 merge patch to the raw project JSON for anything the typed
+    tools do not expose.
+    """
+
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    AppStatus
+    CapturesList
+    CaptureOpen
+    CaptureDelete
+    DisplaysList
+    WindowsList
+    DevicesList
+    PhonesList
+    CaptureImport
+    ProjectGet
+    ProjectPatch
+    AppearanceSet
+    CursorSet
+    CameraSet
+    CameraClipAdd
+    CameraClipUpdate
+    CameraClipRemove
+    ZoomSet
+    TimelineGet
+    TimelineEdit
+    AnnotationsList
+    AnnotationAdd
+    AnnotationUpdate
+    AnnotationRemove
+    ZoomBlockAdd
+    ZoomBlockUpdate
+    ZoomBlockRemove
+    ZoomBlockAnimation
+    KeyframeSet
+    KeyframeSwap
+    KeyframeEasing
+    ZoomBlockEnabled
+    StillToMotion
+    PreviewFrame
+    PreviewSeek
+    ExportImage
+    ExportVideo
+    JobStatus
+    JobCancel
+    Screenshot
+    WebCapture
+    TextRecognize
+    RecordingStart
+    RecordingStatus
+    RecordingStop
+    RecordingPause
+    RecordingResume
+    Undo
+    Redo
+}
+
+pub fn Tool.parse(name: str) -> Tool fails { Error } {
+    match name {
+        "app_status" => .AppStatus,
+        "captures_list" => .CapturesList,
+        "capture_open" => .CaptureOpen,
+        "capture_delete" => .CaptureDelete,
+        "displays_list" => .DisplaysList,
+        "windows_list" => .WindowsList,
+        "devices_list" => .DevicesList,
+        "phones_list" => .PhonesList,
+        "capture_import" => .CaptureImport,
+        "project_get" => .ProjectGet,
+        "project_patch" => .ProjectPatch,
+        "appearance_set" => .AppearanceSet,
+        "cursor_set" => .CursorSet,
+        "camera_set" => .CameraSet,
+        "camera_clip_add" => .CameraClipAdd,
+        "camera_clip_update" => .CameraClipUpdate,
+        "camera_clip_remove" => .CameraClipRemove,
+        "zoom_set" => .ZoomSet,
+        "timeline_get" => .TimelineGet,
+        "timeline_edit" => .TimelineEdit,
+        "annotations_list" => .AnnotationsList,
+        "annotation_add" => .AnnotationAdd,
+        "annotation_update" => .AnnotationUpdate,
+        "annotation_remove" => .AnnotationRemove,
+        "zoom_block_add" => .ZoomBlockAdd,
+        "zoom_block_update" => .ZoomBlockUpdate,
+        "zoom_block_remove" => .ZoomBlockRemove,
+        "zoom_block_animation" => .ZoomBlockAnimation,
+        "keyframe_set" => .KeyframeSet,
+        "keyframe_swap" => .KeyframeSwap,
+        "keyframe_easing" => .KeyframeEasing,
+        "zoom_block_enabled" => .ZoomBlockEnabled,
+        "still_to_motion" => .StillToMotion,
+        "preview_frame" => .PreviewFrame,
+        "preview_seek" => .PreviewSeek,
+        "export_image" => .ExportImage,
+        "export_video" => .ExportVideo,
+        "job_status" => .JobStatus,
+        "job_cancel" => .JobCancel,
+        "screenshot" => .Screenshot,
+        "web_capture" => .WebCapture,
+        "text_recognize" => .TextRecognize,
+        "recording_start" => .RecordingStart,
+        "recording_status" => .RecordingStatus,
+        "recording_stop" => .RecordingStop,
+        "recording_pause" => .RecordingPause,
+        "recording_resume" => .RecordingResume,
+        "undo" => .Undo,
+        "redo" => .Redo,
+        _ => fail Error { message: "Unknown tool `$name`." }
+    }
+}

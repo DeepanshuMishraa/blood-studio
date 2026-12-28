@@ -1,0 +1,128 @@
+namespace cue.captions_tests
+
+priv fn w(text: str, start: f64, end: f64) -> cue.Word { cue.Word { text: text.clone(), start, end } }
+
+priv fn project(move words: Vec<cue.Word>) -> cue.Project {
+    let p = cue.Project.new("t", cue.Source {
+        kind: .Recording, width: 10, height: 10, fps: 30.0, duration: 20.0, has_camera: false,
+        camera_offset: 0.0, has_system_audio: false, has_mic: true, points_w: 10.0, points_h: 10.0,
+    })
+    p.captions.transcript = .Some(cue.Transcript { locale: "en_US", words })
+    p
+}
+
+priv fn spoken() -> cue.Transcript {
+    cue.Transcript { locale: "en_US", words: [
+        w("Hello", 1.0, 1.4), w("wrld", 1.4, 1.8), w("this", 2.5, 2.7), w("is", 2.7, 2.8), w("Cue.", 2.8, 3.2),
+    ] }
+}
+
+test "lines break on sentences pauses and length" {
+    let p = project([w("Hello", 0.3, 0.6), w("everyone.", 0.6, 1.4), w("I", 1.5, 1.6), w("hope", 1.6, 1.8), w("so", 3.0, 3.2)])
+    let lines = cue.captions.lines(p)
+    let texts = lines.map { l => l.words.map { x => x.text.clone() } }
+    assert texts == [["Hello", "everyone."], ["I", "hope"], ["so"]]
+    assert lines[0].end == 1.5
+    assert (lines[1].end - 2.4).abs() < 0.000000001
+    let .Some(line) = cue.captions.line_at(lines, 1.55) else { assert false; return }
+    assert line.words[0].text == "I"
+    assert cue.captions.line_at(lines, 2.7).is_none()
+}
+
+test "long runs wrap and cut words vanish" {
+    let words: Vec<cue.Word> = []
+    for i in 0..12 { words.push(w("word", i.to_f64() * 0.3, i.to_f64() * 0.3 + 0.25)) }
+    let p = project(move words)
+    for line in cue.captions.lines(p) {
+        let len: u64 = 0
+        for x in line.words { len += x.text.len() + 1 }
+        assert len - 1 <= cue.LINE_CHARS
+    }
+    assert p.split_at(0.5) && p.split_at(1.0) && p.remove_segment(1)
+    let all: Vec<f64> = []
+    for line in cue.captions.lines(p) {
+        for x in line.words { all.push(x.start) }
+    }
+    assert all.len() == 10
+    assert (all[2] - 0.7).abs() < 0.000000001
+}
+
+test "paragraphs and search" {
+    let t = cue.Transcript { locale: "en_US", words: [w("Hi", 0.0, 0.2), w("there.", 0.2, 0.5), w("Out", 1.5, 1.7), w("loud", 1.7, 2.0)] }
+    assert t.paragraphs() == [cue.WordRange { start: 0, end: 2 }, cue.WordRange { start: 2, end: 4 }]
+    assert t.text() == "Hi there.\n\nOut loud"
+    assert t.search("OU") == [2, 3]
+    assert t.search("  ").is_empty()
+}
+
+test "edit keeps timings and retimes only what changed" {
+    let t = spoken()
+    assert t.edited(t.text())? == t
+    let fixes = t.edited("hello, wrld this is cue!")?
+    assert fixes.words[0].text == "hello,"
+    assert fixes.words.len() == t.words.len()
+    for i in 0..t.words.len() {
+        assert fixes.words[i].start == t.words[i].start && fixes.words[i].end == t.words[i].end
+    }
+    let corrected = t.edited("Hello world this is Cue.")?
+    assert corrected.words[1] == w("world", 1.4, 1.8)
+    let two = t.edited("Hello big world this is Cue.")?
+    assert two.words[0] == w("Hello", 1.0, 1.4)
+    assert two.words[1].start == 1.4 && two.words[2].end == 1.8
+    assert two.words[3] == w("this", 2.5, 2.7)
+    let deleted = t.edited("Hello this is Cue.")?
+    assert deleted.words[1] == w("this", 2.5, 2.7)
+}
+
+test "edit inserts into silence or shares a neighbour" {
+    let t = spoken()
+    let pause = t.edited("Hello wrld, so, this is Cue.")?
+    let so = pause.words[2]
+    assert so.text == "so,"
+    assert so.start >= 1.8 && so.end <= 2.5
+    let shared = t.edited("Hello wrld this really is Cue.")?
+    assert shared.words[2].start == 2.5 && shared.words[3].end == 2.7
+    assert shared.words[4] == w("is", 2.7, 2.8)
+    let before = t.edited("Well Hello wrld this is Cue.")?
+    assert before.words[0].start >= 0.0 && before.words[0].end <= 1.0
+    let after = t.edited("Hello wrld this is Cue. Bye")?
+    assert after.words[5].start >= 3.2
+    for s in ["A b c d e f g", "Now Hello wrld this is Cue. Bye bye"] {
+        let e = t.edited(s)?
+        for i in 1..e.words.len() { assert e.words[i - 1].end <= e.words[i].start + 0.000000001 }
+        for x in e.words { assert x.start <= x.end }
+    }
+}
+
+test "edit with no lead in shares the first word" {
+    let t = cue.Transcript { locale: "en_US", words: [w("Hi", 0.0, 0.4), w("there", 0.4, 0.8)] }
+    let e = t.edited("Oh hi there")?
+    assert e.words[1].text == "hi"
+    assert e.words[0].start == 0.0 && e.words[1].end == 0.4
+    assert e.words[2] == w("there", 0.4, 0.8)
+}
+
+test "edit refuses empty text" {
+    assert (try spoken().edited(" \n ")) is .Err(.Empty)
+    let empty = cue.Transcript { locale: "en", words: [] }
+    assert (try empty.edited("some text")) is .Err(.Untimed)
+}
+
+test "case and helper events" {
+    assert cue.LetterCase.Title.apply("hELLO") == "Hello"
+    assert cue.LetterCase.Upper.apply("go") == "GO"
+    assert cue.captions.parse_event("{\"event\":\"progress\",\"stage\":\"transcribe\",\"fraction\":0.5}") == .Some(.Progress(0.5))
+    let t = cue.Transcript { locale: "en_US", words: [w("Hi", 0.1, 0.4)] }
+    assert cue.captions.parse_event("{\"event\":\"transcript\",\"locale\":\"en_US\",\"words\":[{\"text\":\"Hi\",\"start\":0.1,\"end\":0.4}]}") == .Some(.Transcript(move t))
+    assert cue.captions.parse_event("{\"event\":\"error\",\"message\":\"nope\"}") == .Some(.Error("nope"))
+    assert cue.captions.parse_event("garbage").is_none()
+}
+
+test "old projects load with default captions" {
+    let p = project([])
+    let json = std.json.encode(p)
+    let old = json.replace("\"captions\":${std.json.encode(p.captions)},", "")
+    assert old != json
+    let back = std.json.decode<cue.Project>(old)?
+    assert back.captions == cue.Captions {}
+}

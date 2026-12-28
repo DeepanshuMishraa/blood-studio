@@ -1,0 +1,49 @@
+namespace mcp.clients
+
+pub struct AgentConfig {
+    pub name: str
+    pub icon: str
+    pub tint: Vec<u32>
+    pub via: str
+    pub place: str
+    priv snippet: str
+}
+
+pub fn AgentConfig.render(config: AgentConfig, url: str) -> str {
+    config.snippet.replace("@url", url)
+}
+
+pub fn configs() -> Vec<AgentConfig> {
+    [
+        AgentConfig {
+            name: "Claude Code", icon: "agents/claude-code.svg", tint: [0xe48c6a, 0xc8603c],
+            via: "Terminal", place: "Run once in your terminal. Blood Studio is added for every project.",
+            snippet: "claude mcp add --transport http --scope user cue @url"
+        },
+        AgentConfig {
+            name: "Codex", icon: "agents/codex.svg", tint: [0x7b8dff, 0x4a3fd6],
+            via: "Terminal", place: "Run once in your terminal. Codex saves it to ~/.codex/config.toml.",
+            snippet: "codex mcp add cue --url @url"
+        },
+        AgentConfig {
+            name: "Cursor", icon: "agents/cursor.svg", tint: [0x3d3c36, 0x15150f],
+            via: "mcp.json", place: "Add to ~/.cursor/mcp.json.",
+            snippet: "{\n  \"mcpServers\": {\n    \"cue\": {\n      \"url\": \"@url\"\n    }\n  }\n}"
+        },
+        AgentConfig {
+            name: "OpenCode", icon: "agents/opencode.svg", tint: [0x4a4c55, 0x17181c],
+            via: "opencode.json", place: "Add to ~/.config/opencode/opencode.json.",
+            snippet: "{\n  \"$$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": {\n    \"cue\": {\n      \"type\": \"remote\",\n      \"url\": \"@url\",\n      \"enabled\": true\n    }\n  }\n}"
+        },
+        AgentConfig {
+            name: "Grok", icon: "agents/grok.svg", tint: [0x333333, 0x050505],
+            via: "Terminal", place: "Run once in your terminal. Grok saves it to ~/.grok/config.toml.",
+            snippet: "grok mcp add --transport http cue @url"
+        },
+        AgentConfig {
+            name: "Antigravity", icon: "agents/antigravity.svg", tint: [0x46c8c0, 0x3a6ff0],
+            via: "mcp_config.json", place: "In the agent panel, open MCP Servers, then Manage MCP Servers, then View raw config.",
+            snippet: "{\n  \"mcpServers\": {\n    \"cue\": {\n      \"serverUrl\": \"@url\"\n    }\n  }\n}"
+        }
+    ]
+}

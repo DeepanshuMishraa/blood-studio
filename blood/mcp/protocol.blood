@@ -1,0 +1,236 @@
+namespace mcp
+
+priv const LATEST: str = "2026-07-28"
+priv const LEGACY: str = "2025-11-25"
+priv const VERSIONS: str = r#"["2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"]"#
+
+priv fn supported(version: str) -> bool {
+    match version {
+        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28" => true,
+        _ => false
+    }
+}
+
+priv fn mime_contains(header: str, mime: str) -> bool {
+    for entry in header.split(",") {
+        let end = entry.find(";") ?? entry.len()
+        if entry[0..end].trim().eq_ignore_ascii_case(mime) { return true }
+    }
+    false
+}
+
+priv fn plain(status: u16, message: str) -> http.Response {
+    http.Response.text(status, message.clone())
+}
+
+priv fn event(body: str) -> http.Response {
+    http.Response.text(200, body.clone()).with_content_type("text/event-stream")
+        .with_header("Cache-Control", "no-cache").with_header("X-Accel-Buffering", "no")
+}
+
+priv fn rpc_error(id: str, code: i32, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn result(id: str, body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}"
+}
+
+priv fn denied(req: http.Request) -> Option<http.Response> {
+    if !loopback_authority(req.header("host") ?? "") {
+        return .Some(plain(403, "MCP only accepts a loopback Host."))
+    }
+    if req.header("origin") is .Some(origin) {
+        if !loopback_authority(origin) { return .Some(plain(403, "MCP rejects a non-loopback Origin.")) }
+    }
+    .None
+}
+
+priv fn field(value: std.json.Value, name: str) -> std.json.Value {
+    value.get(name) ?? std.json.Value.Null
+}
+
+priv fn string(value: std.json.Value, name: str) -> str { field(value, name).as_str() ?? "" }
+
+priv fn info(version: str) -> str {
+    let chosen = if supported(version) && version != LATEST { version.clone() } else { LEGACY }
+    "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
+}
+
+priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
+    let unknown = rpc_error(id, -32601, method)
+    let extra = if current { "\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"," } else { "" }
+    let body = match method {
+        "tools/list" => "{$extra\"tools\":${TOOLS.replace("\n", "")}}",
+        "tools/call" => {
+            let .Some(name) = field(params, "name").as_str() else { return unknown }
+            let args = field(params, "arguments")
+            if !args.is_object() && !args.is_null() { return unknown }
+            let input = if args.is_null() { std.json.object().finish() } else { args }
+            let output = call(name, input, port)
+            if current { "{\"resultType\":\"complete\",${output[1..output.len()]}" } else { output }
+        },
+        "server/discover" if current => "{\"resultType\":\"complete\",\"supportedVersions\":$VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"}}",
+        "ping" if !current => "{}",
+        "resources/list" => "{$extra\"resources\":[]}",
+        "resources/templates/list" => "{$extra\"resourceTemplates\":[]}",
+        "prompts/list" => "{$extra\"prompts\":[]}",
+        _ => return unknown
+    }
+    result(id, body)
+}
+
+priv fn current_error(id: str, code: i32, message: str) -> http.Response {
+    http.Response.text(400, rpc_error(id, code, message)).with_content_type("application/json")
+}
+
+priv fn current_request(req: http.Request, id: str, method: str, params: std.json.Value, port: u16) -> http.Response needs { Bridge } {
+    let meta = field(params, "_meta")
+    let ver = string(meta, "io.modelcontextprotocol/protocolVersion")
+    if ver.is_empty() {
+        return current_error(id, -32602, "Invalid params: request _meta is missing or has malformed required fields: io.modelcontextprotocol/protocolVersion, io.modelcontextprotocol/clientCapabilities")
+    }
+    let header = req.header("mcp-protocol-version") ?? ""
+    if header != ver {
+        return current_error(id, -32020, "MCP-Protocol-Version header ($header) does not match request _meta protocolVersion ($ver)")
+    }
+    if !field(meta, "io.modelcontextprotocol/clientCapabilities").is_object() {
+        return current_error(id, -32602, "request _meta is missing or has malformed required fields: io.modelcontextprotocol/clientCapabilities")
+    }
+    let method_header = req.header("mcp-method") ?? return current_error(id, -32020, "missing required Mcp-Method header")
+    if method_header != method {
+        return current_error(id, -32020, "Mcp-Method header `$method_header` does not match body method `$method`")
+    }
+    if method == "tools/call" {
+        let name = string(params, "name")
+        let named = req.header("mcp-name") ?? return current_error(id, -32020, "missing required Mcp-Name header for `tools/call`")
+        if named != name {
+            return current_error(id, -32020, "Mcp-Name header `$named` does not match body name `$name`")
+        }
+    }
+    let answer = dispatch(id, method, params, port, true)
+    if answer.contains("\"error\":{\"code\":-32601") {
+        return plain(404, answer).with_content_type("application/json")
+    }
+    event("data: $answer\n\n")
+}
+
+priv struct Session {
+    priv id: str
+    priv touched: u64
+    priv next: u64 = 0
+    priv serial: u64
+    priv heartbeat: u64 = 0
+}
+
+priv struct Sessions {
+    priv active: Vec<Session> = []
+    priv serial: u64 = 0
+}
+
+priv fn Sessions.open(mut state: Sessions, id: str, version: str, now: u64) -> http.Response needs { std.sys.Random } {
+    if state.active.len() >= 256 { return plain(503, "Too many active sessions") }
+    let uuid = std.Uuid.v4() ?? return plain(500, "Internal Server Error")
+    let sid = uuid.text()
+    state.serial += 1
+    state.active.push(Session { id: sid.clone(), touched: now, serial: state.serial })
+    event("data: \nid: 0\nretry: 3000\n\ndata: ${result(id, info(version))}\n\n").with_header("Mcp-Session-Id", sid)
+}
+
+priv fn Sessions.handle(mut state: Sessions, req: http.Request, port: u16) -> http.Outcome
+    needs { Bridge, std.sys.Clock, std.sys.Random } {
+    if denied(req) is .Some(error) { return .Reply(error) }
+    let path = std.bytes.to_str(req.path()) ?? ""
+    if path != "/mcp" && !path.starts_with("/mcp/") { return .Reply(http.Response.empty(404)) }
+    let verb = req.method()
+    let accept = req.header("accept") ?? ""
+    let sid = req.header("mcp-session-id")
+    let missing = plain(400, "Bad Request: Session ID is required")
+    if verb is .Delete {
+        let .Some(key) = sid else { return .Reply(missing) }
+        state.active.retain { s => s.id != key }
+        return .Reply(http.Response.empty(202))
+    }
+    if !(verb is .Post) && !(verb is .Get) {
+        return .Reply(plain(405, "Method Not Allowed").with_header("Allow", "GET, POST, DELETE"))
+    }
+    if verb is .Get {
+        if !mime_contains(accept, "text/event-stream") {
+            return .Reply(plain(406, "Not Acceptable: Client must accept text/event-stream"))
+        }
+    } else {
+        if !mime_contains(accept, "application/json") || !mime_contains(accept, "text/event-stream") {
+            return .Reply(plain(406, "Not Acceptable: Client must accept both application/json and text/event-stream"))
+        }
+        if !mime_contains(req.header("content-type") ?? "", "application/json") {
+            return .Reply(plain(415, "Unsupported Media Type: Content-Type must be application/json"))
+        }
+    }
+    let now = std.sys.Clock.now()
+    state.active.retain { s => s.touched + 300_000_000_000 >= now }
+    let index = state.active.find_index { s => sid == .Some(s.id.clone()) }
+    if sid.is_some() && index.is_none() {
+        return .Reply(plain(404, "Not Found: Session not found"))
+    }
+    let version = req.header("mcp-protocol-version") ?? LEGACY
+    if !supported(version) { return .Reply(plain(400, "Bad Request: Unsupported MCP-Protocol-Version: $version")) }
+    if verb is .Get {
+        let .Some(i) = index else { return .Reply(missing) }
+        state.active[i].heartbeat = 0
+        state.active[i].touched = now
+        return .Pull { head: http.ResponseHead.sse(), flight: http.FlightId.new(state.active[i].serial) }
+    }
+    let invalid = plain(415, "fail to deserialize request body unrecognized JSON-RPC message")
+    let rpc = jsonrpc.parse_request_view(req.body_bytes()) ?? return .Reply(invalid)
+    let method = rpc.method_str() ?? return .Reply(invalid)
+    let params = rpc.decode_params<std.json.Value>() ?? std.json.Value.Null
+    let .Some(raw_id) = rpc.id else {
+        if index.is_none() && version != LATEST { return .Reply(missing) }
+        return .Reply(http.Response.empty(202))
+    }
+    let id = std.json.encode(raw_id.to_id() ?? return .Reply(invalid))
+    if version == LATEST { return .Reply(current_request(req, id, method, params, port)) }
+    let .Some(i) = index else {
+        let client = field(params, "clientInfo")
+        if method != "initialize" || !field(params, "protocolVersion").is_str() ||
+            !field(params, "capabilities").is_object() || !field(client, "name").is_str() || !field(client, "version").is_str() {
+            return .Reply(missing)
+        }
+        return .Reply(state.open(id, string(params, "protocolVersion"), now))
+    }
+    let n = state.active[i].next
+    state.active[i].next += 1
+    state.active[i].touched = now
+    let answer = dispatch(id, method, params, port, false)
+    .Reply(event("data: \nid: 0/$n\nretry: 3000\n\ndata: $answer\nid: 1/$n\n\n"))
+}
+
+pub layer Protocol(port: u16): http.Exchange needs { Bridge, std.sys.Clock, std.sys.Random } {
+    let sessions: std.sync.Mutex<Sessions> = std.sync.Mutex.new(Sessions {})
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/mcp", 0)?
+        b.add(.Post, "/mcp", 1)?
+        b.add(.Delete, "/mcp", 2)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        sessions.with { mut state => state.handle(req, port) }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now = std.sys.Clock.now()
+        sessions.with { mut state =>
+            let i = state.active.find_index { s => s.serial == flight.raw() }
+            if i is .Some(idx) {
+                let last = state.active[idx].heartbeat
+                if last == 0 || last + 15_000_000_000 <= now {
+                    out.push_str(if last == 0 { "data: \nid: 0\nretry: 3000\n\n" } else { ": keep-alive\n\n" })
+                    state.active[idx].heartbeat = now
+                    state.active[idx].touched = now
+                }
+                http.PullStep.Wait
+            } else { http.PullStep.Done }
+        }
+    }
+}

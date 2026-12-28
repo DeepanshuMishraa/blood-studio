@@ -1,0 +1,48 @@
+namespace mcp
+
+pub fn bind(port: u16 = DEFAULT_PORT) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    http.listen(port) catch {
+        e => {
+            if e.kind is .Other { code } {
+                if code == std.os.EADDRINUSE { return http.listen(0)? }
+            }
+            fail e
+        }
+    }
+}
+
+priv layer Shutdown(stop: std.sync.Atomic<bool>): http.Ticker {
+    fn on_tick(_now: u64) -> http.TickAction {
+        if stop.load(.Acquire) { .Stop } else { .Continue }
+    }
+}
+
+pub fn serve_on(listener: std.os.Fd, stop: std.sync.Atomic<bool>)
+    needs { Bridge, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let port = std.sys.Net.local_port(listener)?
+    let options = http.ServeOptions { tick_ms: .Some(100), drain_ms: 0, max_conns: 128 }
+    provide {
+        Protocol(port), Shutdown(stop), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None
+    } {
+        http.serve_exchange_on(listener, options)?
+    }
+}
+
+/// Run in a scoped worker. Close the bridge on shutdown to release any outstanding tool call.
+pub fn start(running_port: std.sync.Atomic<u16>, stop: std.sync.Atomic<bool>)
+    needs { Bridge, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    if disabled() { return }
+    let listener = bind()?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let file = discovery.path()
+    discovery.write_at(file, port) catch {
+        err => std.sys.Stdio.eprintln("MCP is listening on $port but the discovery file failed: $err")
+    }
+    defer discovery.remove_if_ours(file)
+    running_port.store(port, .Release)
+    defer running_port.store(0, .Release)
+    serve_on(listener, stop)?
+}

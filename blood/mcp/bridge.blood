@@ -1,0 +1,57 @@
+namespace mcp
+
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+pub struct Command {
+    pub tool: Tool
+    pub args: std.json.Value
+    pub port: u16
+}
+
+pub struct Output {
+    pub value: std.json.Value
+    pub png: Option<Vec<u8>> = .None
+}
+
+pub service Bridge {
+    fn execute(command: Command) -> Output fails { Error }
+}
+
+pub layer Bridge.Queue(commands: std.sync.Channel<Command>, replies: std.sync.Channel<Result<Output, Error>>): Bridge {
+    fn execute(command: Command) -> Output fails { Error } {
+        if commands.send(command.clone()) is .Err(_) {
+            fail Error { message: "The Cue app is shutting down." }
+        }
+        let reply = replies.recv() ?? fail Error { message: "The Cue app did not answer the request." }
+        match reply {
+            .Ok(output) => output,
+            .Err(error) => fail error
+        }
+    }
+}
+
+pub fn tool_result(output: Output) -> str {
+    let value = output.value.encode()
+    let text = if output.png.is_some() { std.json.encode_pretty(output.value) } else { value.clone() }
+    let image = if output.png is .Some(bytes) {
+        ",{\"type\":\"image\",\"data\":\"${std.enc.base64_str(bytes, .Standard)}\",\"mimeType\":\"image/png\"}"
+    } else { "" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}$image],\"structuredContent\":$value,\"isError\":false}"
+}
+
+pub fn tool_error(message: str) -> str {
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}],\"isError\":true}"
+}
+
+pub fn call(name: str, args: std.json.Value, port: u16) -> str needs { Bridge } {
+    try {
+        let tool = Tool.parse(name)?
+        let output = Bridge.execute(Command { tool, args: args.clone(), port })?
+        tool_result(output)
+    } catch {
+        Error { message } => tool_error(message)
+    }
+}
