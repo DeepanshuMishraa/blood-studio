@@ -1,0 +1,23 @@
+namespace gfx
+
+test "pixmap dimensions and premultiplied channels" {
+    assert Pixmap.new(0, 1) is .None
+    assert Pixmap.new(std.u32.MAX, std.u32.MAX) is .None
+    assert pixmap_from_rgba(1, 2, [0, 0, 0, 0]) is .None
+    let pm = pixmap_from_rgba(1, 1, [255, 128, 64, 128]) ?? Pixmap { w: 0, h: 0, px: [] }
+    assert pm.pixel(0, 0) == .Some(Color.from_rgba8(128, 64, 32, 128))
+    assert Pixmap.take_demultiplied(move pm) == [255, 128, 64, 128]
+}
+
+test "png webp and jpeg round trips" {
+    let pm = Pixmap.new(11, 17) ?? Pixmap { w: 0, h: 0, px: [] }
+    pm.fill(Color.from_rgba8(80, 160, 60, 128))
+    assert pm.pixel(10, 16) == .Some(Color.from_rgba8(40, 80, 30, 128))
+    let png = pm.encode_png() ?? []
+    let webp = pm.encode_webp() ?? []
+    let jpeg = pm.encode_jpeg(90) ?? []
+    assert Pixmap.decode(png) == .Some(pm.clone())
+    assert Pixmap.decode(webp) == .Some(pm.clone())
+    let opaque = Pixmap.decode(jpeg) ?? Pixmap { w: 0, h: 0, px: [] }
+    assert opaque.w == 11 && opaque.h == 17 && opaque.px[3] == 255
+}
