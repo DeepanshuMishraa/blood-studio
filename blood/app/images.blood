@@ -90,7 +90,10 @@ priv fn load_tracks(mut d: Document) needs { std.sys.Fs, std.sys.Process, std.sy
         if tracks > 0 && media.AudioPeaks.read(core.screen_video(d.dir), tracks) is .Some(p) { d.model.peaks = move p.levels }
         if cue.CursorTrack.load(core.cursor_file(d.dir), src) is .Some(track) { d.model.clicks = .Some([pt.t for pt in track.clicks]) }
     }
-    if d.model.project.pair is .Some(pair) && (try core.load_pair(pair)) is .Ok(other) { d.model.pair_duration = other.1.out_duration() }
+    if d.model.project.pair is .Some(pair) {
+        let path = std.path.join_in(std.path.host_flavor(), project_library(d.dir), pair.capture)
+        if (try core.load(path)) is .Ok(other) { d.model.pair_duration = other.out_duration() }
+    }
 }
 
 priv fn inspector_thumbnail(mut r: ui.app.Runner<Window, Msg>, mut d: Document, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs } {

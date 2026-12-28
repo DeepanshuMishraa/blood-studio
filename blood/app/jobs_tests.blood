@@ -1,0 +1,51 @@
+namespace app
+
+test "editor export settings use the selected size and cap GIF frame rates" {
+    let p = stored_project("demo")
+    p.appearance.aspect = cue.AspectRatio { w: 1080, h: 1350 }
+    let opt = editorui.ExportOptions { short_side: 720, gif: true, fps: 60 }
+    let cfg = video_settings(opt, p)
+    assert cfg.format is .Gif && cfg.fps == 20
+    assert export.output_size(p, cfg.scale) == (720, 900)
+}
+
+test "completed jobs target the initiating editor and a closed window never takes the clipboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Desktop.Memory(core.DesktopState {}) } {
+        let s = App { lib: Library { root: "/shots", today: std.time.civil_from_days(0) } }
+        for name in ["a", "b"] {
+            let path = "/shots/$name"
+            std.sys.Fs.make_dir_all(path)?
+            core.save(path, stored_project(name))?
+            open_project(mut s, path)
+        }
+        finish_job(mut s, 9, .Image([0u8, 1]))
+        assert core.DesktopControl.snapshot().clipboard.is_none()
+        finish_job(mut s, 2, .Image([3u8, 4]))
+        assert s.documents[0].model.export_ui is .Closed
+        assert s.documents[1].model.export_ui is .Done
+        assert core.DesktopControl.snapshot().clipboard == .Some(.Png([3u8, 4]))
+        finish_job(mut s, 1, .Failed("No space left"))
+        assert s.documents[0].model.export_ui is .Failed("No space left")
+    }
+}
+
+test "pairing stays in the active library and persists the relative sibling name" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = App { lib: Library { root: "/custom", today: std.time.civil_from_days(0) } }
+        for name in ["left", "right"] {
+            let path = "/custom/$name"
+            std.sys.Fs.make_dir_all(path)?
+            core.save(path, stored_project(name))?
+        }
+        refresh(mut s)
+        open_project(mut s, "/custom/left")
+        s.pairing = .Some(1)
+        choose_pair(mut s, 1, "/custom/left")
+        assert s.documents[0].model.project.pair.is_none()
+        s.pairing = .Some(1)
+        choose_pair(mut s, 1, "/custom/right")
+        let p = core.load("/custom/left")?
+        assert p.pair is .Some(pair) && pair.capture == "right"
+        assert p == s.documents[0].model.project
+    }
+}

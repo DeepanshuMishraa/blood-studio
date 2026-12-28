@@ -1,0 +1,180 @@
+namespace app
+
+priv fn export_target(d: Document, opt: editorui.ExportOptions) -> Option<str>
+    needs { ui.desktop.Host, std.sys.Env, std.sys.Fs, std.sys.Process } fails { DialogError } {
+    let video = d.model.project.source.kind is .Recording
+    let ext = if video { if opt.gif { "gif" } else { "mp4" } } else { "png" }
+    if opt.clipboard {
+        if !video { return .Some("") }
+        let (pid, seed) = std.sys.Fs.temp_seed("clipboard")
+        let folder = std.path.join_in(std.path.host_flavor(), std.sys.cache_dir() ?? std.sys.temp_dir(), "blood-studio/clipboard")
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail DialogError { message: "Could not create the clipboard folder." } }
+        return .Some(std.path.join_in(std.path.host_flavor(), folder, "capture-$pid-$seed.$ext"))
+    }
+    let extensions: Vec<str> = if video { [ext.clone()] } else { ["png", "jpg", "jpeg"] }
+    let title = if video { "Export Video" } else { "Export Capture" }
+    let choice = pick_file(title, extensions.clone(), .Some(export.default_export_path(d.model.project, ext)))?
+    let .Some(path) = choice else { return .None }
+    let suffix = (std.path.extension_in(std.path.host_flavor(), path) ?? "").ascii_lower_str()
+    if !extensions.contains(suffix) { fail DialogError { message: "Choose an export filename ending in .$ext." } }
+    let name = (std.path.file_name_in(std.path.host_flavor(), path) ?? "").ascii_lower_str()
+    if (name == "source.png" || name == "screen.mp4" || name == "camera.mp4") &&
+        (std.sys.Fs.exists(core.project_path(project_library(path))) ?? true) {
+        fail DialogError { message: "Choose another file to keep the original capture intact." }
+    }
+    .Some(path.clone())
+}
+
+priv fn choose_music(mut d: Document) needs { std.sys.Process, std.sys.Fs, ui.desktop.Host } {
+    let exts = [s.clone() for s in export.MUSIC_EXTENSIONS]
+    let choice = pick_file("Choose music", move exts) catch { e => { d.model.toast(e.message); return } }
+    let .Some(file) = choice else { return }
+    let name = export.import_music(d.dir, file) catch { e => { d.model.toast(e.message()); return } }
+    d.model.set_music(name)
+    if media.AudioPeaks.read(file, 1) is .Some(peaks) {
+        d.model.song_duration = peaks.levels.len().to_f64() / media.AudioPeaks.PER_SEC
+        d.model.song_peaks = move peaks.levels
+    }
+}
+
+priv fn choose_picture(mut d: Document, camera: bool) needs { std.sys.Process, ui.desktop.Host } {
+    let choice = pick_file("Choose image", ["png", "jpg", "jpeg", "webp"]) catch { e => { d.model.toast(e.message); return } }
+    if choice is .Some(path) { d.model.set_image(camera, path) }
+}
+
+priv fn copy_transcript(mut d: Document, settings: core.Settings) needs { core.Desktop } {
+    if d.model.project.captions.transcript is .Some(t) {
+        core.copy_string(t.text()) catch { e => { d.model.toast(e.message()); return } }
+        core.play(.Copied, settings)
+        d.model.toast("Transcript copied")
+    }
+}
+
+priv fn host_action(mut d: Document, action: editorui.Request, settings: core.Settings, j: Jobs, mut busy: Option<u64>,
+    mut audio: Playback) needs { std.sys.Host, ui.desktop.Host, core.Desktop } {
+    match action {
+        .Export | .Copy | .Transcribe => {
+            if busy.is_some() { d.model.toast("Wait for the current import, export or transcription to finish."); return }
+            if action is .Transcribe {
+                if Jobs.start(j, .Transcribe { dir: d.dir.clone(), project: d.model.project.clone() }) {
+                    busy = .Some(d.id)
+                    d.model.transcribing = true
+                }
+                return
+            }
+            let options = d.model.export_options
+            options.clipboard = action is .Copy
+            let target = export_target(d, options) catch { e => { d.model.export_failed(e.message); return } }
+            let .Some(path) = move target else { return }
+            if Jobs.start(j, .Export { dir: d.dir.clone(), project: d.model.project.clone(), options, path }) {
+                busy = .Some(d.id)
+                d.model.export_progress(false, 0, 0, 0, 0.0)
+            } else { d.model.export_failed("The export worker is unavailable.") }
+        }
+        .CancelExport => if busy == .Some(d.id) { j.cancel.store(true, .Release) }
+        .PickImage(camera) => choose_picture(mut d, camera)
+        .PickMusic => choose_music(mut d)
+        .CopyTranscript => copy_transcript(mut d, settings)
+        .PreviewClick(sound) => core.play_file(export.click_sound_files(sound).0, settings.sounds.volume)
+        .PreviewMusic => preview_music(mut audio, mut d)
+        .InputMonitoring => {
+            if std.os.target() is .MacOs {
+                let cmd = std.sys.command("/usr/bin/open")
+                cmd.args = ["x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"]
+                let opened: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+                if opened.is_none() { d.model.toast("Open Privacy & Security › Input Monitoring in System Settings.") }
+            } else { d.model.toast("Keystroke recording is only available on macOS.") }
+        }
+        .Back | .PickPair | .EditPair | .Delete => ()
+    }
+}
+
+priv fn paired_dir(d: Document) -> Option<str> {
+    let pair = d.model.project.pair?
+    .Some(std.path.join_in(std.path.host_flavor(), project_library(d.dir), pair.capture))
+}
+
+priv fn run_requests(mut s: App, j: Jobs, mut audio: Playback) -> bool needs { std.sys.Host, core.Desktop, ui.desktop.Host } {
+    if s.import_path.is_none() && !s.documents.any({ d => d.model.request.is_some() }) { return false }
+    let dirty = false
+    if move std.mem.replace(mut s.import_path, .None) is .Some(path) {
+        if s.busy.is_none() && Jobs.start(j, .Import { base: s.lib.root.clone(), path: move path }) { s.busy = .Some(0) }
+        else { s.error = "Wait for the current import, export or transcription to finish." }
+        dirty = true
+    }
+    let remove: Option<str> = .None
+    let edit: Option<str> = .None
+    for d in mut s.documents {
+        let .Some(action) = std.mem.replace(mut d.model.request, .None) else { continue }
+        dirty = true
+        let revision = d.model.revision
+        match action {
+            .PickPair => s.pairing = .Some(d.id)
+            .EditPair => edit = paired_dir(d)
+            .Delete => remove = .Some(d.dir.clone())
+            _ => host_action(mut d, action, s.settings, j, mut s.busy, mut audio)
+        }
+        if d.model.revision != revision && !save_document(mut d) { s.error = "Could not save ${d.model.project.name}." }
+    }
+    if edit is .Some(path) { open_project(mut s, path) }
+    if remove is .Some(dir) {
+        if !s.lib.cards.any({ c => c.dir == dir }) { s.error = "Open this capture’s library to delete it." }
+        else if (try core.delete(dir)).is_err() { s.error = "Could not delete the capture." }
+        else {
+            s.documents.retain { d => d.dir != dir }
+            s.library_open = true
+            refresh(mut s)
+        }
+    }
+    dirty
+}
+
+priv struct Playback {
+    child: Option<std.sys.IoChild> = .None
+    owner: Option<u64> = .None
+    music: bool = false
+    revision: u64 = 0
+    time: f64 = 0.0
+}
+
+fn Playback.close(move a: Playback) needs { std.sys.Process } {
+    match move a.child { .Some(child) => std.sys.IoChild.abort(move child), .None => () }
+}
+
+priv fn preview_music(mut a: Playback, mut d: Document) needs { std.sys.Process } {
+    let stop = a.music && a.owner == .Some(d.id)
+    Playback.close(std.mem.replace(mut a, Playback {}))
+    if stop { return }
+    let .Some(music) = d.model.project.audio.music else { return }
+    d.model.playing = false
+    let child = export.spawn_music_preview(core.music_file(d.dir, music.file), music.range, music.level.gain()) catch { e => { d.model.toast(e.message()); return } }
+    Playback.close(std.mem.replace(mut a, Playback { owner: .Some(d.id), child: .Some(move child), music: true }))
+}
+
+priv fn sync_audio(mut a: Playback, s: App) needs { std.sys.Process, std.sys.Fs } {
+    for d in s.documents {
+        if !d.model.playing { continue }
+        let t = d.model.playhead
+        if a.music || a.owner != .Some(d.id) || a.revision != d.model.revision || t < a.time || t - a.time > 0.25 {
+            Playback.close(std.mem.replace(mut a, Playback {}))
+            let child = export.spawn_preview_audio(d.dir, d.model.project, t)
+            Playback.close(std.mem.replace(mut a, Playback { owner: .Some(d.id), child: move child, revision: d.model.revision }))
+        }
+        a.time = t
+        return
+    }
+    if a.music && s.documents.any({ d => a.owner == .Some(d.id) }) {
+        match move std.mem.replace(mut a.child, .None) {
+            .Some(child) => {
+                if (try child.try_wait()) is .Ok(.None) {
+                    let old = std.mem.replace(mut a.child, .Some(move child))
+                    Playback.close(Playback { child: move old })
+                    return
+                }
+                std.sys.IoChild.abort(move child)
+            }
+            .None => ()
+        }
+    }
+    if a.owner.is_some() { Playback.close(std.mem.replace(mut a, Playback {})) }
+}

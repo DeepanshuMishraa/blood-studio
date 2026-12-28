@@ -1,0 +1,165 @@
+namespace app
+
+// One desktop media operation at a time. Playback and MCP have independent workers.
+// Only snapshots cross this boundary. A completed job never replaces an editor model.
+priv enum Work {
+    Import { base: str, path: str }
+    Transcribe { dir: str, project: cue.Project }
+    Export { dir: str, project: cue.Project, options: editorui.ExportOptions, path: str }
+}
+
+priv enum Finished {
+    Imported(str), Transcript(cue.Transcript), Image(Vec<u8>), Movie(str), Saved, Failed(str)
+}
+
+priv struct Jobs {
+    inbox: std.sync.Channel<Work>
+    outbox: std.sync.Channel<Finished>
+    cancel: std.sync.Atomic<bool>
+    progress: Mutex<Option<export.Progress>>
+}
+
+fn Jobs.new() -> Jobs {
+    Jobs { inbox: std.sync.Channel.new(1), outbox: std.sync.Channel.new(1),
+        cancel: std.sync.Atomic.new(false), progress: Mutex.new(Option<export.Progress>.None) }
+}
+
+fn Jobs.stop(j: Jobs) {
+    j.cancel.store(true, .Release)
+    j.inbox.close()
+    j.outbox.close()
+}
+
+fn Jobs.release(move j: Jobs) {
+    std.sync.Channel.release(move j.inbox)
+    std.sync.Channel.release(move j.outbox)
+    let _ = std.sync.Atomic.into_inner(move j.cancel)
+    let _ = Mutex.into_inner(move j.progress)
+}
+
+priv fn project_library(dir: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), dir) ?? "."
+}
+
+priv fn video_settings(options: editorui.ExportOptions, p: cue.Project) -> export.VideoSettings {
+    let a = p.canvas_aspect()
+    let scale = options.short_side.to_f32() / std.num.min(a.w, a.h).to_f32().max(1.0)
+    export.VideoSettings { format: if options.gif { .Gif } else { .Mp4 }, fps: options.rate(), scale }
+}
+
+priv fn report_progress(j: Jobs, progress: export.Progress) {
+    j.progress.with { mut slot => slot = .Some(progress) }
+}
+
+priv fn deliver(j: Jobs, renderer: render.Renderer, dir: str, p: cue.Project, opt: editorui.ExportOptions, out: str) -> Finished
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { export.ExportError } {
+    let root = project_library(dir)
+    if p.source.kind is .Recording {
+        export.export_video_in(root, media.helper_path(), renderer, dir, p, video_settings(opt, p), out, j.cancel, { progress =>
+            report_progress(j, progress)
+        })?
+        if opt.clipboard { return .Movie(out.clone()) }
+    } else {
+        let pm = export.render_still_in(root, renderer, dir, p, export.output_size(p, 1.0))?
+        let ext = (std.path.extension_in(std.path.host_flavor(), out) ?? "").ascii_lower_str()
+        let jpeg = !opt.clipboard && (ext == "jpg" || ext == "jpeg")
+        let bytes = export.image_bytes(pm, if jpeg { .Jpeg } else { .Png })?
+        if j.cancel.load(.Acquire) { fail export.ExportError.Cancelled }
+        if opt.clipboard { return .Image(move bytes) }
+        std.sys.Fs.write_atomic(out, bytes) catch { e => fail export.ExportError.Io(e) }
+    }
+    .Saved
+}
+
+priv fn process_job(j: Jobs, renderer: render.Renderer, item: Work) -> Finished
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match item {
+        .Import { base, path } => {
+            let dir = core.Upload.import_at(base, path) catch { e => return .Failed(e.message()) }
+            .Imported(move dir)
+        }
+        .Transcribe { dir, project } => {
+            let transcript = core.transcribe(dir, project, { _ => () }) catch { e => return .Failed(e.message()) }
+            .Transcript(move transcript)
+        }
+        .Export { dir, project, options, path } => {
+            deliver(j, renderer, dir, project, options, path) catch { e => .Failed(e.message()) }
+        }
+    }
+}
+
+fn Jobs.run(j: Jobs) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let renderer = render.Renderer.new(gfx.Resources.new())
+    defer render.Renderer.release(move renderer)
+    while !j.inbox.is_closed() {
+        let .Ok(item) = try j.inbox.recv() else { break }
+        let result = process_job(j, renderer, item)
+        let _ = j.outbox.try_send(move result)
+    }
+}
+
+fn Jobs.start(j: Jobs, move work: Work) -> bool {
+    j.cancel.store(false, .Release)
+    j.progress.with { mut slot => slot = .None }
+    j.inbox.try_send(move work).is_ok()
+}
+
+priv fn copy_result(result: Finished) needs { core.Desktop, std.sys.Fs } fails { core.ClipboardError } {
+    match result {
+        .Image(bytes) => core.copy_png_bytes(bytes)?
+        .Movie(path) => core.copy_file(path)?
+        _ => ()
+    }
+}
+
+priv fn finish_job(mut s: App, id: u64, move result: Finished) needs { std.sys.Fs, std.sys.Clock, core.Desktop } {
+    if id == 0 {
+        match move result {
+            .Imported(dir) => { refresh(mut s); open_project(mut s, dir) }
+            .Failed(message) => s.error = move message
+            _ => ()
+        }
+        return
+    }
+    for d in mut s.documents {
+        if d.id != id { continue }
+        if d.model.transcribing {
+            d.model.transcribing = false
+            match move result {
+                .Transcript(text) => {
+                    d.model.set_transcript(move text)
+                    if !save_document(mut d) { s.error = "Could not save the transcript." }
+                }
+                .Failed(message) => d.model.toast(message)
+                _ => ()
+            }
+        } else if result is .Failed(message) {
+            d.model.export_failed(message)
+        } else if (try copy_result(result)) is .Err(e) {
+            d.model.export_failed(e.message())
+        } else {
+            d.model.export_done()
+            core.play(if result is .Saved { .ExportFinished } else { .Copied }, s.settings)
+        }
+        break
+    }
+}
+
+priv fn poll_job(mut s: App, j: Jobs) -> bool needs { std.sys.Fs, std.sys.Clock, core.Desktop } {
+    let .Some(id) = s.busy else { return false }
+    if id != 0 && !s.documents.any({ d => d.id == id }) { j.cancel.store(true, .Release) }
+    if j.outbox.try_recv() is .Ok(result) {
+        s.busy = .None
+        if !j.cancel.load(.Acquire) { finish_job(mut s, id, move result) }
+        return true
+    }
+    if j.cancel.load(.Acquire) { return false }
+    let progress = j.progress.with { mut slot => std.mem.replace(mut slot, .None) }
+    if progress is .Some(pr) {
+        for d in mut s.documents {
+            if d.id == id { d.model.export_progress(pr.stage is .AnalysingCamera, pr.done, pr.total, pr.bytes, pr.remaining_secs) }
+        }
+        return true
+    }
+    false
+}

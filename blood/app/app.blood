@@ -5,7 +5,7 @@ pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker }
 
 pub enum Msg {
     Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
-    Import, Page(bool), Client(u64), CopyAgent(bool), ClearCopy(u64)
+    PairWith(u64, str), Import, Page(bool), Client(u64), CopyAgent(bool), ClearCopy(u64)
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
     Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
@@ -34,6 +34,9 @@ pub struct App {
     priv bar: CaptureBar = CaptureBar {}
     priv hud: RecordingHud = RecordingHud {}
     priv rendering: Option<u64> = .None
+    priv import_path: Option<str> = .None
+    priv busy: Option<u64> = .None
+    priv pairing: Option<u64> = .None
     priv picker: Picker = Picker {}
     priv actions: Vec<actions.Event> = []
     priv error: str = ""
@@ -178,6 +181,7 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
             .Project(ix) => for d in s.documents {
                 if d.id == ix {
                     v.scope("ed", |move child: editorui.Msg| -> Msg { .Edit(ix, move child) }) { child => editorui.draw(d.model, mut child) }
+                    if s.pairing == .Some(ix) { pair_dialog(s, d, mut v) }
                     if !s.error.is_empty() { draw_dialog(s, mut v, s.palette) }
                 }
             }
@@ -186,6 +190,7 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn dismiss(mut s: App) {
+    s.pairing = .None
     s.lib.palette = false
     s.lib.confirm = .None
     s.lib.menu = .None
@@ -246,6 +251,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             break
         }
         .Refresh => if !s.hud.active { refresh(mut s) }
+        .PairWith(id, dir) => choose_pair(mut s, id, dir)
         .Import => { dismiss(mut s); import_capture(mut s) }
         .Page(agents) => { dismiss(mut s); s.lib.agents = agents }
         .Client(i) => if i < s.lib.clients.len() { s.lib.client = i; s.lib.copied = .None }
@@ -349,6 +355,8 @@ pub fn main() -> u8 {
             else if args[0] == "--capture-bar" { open_bar(mut s.bar) }
             else { browse(mut s, args[0]) }
         }
+        let media_jobs = Jobs.new()
+        defer Jobs.release(move media_jobs)
         let worker = preview.Previewer.new()
         defer preview.Previewer.release(move worker)
         let bridge = new_automation()
@@ -367,6 +375,7 @@ pub fn main() -> u8 {
         jobs.close()
         let status: u8 = 0
         scope {
+            let background = fork { provide { std.sys.Env.Snapshot } { Jobs.run(media_jobs) } }
             let backend = fork { provide { std.sys.Env.Snapshot } { render_worker(worker) } }
             let server = fork { if discovery is .Some(file) { serve_automation(bridge, file) } }
             let encoder = fork {
@@ -376,24 +385,28 @@ pub fn main() -> u8 {
                 }
             }
             status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native, desktop.System } {
-                run_windows(mut s, worker, bridge, mut remote)
+                run_windows(mut s, worker, bridge, mut remote, media_jobs)
             }
+            Jobs.stop(media_jobs)
             stop_automation(bridge)
             worker.stop()
             mcp.Runtime.close(move remote)
             std.tasks.Task.join_ok(move encoder)
             std.tasks.Task.join_ok(move server)
             std.tasks.Task.join_ok(move backend)
+            std.tasks.Task.join_ok(move background)
         }
         status
     }
 }
 
-priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, mut remote: mcp.Runtime) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop, std.tasks.Tasks } {
+priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, mut remote: mcp.Runtime, media_jobs: Jobs) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop, std.tasks.Tasks } {
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
         if !mcp.disabled() { runner.set_idle_wait_ms(50) }
+        let playback = Playback {}
+        defer Playback.close(move playback)
         let recording: Option<media.Recording> = .None
         defer close_recording(move recording)
         let assets = gfx.Resources.new()
@@ -412,6 +425,9 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
                 s.bar.open = true
                 s.bar.notice = "Stop the active MCP recording first."
             }
+            let requests = run_requests(mut s, media_jobs, mut playback)
+            if poll_job(mut s, media_jobs) || requests { runner.invalidate_all(); runner.wake_now() }
+            sync_audio(mut playback, s)
             sync_images(mut runner, mut s, worker, assets)
             sync_picker(mut runner, mut s.picker)
             sync_shortcuts(mut shortcuts, mut s)

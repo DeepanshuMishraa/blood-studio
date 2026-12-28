@@ -48,7 +48,7 @@ pub fn PairState.gather(mut state: PairState, renderer: render.Renderer, pair: c
 }
 
 pub struct State {
-    priv root: str
+    root: str
     priv host: Option<Session> = .None
     priv pair: Option<PairState> = .None
     priv project: Option<cue.Project> = .None

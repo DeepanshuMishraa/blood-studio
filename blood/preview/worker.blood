@@ -57,6 +57,10 @@ pub fn Previewer.worker(p: Previewer, renderer: render.Renderer) needs { std.sys
     while !p.requests.is_closed() {
         let .Ok(req) = try p.requests.recv() else { break }
         if p.replies.len() != 0 { state.reuse = render.FrameReuse.new() }
+        // Each open editor can belong to a different library.
+        if req.snapshot.project.pair.is_some() {
+            state.root = std.path.parent_in(std.path.host_flavor(), req.dir) ?? p.root.clone()
+        }
         let frame = try state.draw(renderer, req)
         p.clicks.with { mut slot =>
             if slot.is_none() { slot = state.click_times() }

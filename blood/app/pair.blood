@@ -1,0 +1,43 @@
+namespace app
+
+priv fn pair_dialog(s: App, d: Document, mut v: ui.View<Msg>) {
+    let p = s.palette
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+    v.col("pair", ui.Box { h: .Fill, align: .Center, justify: .Center,
+        style: v.style(ui.Style { overlay: true, bg: .Some(hue(0, 0.48)) }) }) { v =>
+        v.col("content", ui.Box { w: .Fixed(490.0), h: .Fixed(398.0), gap: 12.0, pad: ui.Insets.all(22.0), style: panel(mut v, p) }) { v =>
+            v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+                v.text("title", "Choose a capture", type_of(mut v, p.text, 17.0, typeface.SEMIBOLD))
+                button(mut v, p, "close", "Cancel", .Dismiss)
+            }
+            v.scroll("choices", ui.Box { h: .Fill, gap: 6.0 }) { v =>
+                let found = false
+                for i in 0..s.lib.cards.len() {
+                    let c = s.lib.cards[i]
+                    if c.dir == d.dir || project_library(c.dir) != project_library(d.dir) { continue }
+                    found = true
+                    v.row_ix(i, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 10.0),
+                        style: v.style(ui.Style { bg: .Some(hue(p.key)), radius: 9.0 }) }) { v =>
+                        v.on_click(.PairWith(d.id, c.dir.clone()))
+                        v.text_box("name", c.name, .Fill, .Fixed(19.0), type_of(mut v, p.text))
+                        v.text("type", if c.duration is .Some(t) { core.format_duration(t) } else { "Still" }, type_of(mut v, p.muted, 11.5, typeface.MONO))
+                    }
+                }
+                if !found { v.text("empty", "Add another capture to this library first.", type_of(mut v, p.muted)) }
+            }
+        }
+    }
+}
+
+priv fn choose_pair(mut s: App, id: u64, dir: str) needs { std.sys.Fs } {
+    if s.pairing != .Some(id) { return }
+    s.pairing = .None
+    if !s.lib.cards.any({ c => c.dir == dir }) { return }
+    let other = core.load(dir) catch { e => { s.error = e.message; return } }
+    let name = std.path.file_name_in(std.path.host_flavor(), dir) ?? return
+    for d in mut s.documents {
+        if d.id != id || dir == d.dir || project_library(dir) != project_library(d.dir) { continue }
+        d.model.pair_with(name, other)
+        if !save_document(mut d) { s.error = "Could not save ${d.model.project.name}." }
+    }
+}

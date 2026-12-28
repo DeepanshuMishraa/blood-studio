@@ -36,7 +36,5 @@ priv fn pick_file(title: str, move extensions: Vec<str>, save: Option<str> = .No
 priv fn import_capture(mut s: App) needs { std.sys.Host, ui.desktop.Host } {
     let choice = pick_file("Import a screenshot or recording", core.Upload.extensions()) catch { e => { s.error = e.message; return } }
     let .Some(path) = choice else { return }
-    let dir = core.Upload.import_at(s.lib.root, path) catch { e => { s.error = e.message(); return } }
-    refresh(mut s)
-    open_project(mut s, dir)
+    s.import_path = .Some(path.clone())
 }
