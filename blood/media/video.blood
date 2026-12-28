@@ -1,0 +1,160 @@
+namespace media
+
+@derive(Copy, Eq, Show)
+pub enum Transport {
+    Rgba
+    Yuv420 { colors: Colorimetry, hardware: bool }
+}
+
+pub struct VideoReader {
+    priv child: std.sys.IoChild
+    priv carry: std.bytes.Bytes
+    priv spare: std.bytes.Bytes
+    priv len: u64
+    priv transport: Transport
+    pub w: u32
+    pub h: u32
+    pub fps: f32
+    pub next_t: f64
+}
+
+pub fn VideoReader.open(path: str, start: f64, width: u32, height: u32, fps: f32, transport: Transport) -> VideoReader needs { std.sys.Process } fails { MediaError } {
+    let w = if width < 2 { 2u32 } else { width & 0xfffffffeu32 }
+    let h = if height < 2 { 2u32 } else { height & 0xfffffffeu32 }
+    let n = w.to_u64() * h.to_u64()
+    if n > 0x3fffffffu64 || !(fps > 0.0) { fail MediaError.Probe("invalid frame dimensions or rate") }
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
+    let pix_fmt = "rgba"
+    let len = n * 4
+    if transport is .Yuv420 { hardware, .. } {
+        if hardware && std.os.target() is .MacOs {
+            args.push("-hwaccel")
+            args.push("videotoolbox")
+        }
+        pix_fmt = "yuv420p"
+        len = n + n / 2
+    }
+    args.append_cloned(["-ss", std.text.fmt_f64_fixed(start, 4), "-i", path.clone(), "-an", "-vf",
+        "fps=$fps,scale=$w:$h:flags=bicubic", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+    let child = spawn(command("ffmpeg", move args), false)?
+    VideoReader { child: move child, carry: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), len, transport, w, h, fps, next_t: start }
+}
+
+pub fn VideoReader.close(move r: VideoReader) needs { std.sys.Process } {
+    std.sys.IoChild.abort(move r.child)
+}
+
+pub fn VideoReader.read_raw(mut r: VideoReader) -> Option<std.bytes.Bytes> {
+    let raw = std.mem.replace(mut r.spare, std.bytes.Bytes.new())
+    raw.clear()
+    raw.reserve(r.len)
+    let n = if r.carry.len() < r.len { r.carry.len() } else { r.len }
+    raw.push_bytes(r.carry.view_range(0, n))
+    r.carry.consume(n)
+    while raw.len() < r.len {
+        if (r.child.read_stdout_some(mut raw) ?? 0) == 0 { return .None }
+    }
+    if raw.len() > r.len {
+        r.carry.push_bytes(raw.view_range(r.len, raw.len()))
+        raw.truncate(r.len)
+    }
+    r.next_t += 1.0 / r.fps.to_f64()
+    .Some(move raw)
+}
+
+pub fn VideoReader.recycle(mut r: VideoReader, move raw: std.bytes.Bytes) {
+    r.spare = move raw
+}
+
+pub fn VideoReader.convert(mut r: VideoReader, move raw: std.bytes.Bytes) -> Vec<u8> {
+    if r.transport is .Yuv420 { colors, .. } {
+        let pixels = yuv420_to_rgba(raw.view_of(), r.w, r.h, colors)
+        r.recycle(move raw)
+        return pixels
+    }
+    std.bytes.Bytes.into_vec(move raw)
+}
+
+pub fn VideoReader.read(mut r: VideoReader) -> Option<Vec<u8>> {
+    match move r.read_raw() {
+        .Some(raw) => .Some(r.convert(move raw))
+        .None => .None
+    }
+}
+
+pub fn frame_at(path: str, t: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let reader = match move (try VideoReader.open(path, t, w, h, 30.0, .Rgba)) {
+        .Ok(r) => move r
+        .Err(_) => return .None
+    }
+    let pixels = reader.read()
+    VideoReader.close(move reader)
+    pixels
+}
+
+@inline
+priv fn sum4(src: [u8], i: u64, stride: u64) -> i32 {
+    src[i].to_i32() + src[i + 4].to_i32() + src[i + stride].to_i32() + src[i + stride + 4].to_i32()
+}
+
+pub fn rgba_to_yuv420(src: [u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let n = w * h
+    if w % 2 != 0 || h % 2 != 0 || n > src.len() / 4 { return [] }
+    let out = Vec.filled(n + n / 2, 0u8)
+    for i in 0..n {
+        let r = src[4 * i].to_i32()
+        let g = src[4 * i + 1].to_i32()
+        let b = src[4 * i + 2].to_i32()
+        out[i] = ((11966 * r + 40254 * g + 4064 * b + 1081344) >> 16).to_u8()
+    }
+    for y in 0..(h / 2) {
+        for x in 0..(w / 2) {
+            let at = 8 * (y * w + x)
+            let r = sum4(src, at, 4 * w)
+            let g = sum4(src, at + 1, 4 * w)
+            let b = sum4(src, at + 2, 4 * w)
+            let i = n + y * (w / 2) + x
+            out[i] = ((-6596 * r - 22189 * g + 28784 * b + 33685504) >> 18).to_u8()
+            out[i + n / 4] = ((28784 * r - 26145 * g - 2639 * b + 33685504) >> 18).to_u8()
+        }
+    }
+    out
+}
+
+@inline
+priv fn channel(v: i32) -> u8 {
+    let c = (v + 32768) >> 16
+    if c < 0 { 0 } else if c > 255 { 255 } else { c.to_u8() }
+}
+
+pub fn yuv420_to_rgba(src: [u8], width: u32, height: u32, colors: Colorimetry) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let n = w * h
+    if w % 2 != 0 || h % 2 != 0 || n > src.len() || n / 2 > src.len() - n { return [] }
+    let (rv, gu, gv, bu) = match colors {
+        .Bt601 => (104597i32, 25675i32, 53279i32, 132201i32)
+        .Bt709 => (117489i32, 13975i32, 34925i32, 138438i32)
+    }
+    let out = Vec.filled(n * 4, 255u8)
+    for y in 0..h {
+        for x in 0..(w / 2) {
+            let j = n + (y / 2) * (w / 2) + x
+            let u = src[j].to_i32() - 128
+            let v = src[j + n / 4].to_i32() - 128
+            let r = rv * v
+            let g = -gu * u - gv * v
+            let b = bu * u
+            for dx in 0..2 {
+                let i = y * w + 2 * x + dx
+                let l = (src[i].to_i32() - 16) * 76309
+                out[4 * i] = channel(l + r)
+                out[4 * i + 1] = channel(l + g)
+                out[4 * i + 2] = channel(l + b)
+            }
+        }
+    }
+    out
+}
