@@ -124,3 +124,26 @@ priv fn empty_state(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
         }
     }
 }
+
+priv fn window_symbols(mut runner: ui.app.Runner<Window, Msg>, id: Window, mut icons: Icons, p: widgets.Palette, assets: gfx.Resources, names: [str])
+    needs { std.sys.Fs, ui.WindowHost } {
+    if !runner.is_open(id) { icons = Icons {}; return }
+    if icons.color == p.muted { return }
+    let _ = runner.with_window(id) { w =>
+        icons.items.for_each { _, image_id => w.release_image(image_id) }
+        icons = Icons { color: p.muted }
+        for name in names {
+            let path = assets.path("icons/$name.svg")
+            add_icon(mut w, mut icons, path, name, p.muted)
+            add_icon(mut w, mut icons, path, "$name-on", p.on_signal)
+        }
+    }
+    runner.invalidate(id)
+}
+
+priv fn symbol(mut v: ui.View<Msg>, icons: Icons, name: str, size: f32, on: bool = false) {
+    let key = if on { "$name-on" } else { name.clone() }
+    if icons.items.lookup(key) is .Some(id) && !id.is_none() {
+        v.image("icon", ui.Size { w: size, h: size }, id)
+    }
+}

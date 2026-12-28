@@ -81,7 +81,8 @@ priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
         sh.every("library", std.time.millis(1200), .Refresh)
     }
     if s.prefs.open {
-        sh.window(.Settings, "Settings", 680.0, 760.0)
+        sh.window_with(.Settings, "Settings", ui.app.WindowSpec { kind: .Standard {
+            initial_size: ui.app.Size.new(760.0, 600.0), min: .Some(ui.app.Size.new(604.0, 420.0)) } })
         sh.on_close(.Close(.Settings))
     }
     if s.bar.open { capture_shell(s.bar, mut sh) }

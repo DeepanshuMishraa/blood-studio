@@ -10,6 +10,7 @@ pub enum Preference {
 }
 
 priv struct Preferences {
+    icons: Icons = Icons {}
     open: bool = false
     page: u64 = 0
     recording: Option<Binding> = .None
@@ -78,6 +79,7 @@ priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env
             s.prefs.volume_drag = kind is .Start | .Move
             if !(kind is .Cancel) { s.settings.sounds.volume = (ui.clamp01(level) * 100.0).round() / 100.0 }
             if s.prefs.volume_drag { return }
+            if kind is .End { core.play_file("timer-tick.mp3", s.settings.sounds.volume) }
         }
         .Sounds => s.settings.sounds.enabled = !s.settings.sounds.enabled
         .SoundMenu(e) => { s.prefs.sound = if s.prefs.sound == .Some(e) { .None } else { .Some(e) }; return }
@@ -155,8 +157,8 @@ priv fn binding_row(s: App, mut v: ui.View<Msg>, which: Binding) {
 
 priv fn section(mut v: ui.View<Msg>, p: widgets.Palette, title: str, detail: str) {
     v.col(title, ui.Box { gap: 6.0, pad: ui.Insets { top: 12.0 } }) { v =>
-        v.text("title", title, type_of(mut v, p.text, 18.0, typeface.SEMIBOLD))
-        v.text("detail", detail, type_of(mut v, p.muted))
+        v.text("title", title, type_of(mut v, p.text, 13.0, typeface.SEMIBOLD))
+        v.text_box("detail", detail, .Fill, .Hug, type_of(mut v, p.faint, 11.5))
     }
 }
 
@@ -165,7 +167,8 @@ priv fn draw_sounds(s: App, mut v: ui.View<Msg>) {
     let sounds = s.settings.sounds
     switch_row(mut v, p, "enabled", "Play sounds", sounds.enabled, .Pref(.Sounds))
     v.text("about", "Shutter, countdown, recording and export cues.", type_of(mut v, p.muted))
-    volume_slider(s, mut v, 500.0)
+    let volume_width = (v.width() - 68.0).clamp(470.0, 552.0)
+    volume_slider(s, mut v, volume_width)
     section(mut v, p, "Sounds", "Choose what Blood Studio plays for each event.")
     for e in core.SOUND_EVENT_ALL {
         let label = e.label()
@@ -197,7 +200,6 @@ priv fn draw_sounds(s: App, mut v: ui.View<Msg>) {
 priv fn draw_capture_prefs(s: App, mut v: ui.View<Msg>) {
     let p = s.palette
     let cfg = s.settings
-    section(mut v, p, "Capture", "Defaults for new captures.")
     section(mut v, p, "Countdown before capture", "Also set from the Timer button in the capture bar.")
     let index: u64 = match cfg.countdown { 3 => 1, 5 => 2, 10 => 3, _ => 0 }
     tabs(mut v, p, "timer", ["Off", "3s", "5s", "10s"], index, 70.0) { i => .Pref(.Countdown(TIMES[i])) }
@@ -214,43 +216,138 @@ priv fn draw_capture_prefs(s: App, mut v: ui.View<Msg>) {
     section(mut v, p, "Settings file", s.prefs.path)
 }
 
-priv fn draw_preferences(s: App, mut v: ui.View<Msg>) {
-    let p = s.palette
-    if s.prefs.recording.is_none() { v.key(.Escape, ui.Mods {}, .Close(.Settings)) }
-    v.col("settings", ui.Box { h: .Fill, pad: ui.Insets.all(32.0), gap: 20.0, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
-        v.text("title", "Settings", type_of(mut v, p.text, 32.0, typeface.BOLD))
-        tabs(mut v, p, "pages", ["Appearance", "Shortcuts", "Sounds", "Capture"], s.prefs.page, 132.0) { i => .Pref(.Page(i)) }
-        if !s.prefs.notice.is_empty() { v.text("warning", s.prefs.notice, type_of(mut v, p.danger)) }
-        v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { v =>
-            match s.prefs.page {
-                0 => {
-                    let selected: u64 = match s.settings.theme { .System => 0, .Light => 1, .Dark => 2 }
-                    let showing = if p.desk == widgets.LIGHT.desk { "Light" } else { "Dark" }
-                    section(mut v, p, "Theme", if selected == 0 { "Following the system, showing $showing now." } else { "Blood Studio stays this way whatever your system is set to." })
-                    v.row("previews", ui.Box { gap: 20.0, pad: ui.Insets.xy(0.0, 16.0) }) { v =>
-                        for i in 0..3 {
-                            let swatch = if i == 0 { p } else if i == 1 { widgets.LIGHT } else { widgets.DARK }
-                            v.stack_ix(i, ui.Box { w: .Fixed(160.0), h: .Fixed(112.0), style: v.style(ui.Style { bg: .Some(hue(swatch.desk)), radius: 9.0, border_w: 1.5,
-                                border: .Some(if selected == i { hue(p.signal) } else { hue(p.text, 0.13) }), animate: true }) }) { v =>
-                                v.col("content", ui.Box { pad: ui.Insets.all(14.0), h: .Fill, gap: 12.0 }) { v =>
-                                    v.rect("bar", ui.Box { w: .Fixed(54.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(hue(swatch.text)), radius: 4.0 }) })
-                                    v.rect("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(swatch.key)), radius: 8.0 }) })
+priv fn swatch_bar(mut v: ui.View<Msg>, key: str, width: f32, height: f32, color: u32) {
+    v.rect(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { radius: 2.0, bg: .Some(hue(color)) }) })
+}
+
+priv fn mini_window(mut v: ui.View<Msg>, light: widgets.Palette, dark: widgets.Palette) {
+    v.row("mock", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 10.0, clip_children: true }) }) { v =>
+        for i in 0..2 {
+            let p = if i == 0 { light } else { dark }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets { top: 5.0, bottom: 5.0,
+                left: if i == 0 { 5.0 } else { 0.0 }, right: if i == 1 { 5.0 } else { 0.0 } },
+                style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+                v.row("bar", ui.Box { h: .Fixed(7.0), align: .Center, gap: 3.0 }) { v =>
+                    if i == 0 {
+                        lamp(mut v, "red", 0xff5f57, 4.0)
+                        lamp(mut v, "yellow", 0xfebc2e, 4.0)
+                        lamp(mut v, "green", 0x28c840, 4.0)
+                        v.spacer("gap", .Fill, .Fixed(1.0))
+                        swatch_bar(mut v, "on", 12.0, 5.0, p.signal)
+                    } else {
+                        swatch_bar(mut v, "one", 5.0, 5.0, p.key)
+                        swatch_bar(mut v, "two", 5.0, 5.0, p.key)
+                        v.spacer("gap", .Fill, .Fixed(1.0))
+                        swatch_bar(mut v, "export", 14.0, 6.0, p.signal)
+                    }
+                }
+                v.row("body", ui.Box { h: .Fill, gap: 4.0 }) { v =>
+                    v.col("canvas", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { v =>
+                        let radii = if i == 0 { ui.CornerRadii { tl: 4.0, bl: 4.0 } } else { ui.CornerRadii { tr: 4.0, br: 4.0 } }
+                        v.row("stage", ui.Box { h: .Fill, pad: ui.Insets { top: 9.0, bottom: 9.0,
+                            left: if i == 0 { 13.0 } else { 0.0 }, right: if i == 1 { 13.0 } else { 0.0 } },
+                            style: v.style(ui.Style { bg: .Some(hue(p.stage)), radii: .Some(radii) }) }) { v =>
+                            v.rect("art", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radii: .Some(radii),
+                                gradient: .Some(ui.Gradient { from: hue(0x82adff), to: hue(0x1758de), vertical: true }) }) })
+                        }
+                        v.col("deck", ui.Box { h: .Fixed(14.0), pad: ui.Insets.xy(2.0, 2.0), gap: 2.0,
+                            style: v.style(ui.Style { bg: .Some(hue(p.stage)), radii: .Some(radii) }) }) { v =>
+                            swatch_bar(mut v, "zoom", if i == 0 { 36.0 } else { 12.0 }, 4.0, 0xf2a63b)
+                            swatch_bar(mut v, "clip", if i == 0 { 56.0 } else { 19.0 }, 4.0, p.key)
+                        }
+                    }
+                    if i == 1 {
+                        v.col("panel", ui.Box { w: .Fixed(34.0), gap: 4.0 }) { v =>
+                            swatch_bar(mut v, "title", 20.0, 3.0, p.text)
+                            for j in 0..3 {
+                                v.col_ix(j, ui.Box { gap: 2.0 }) { v =>
+                                    swatch_bar(mut v, "label", 15.0, 3.0, p.muted)
+                                    swatch_bar(mut v, "well", 34.0, 7.0, p.well)
                                 }
-                                bare(mut v, "choose", "Theme", .Pref(.Theme(i)))
                             }
                         }
                     }
-                    tabs(mut v, p, "theme", ["System", "Light", "Dark"], selected, 170.0) { i => .Pref(.Theme(i)) }
                 }
-                1 => {
-                    section(mut v, p, "Global", "Work from any app while Blood Studio is running.")
-                    for a in core.GLOBAL_ACTION_ALL { binding_row(s, mut v, .Global(a)) }
-                    section(mut v, p, "Editor", "Work while an editor window is focused.")
-                    for c in core.EDITOR_COMMAND_ALL { binding_row(s, mut v, .Editor(c)) }
-                    button(mut v, p, "restore", "Restore defaults", .Pref(.Reset))
+            }
+        }
+    }
+}
+
+priv fn appearance(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    let selected: u64 = match s.settings.theme { .System => 0, .Light => 1, .Dark => 2 }
+    let showing = if p.desk == widgets.LIGHT.desk { "Light" } else { "Dark" }
+    section(mut v, p, "Theme", if selected == 0 { "Following the system, showing $showing now." } else { "Blood Studio stays this way whatever your system is set to." })
+    v.row("previews", ui.Box { gap: 12.0, pad: ui.Insets.xy(16.0, 18.0), justify: .Center,
+        style: v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 14.0 }) }) { v =>
+        for i in 0..3 {
+            let on = i == selected
+            let name = match i { 0 => "System", 1 => "Light", _ => "Dark" }
+            let left = if i == 2 { widgets.DARK } else { widgets.LIGHT }
+            let right = if i == 1 { widgets.LIGHT } else { widgets.DARK }
+            v.col_ix(i, ui.Box { w: .Fixed(150.0), align: .Center, gap: 10.0 }) { v =>
+                v.on_click(.Pref(.Theme(i)))
+                v.stack("tile", ui.Box { w: .Fixed(150.0), h: .Fixed(98.0), pad: ui.Insets.all(4.0),
+                    style: v.style(ui.Style { radius: 14.0, border_w: 2.0, border: .Some(hue(p.signal, if on { 1.0 } else { 0.0 })), animate: true }) }) { v =>
+                    mini_window(mut v, left, right)
                 }
-                2 => draw_sounds(s, mut v)
-                _ => draw_capture_prefs(s, mut v)
+                v.row("caption", ui.Box { gap: 6.0, align: .Center, justify: .Center }) { v =>
+                    symbol(mut v, s.prefs.icons, match i { 0 => "monitor", 1 => "sun", _ => "moon" }, 13.0)
+                    v.text("name", name, type_of(mut v, if on { p.text } else { p.muted }, 13.0, if on { typeface.SEMIBOLD } else { typeface.MEDIUM }))
+                }
+            }
+        }
+    }
+}
+
+priv const PAGES: [str; 4] = ["Appearance", "Shortcuts", "Sounds", "Capture"]
+priv const NAV_ICONS: [str; 4] = ["appearance-fill", "keyboard-fill", "speaker-fill", "video-camera-fill"]
+
+priv fn preferences_nav(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    v.row("top", ui.Box { h: .Fixed(52.0), align: .Center, justify: .Center }) { v =>
+        v.row("tabs", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), gap: 2.0,
+            style: v.style(ui.Style { bg: .Some(hue(p.well)), radius: 12.0 }) }) { v =>
+            for i in 0..4 {
+                let on = i == s.prefs.page
+                let style = if on { widgets.accent() } else { ui.Style {} }
+                v.stack_ix(i, ui.Box { w: .Fixed(116.0), h: .Fixed(28.0), style: v.style(style) }) { v =>
+                    if on { widgets.shine(mut v, 9.0, 28.0) }
+                    v.row("caption", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { v =>
+                        symbol(mut v, s.prefs.icons, NAV_ICONS[i], 14.0, on)
+                        v.text("text", PAGES[i], type_of(mut v, if on { p.on_signal } else { p.muted }, 13.0, typeface.SEMIBOLD))
+                    }
+                    bare(mut v, "action", PAGES[i], .Pref(.Page(i)))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_preferences(s: App, mut v: ui.View<Msg>) {
+    let p = s.palette
+    if s.prefs.recording.is_none() { v.key(.Escape, ui.Mods {}, .Close(.Settings)) }
+    let body = (v.width() - 68.0).clamp(470.0, 552.0)
+    v.col("settings", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, right: 10.0, bottom: 10.0 },
+        style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+        preferences_nav(s, mut v)
+        v.col("stage", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 30.0 }, gap: 16.0,
+            style: v.style(ui.Style { bg: .Some(hue(p.stage)), radius: 14.0, clip_children: true }) }) { v =>
+            v.text_box("heading", PAGES[s.prefs.page], .Fixed(body), .Fixed(46.0), type_of(mut v, p.text, 38.0, typeface.SEMIBOLD))
+            v.scroll(PAGES[s.prefs.page], ui.Box { w: .Fixed(body), h: .Fill, gap: 10.0, pad: ui.Insets { bottom: 28.0 } }) { v =>
+                if !s.prefs.notice.is_empty() { v.text_box("warning", s.prefs.notice, .Fill, .Hug, type_of(mut v, p.danger)) }
+                match s.prefs.page {
+                    0 => appearance(s, mut v)
+                    1 => {
+                        section(mut v, p, "Global", "Work from any app while Blood Studio is running.")
+                        for a in core.GLOBAL_ACTION_ALL { binding_row(s, mut v, .Global(a)) }
+                        section(mut v, p, "Editor", "Work while an editor window is focused.")
+                        for c in core.EDITOR_COMMAND_ALL { binding_row(s, mut v, .Editor(c)) }
+                        button(mut v, p, "restore", "Restore defaults", .Pref(.Reset))
+                    }
+                    2 => draw_sounds(s, mut v)
+                    _ => draw_capture_prefs(s, mut v)
+                }
             }
         }
     }
