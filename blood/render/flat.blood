@@ -35,17 +35,21 @@ priv fn draw_screen(mut layer: gfx.Pixmap, screen: gfx.Pixmap, f: Flat, mask: Op
     gfx.blit_scaled(mut layer, screen, rect, (sx, sy), (rect.x - f.px.0 * sx, rect.y - f.px.1 * sy), mask, opaque)
 }
 
-priv fn flat_base(mut slot: Option<FlatBase>, r: Renderer, app: cue.Appearance, size: (u32, u32), f: Flat,
-    ring: [gfx.R]) -> bool needs { std.sys.Fs } {
-    if slot is .Some(old) {
-        if old.pixels.w == size.0 && old.pixels.h == size.1 && old.dev == f.dev && old.radius == f.radius
-            && old.background == app.background && old.shadow == app.shadow { return true }
+priv fn flat_base(mut slot: Option<Shared<FlatBase>>, r: Renderer, app: cue.Appearance, size: (u32, u32), f: Flat,
+    ring: [gfx.R]) -> Option<Shared<FlatBase>> needs { std.sys.Fs } {
+    if slot is .Some(entry) {
+        let hit = entry.with { old =>
+            old.pixels.w == size.0 && old.pixels.h == size.1 && old.dev == f.dev && old.radius == f.radius
+                && old.background == app.background && old.shadow == app.shadow
+        }
+        if hit { return .Some(entry.share()) }
     }
-    let .Some(pixels) = backdrop(r, app, size) else { return false }
-    let .Some(mask) = gfx.rounded_mask(size.0, size.1, f.dev, f.radius) else { return false }
+    let pixels = backdrop(r, app, size)?
+    let mask = gfx.rounded_mask(size.0, size.1, f.dev, f.radius)?
     draw_shadow(mut pixels, app.shadow, f, ring)
-    slot = .Some(FlatBase { dev: f.dev, radius: f.radius, background: app.background.clone(), shadow: app.shadow, pixels, mask })
-    true
+    let base = Shared.new(FlatBase { dev: f.dev, radius: f.radius, background: app.background.clone(), shadow: app.shadow, pixels, mask })
+    if std.mem.replace(mut slot, .Some(base.share())) is .Some(old) { Shared.release(move old) }
+    .Some(base)
 }
 
 priv fn draw_surround(r: Renderer, mut layer: gfx.Pixmap, app: cue.Appearance, f: Flat,

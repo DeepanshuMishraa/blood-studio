@@ -1,6 +1,6 @@
 namespace preview
 
-priv fn check_fetch(path: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { media.MediaError, PreviewError } {
+priv fn check_fetch(path: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { media.MediaError, PreviewError } {
     let info = media.probe(path)?
     let source = cue.Source { kind: .Recording, width: info.width, height: info.height, fps: info.fps,
         duration: info.duration, has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false,

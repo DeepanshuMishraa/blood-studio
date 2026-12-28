@@ -59,3 +59,62 @@ priv fn cached_rig(mut rigs: Vec<CachedRig>, assets: str, kind: device.Kind) -> 
     rigs.push_linear(CachedRig { kind, rig: rig.share() })
     .Some(rig)
 }
+
+@derive(Copy, Eq)
+priv struct ShotKey {
+    kind: device.Kind
+    fold: u32
+    tilt: [u32; 3]
+    frame: [u32; 4]
+    canvas: (u32, u32)
+    shadow: [u32; 4]
+}
+
+priv struct CachedShot { key: ShotKey, shot: device.Shot }
+
+priv fn cached_shot(r: Renderer, key: ShotKey) -> Option<Shared<CachedShot>> {
+    Shared.with_mutex(r.shot) { mut slot =>
+        if slot is .Some(last) {
+            if last.with({ entry => entry.key == key }) { return .Some(last.share()) }
+        }
+        .None
+    }
+}
+
+priv fn render_shot(r: Renderer, kind: device.Kind, rig: device.Rig, m: Mockup, size: (u32, u32),
+    tilt: cue.Rotation3d, shadow: cue.Shadow) -> Option<Shared<CachedShot>> needs { std.tasks.Tasks } {
+    let (w, h) = (size.0.to_f32(), size.1.to_f32())
+    let spec: Option<device.ShadowSpec> = if shadow.opacity > 0.0 {
+        .Some(device.ShadowSpec {
+            opacity: shadow.opacity / 100.0, blur: (shadow.blur / 100.0 * w.min(h) * 0.05).max(0.0),
+            offset: shadow_offset(shadow, w, h),
+        })
+    } else { .None }
+    let d = m.dev
+    let key = ShotKey {
+        kind, fold: m.fold.to_bits(), canvas: size,
+        tilt: [tilt.x.to_bits(), tilt.y.to_bits(), tilt.z.to_bits()],
+        frame: [d.x.to_bits(), d.y.to_bits(), d.w.to_bits(), d.h.to_bits()],
+        shadow: if spec is .Some(s) {
+            [s.opacity.to_bits(), s.blur.to_bits(), s.offset.0.to_bits(), s.offset.1.to_bits()]
+        } else { [0; 4] },
+    }
+    if cached_shot(r, key) is .Some(hit) { return .Some(hit) }
+    let v = device.View {
+        canvas: size, frame: (d.x, d.y, d.w, d.h), bounds: m.bounds, tilt: (tilt.x, tilt.y, tilt.z),
+    }
+    let shot = device.Shot.render(rig, m.fold, v, spec)?
+    let result = Shared.new(CachedShot { key, shot })
+    Shared.with_mutex(r.shot) { mut slot =>
+        if std.mem.replace(mut slot, .Some(result.share())) is .Some(old) { Shared.release(move old) }
+    }
+    .Some(result)
+}
+
+priv fn draw_mockup(r: Renderer, mut canvas: gfx.Pixmap, model: cue.Device, rig: device.Rig, m: Mockup,
+    screen: gfx.Pixmap, tilt: cue.Rotation3d, shadow: cue.Shadow) needs { std.tasks.Tasks } {
+    let .Some(result) = render_shot(r, device.Kind.of(model), rig, m, (canvas.w, canvas.h), tilt, shadow) else { return }
+    defer Shared.release(move result)
+    let crop = device.Crop { x: m.px.0, y: m.px.1, w: m.px.2, h: m.px.3 }
+    result.with { entry => entry.shot.composite(mut canvas, .Some(screen), crop) }
+}

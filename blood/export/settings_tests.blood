@@ -1,0 +1,78 @@
+namespace export
+
+priv fn project(kind: cue.SourceKind) -> cue.Project {
+    cue.Project.new("test", cue.Source { kind, width: 10, height: 10, fps: 30.0, duration: 1.0, points_w: 10.0, points_h: 10.0,
+        has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false })
+}
+
+test "frame window limits large exports and always allows progress" {
+    let full = (1920u32, 1080u32)
+    let uhd = (3840u32, 2160u32)
+    let small = frame_window(full, full, 10, false)
+    let large = frame_window(uhd, uhd, 10, false)
+    assert small >= 10 && small <= 20 && large < small
+    assert frame_window(uhd, uhd, 10, true) < large
+    assert frame_window((std.u32.MAX, std.u32.MAX), uhd, 8, true) == 1
+}
+
+test "output size follows aspect and scale" {
+    let p = project(.Screenshot)
+    assert output_size(p, 1.0) == (1920, 1080)
+    p.appearance.aspect = cue.AspectRatio { w: 1080, h: 1350 }
+    assert output_size(p, 0.5) == (540, 674)
+}
+
+test "a paired frame exports at full resolution" {
+    let p = project(.Screenshot)
+    p.pair = .Some(cue.Pair.new("other"))
+    p.appearance.aspect = cue.Arrangement.suggested_aspect(.Side)
+    assert output_size(p, 1.0) == (1920, 1080)
+    assert output_size(p, 2.0) == (3840, 2160)
+    p.appearance.aspect = cue.AspectRatio { w: 16, h: 9 }
+    assert output_size(p, 1.0) == (1920, 1080)
+    p.appearance.aspect = cue.Arrangement.suggested_aspect(.Stack)
+    assert output_size(p, 1.0) == (1080, 1920)
+}
+
+test "still decode keeps the source shape" {
+    assert still_decode_size((1206, 2622), (1280, 800)) == (368, 800)
+    assert still_decode_size((2940, 1912), (1280, 800)) == (1230, 800)
+    assert still_decode_size((640, 400), (1280, 800)) == (640, 400)
+}
+
+test "resolution sets the short side" {
+    let p = project(.Recording)
+    assert output_size(p, Resolution.P480.scale(p)) == (852, 480)
+    assert output_size(p, Resolution.P720.scale(p)) == (1280, 720)
+    assert output_size(p, Resolution.P1080.scale(p)) == (1920, 1080)
+    p.appearance.aspect = cue.AspectRatio { w: 1080, h: 1920 }
+    assert output_size(p, Resolution.P2160.scale(p)) == (2160, 3840)
+}
+
+test "decode width follows the strongest zoom" {
+    let p = project(.Recording)
+    p.source.width = 2880
+    p.source.height = 1620
+    p.zoom.mode = .None
+    assert decode_width(p, (1280, 720)) == 1344
+    p.zoom.mode = .Manual
+    p.zoom.blocks = [cue.ZoomBlock.new(1.0, 2.0, 2.0, .None)]
+    assert decode_width(p, (1280, 720)) == 2688
+    let k = p.zoom.blocks[0].start_keyframe()
+    k.scale = 4.0
+    p.zoom.blocks[0].to = .Some(k)
+    assert decode_width(p, (1280, 720)) == 2816
+    p.zoom.blocks[0].to = .None
+    assert decode_width(p, (1920, 1080)) == 2880
+    p.zoom.blocks[0].scale = 4.0
+    assert decode_width(p, (1280, 720)) == 2816
+    p.zoom.blocks[0].disabled = true
+    assert decode_width(p, (1280, 720)) == 1344
+}
+
+test "smaller frames mean smaller estimates" {
+    let base = VideoSettings {}
+    assert base.estimated_bytes((1280, 720), 10.0) < base.estimated_bytes((1920, 1080), 10.0)
+    assert base.estimated_bytes((1920, 1080), 0.0) == 0
+    assert VideoSettings { format: .Gif }.effective_fps() == 20
+}

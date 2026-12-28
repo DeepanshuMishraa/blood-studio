@@ -1,0 +1,227 @@
+namespace gfx
+
+@derive(Copy, Eq)
+pub enum LineCap { Butt, Round }
+@derive(Copy, Eq)
+pub enum LineJoin { Miter, Round }
+
+@derive(Copy)
+pub struct Stroke {
+    pub width: f32 = 1.0
+    pub line_cap: LineCap = LineCap.Butt
+    pub line_join: LineJoin = LineJoin.Miter
+    pub miter_limit: f32 = 4.0
+}
+
+pub fn Stroke.default() -> Stroke { Stroke {} }
+
+priv fn minus(a: Point, b: Point) -> Point { Point.from_xy(a.x - b.x, a.y - b.y) }
+priv fn plus(a: Point, b: Point) -> Point { Point.from_xy(a.x + b.x, a.y + b.y) }
+priv fn times(p: Point, scale: f32) -> Point { Point.from_xy(p.x * scale, p.y * scale) }
+priv fn cross(a: Point, b: Point) -> f32 { a.x * b.y - a.y * b.x }
+priv fn inner(a: Point, b: Point) -> f32 { a.x * b.x + a.y * b.y }
+priv fn normal(dir: Point) -> Point { Point.from_xy(dir.y, -dir.x) }
+priv fn unit(p: Point) -> Point {
+    let d = inner(p, p).sqrt()
+    if d > 0.0 { times(p, 1.0 / d) } else { Point.from_xy(1.0, 0.0) }
+}
+
+priv fn curve_ray(c: Curve, t: f32, radius: f32) -> (Point, Point) {
+    let u = 1.0 - t
+    let ab = plus(times(c.a, u), times(c.b, t))
+    let cd = plus(times(c.c, u), times(c.d, t))
+    let p = ab
+    let q = cd
+    if c.cubic {
+        let bc = plus(times(c.b, u), times(c.c, t))
+        p = plus(times(ab, u), times(bc, t))
+        q = plus(times(bc, u), times(cd, t))
+    }
+    let dir = unit(minus(q, p))
+    let center = plus(times(p, u), times(q, t))
+    (plus(center, times(normal(dir), radius)), dir)
+}
+
+/// Approximate a parallel curve by a quadratic through its offset end
+/// tangents. Split when the projected midpoint misses by over a quarter pixel.
+priv fn parallel_curve(mut side: Vec<Point>, c: Curve, radius: f32, lo: f32, hi: f32) {
+    let (a, ta) = curve_ray(c, lo, radius)
+    let (b, tb) = curve_ray(c, hi, radius)
+    let middle = (lo + hi) * 0.5
+    let (m, tm) = curve_ray(c, middle, radius)
+    let det = cross(ta, tb)
+    if det.abs() > 0.000001 {
+        let distance = cross(minus(b, a), tb) / det
+        let control = plus(a, times(ta, distance))
+        let mid = mid_point(mid_point(a, control), mid_point(control, b))
+        let error = minus(m, mid)
+        if distance >= 0.0 && (inner(error, error) <= 0.0625 || cross(error, tm).abs() <= 0.24) {
+            flatten(mut side, control, control, b, false)
+            return
+        }
+    }
+    let error = minus(m, mid_point(a, b))
+    if hi - lo <= 0.0009765625 || inner(error, error) <= 0.0625 {
+        side.push(b)
+        return
+    }
+    parallel_curve(mut side, c, radius, lo, middle)
+    parallel_curve(mut side, c, radius, middle, hi)
+}
+
+priv fn round_arc(mut points: Vec<Point>, pivot: Point, first: Point, last: Point, sweep: f32) {
+    let radius = inner(first, first).sqrt()
+    let a = first.y.atan2(first.x)
+    let n = std.num.clamp((sweep.abs() * (radius * 2.0).sqrt()).ceil().to_u64(), 2, 128)
+    for i in 1..n {
+        let angle = a + sweep * i.to_f32() / n.to_f32()
+        points.push(Point.from_xy(pivot.x + radius * angle.cos(), pivot.y + radius * angle.sin()))
+    }
+    points.push(plus(pivot, last))
+}
+
+priv fn join_side(mut points: Vec<Point>, pivot: Point, before: Point, after: Point, radius: f32, stroke: Stroke) {
+    let n = times(normal(before), radius)
+    let m = times(normal(after), radius)
+    let cosine = inner(before, after).clamp(-1.0, 1.0)
+    if cosine > 0.99975586 { return }
+    let sine = cross(before, after)
+    if sine * radius < 0.0 {
+        points.push(pivot)
+        points.push(plus(pivot, m))
+    } else if stroke.line_join is .Round {
+        let sweep = if cosine < -0.99975586 { if radius > 0.0 { QUARTER * 2.0 } else { -QUARTER * 2.0 } }
+            else { sine.atan2(cosine) }
+        round_arc(mut points, pivot, n, m, sweep)
+    } else {
+        if (1.0 + cosine) * stroke.miter_limit * stroke.miter_limit >= 2.0 {
+            points.push(plus(pivot, times(plus(n, m), 1.0 / (1.0 + cosine))))
+        }
+        points.push(plus(pivot, m))
+    }
+}
+
+priv fn offset_side(c: Contour, radius: f32, stroke: Stroke) -> Vec<Point> {
+    let side: Vec<Point> = []
+    let first = Point.from_xy(0.0, 0.0)
+    let prev = first
+    let i: u64 = 0
+    let curve_index: u64 = 0
+    let n = c.points.len()
+    let end = if c.closed { n } else { n - 1 }
+    while i < end {
+        let p = c.points[i]
+        let next = c.points[(i + 1) % n]
+        let curved = curve_index < c.curves.len() && c.curves[curve_index].start == i
+        if !curved && p == next { i += 1; continue }
+        let dir = if curved { curve_ray(c.curves[curve_index], 0.0, radius).1 } else { unit(minus(next, p)) }
+        if side.is_empty() {
+            side.push(plus(p, times(normal(dir), radius)))
+            first = dir
+        } else { join_side(mut side, p, prev, dir, radius, stroke) }
+        if curved {
+            let curve = c.curves[curve_index]
+            parallel_curve(mut side, curve, radius, 0.0, 1.0)
+            prev = curve_ray(curve, 1.0, radius).1
+            i = curve.end
+            curve_index += 1
+        } else {
+            side.push(plus(next, times(normal(dir), radius)))
+            prev = dir
+            i += 1
+        }
+    }
+    if c.closed && !side.is_empty() { join_side(mut side, c.points[0], prev, first, radius, stroke) }
+    side
+}
+
+priv fn stroked(path: Path, stroke: Stroke) -> Path {
+    let contours: Vec<Contour> = []
+    let radius = stroke.width * 0.5
+    for c in path.contours {
+        let outside = offset_side(c, radius, stroke)
+        let inside = offset_side(c, -radius, stroke)
+        if outside.is_empty() || inside.is_empty() {
+            if stroke.line_cap is .Round {
+                let center = c.points[0]
+                if PathBuilder.from_circle(center.x, center.y, radius) is .Some(dot) {
+                    contours.append_move(dot.contours)
+                }
+            }
+            continue
+        }
+        inside.reverse()
+        if c.closed {
+            contours.push(Contour { points: outside, closed: true })
+            contours.push(Contour { points: inside, closed: true })
+        } else {
+            if stroke.line_cap is .Round {
+                let end = c.points[c.points.len() - 1]
+                let n = minus(outside[outside.len() - 1], end)
+                round_arc(mut outside, end, n, times(n, -1.0), 2.0 * QUARTER)
+            }
+            outside.append_move(move inside)
+            if stroke.line_cap is .Round {
+                let start = c.points[0]
+                let n = minus(outside[outside.len() - 1], start)
+                round_arc(mut outside, start, n, times(n, -1.0), 2.0 * QUARTER)
+            }
+            contours.push(Contour { points: outside, closed: true })
+        }
+    }
+    Path { contours }
+}
+
+priv fn hair_pixel(mut pm: Pixmap, paint: Paint, mask: Option<view Mask>, inv: Transform,
+    x: i64, y: i64, alpha: f32) {
+    if x < 0 || y < 0 || x >= pm.w.to_i64() || y >= pm.h.to_i64() || alpha <= 0.0 { return }
+    paint_span(mut pm, paint, inv, mask, y.to_u64(), x.to_u64(), x.to_u64() + 1, alpha)
+}
+
+priv fn hair_line(mut pm: Pixmap, paint: Paint, mask: Option<view Mask>, inv: Transform,
+    a: Point, b: Point, opacity: f32) {
+    let horizontal = (b.x - a.x).abs() > (b.y - a.y).abs()
+    let p = if horizontal { a } else { Point.from_xy(a.y, a.x) }
+    let q = if horizontal { b } else { Point.from_xy(b.y, b.x) }
+    let lo = if p.x < q.x { p } else { q }
+    let hi = if p.x < q.x { q } else { p }
+    if hi.x <= lo.x { return }
+    let slope = (hi.y - lo.y) / (hi.x - lo.x)
+    let limit = if horizontal { pm.w } else { pm.h }
+    let (start, end) = span(lo.x, hi.x - lo.x, limit)
+    for i in start..end {
+        let y = lo.y + slope * (i.to_f32() + 0.5 - lo.x) + 0.5
+        let iy = y.floor().to_i32().to_i64()
+        let f = y - y.floor()
+        let amount = opacity * coverage(i, lo.x, hi.x)
+        if horizontal {
+            hair_pixel(mut pm, paint, mask, inv, i.to_i64(), iy - 1, amount * (1.0 - f))
+            hair_pixel(mut pm, paint, mask, inv, i.to_i64(), iy, amount * f)
+        } else {
+            hair_pixel(mut pm, paint, mask, inv, iy - 1, i.to_i64(), amount * (1.0 - f))
+            hair_pixel(mut pm, paint, mask, inv, iy, i.to_i64(), amount * f)
+        }
+    }
+}
+
+pub fn Pixmap.stroke_path(mut pm: Pixmap, path: Path, paint: Paint, stroke: Stroke, transform: Transform, mask: Option<view Mask>) {
+    if stroke.width < 0.0 || !stroke.width.is_finite() { return }
+    if mask is .Some(m) && (m.w != pm.w || m.h != pm.h) { return }
+    let scale = transform.sx.hypot(transform.ky).max(transform.kx.hypot(transform.sy))
+    let width = scale * stroke.width
+    if width == 0.0 || (paint.anti_alias && width <= 1.0) {
+        let .Some(inv) = transform.invert() else { return }
+        let opacity = if width == 0.0 { 1.0 } else { width }
+        for c in path.contours {
+            let n = c.points.len()
+            let stop = if c.closed { n } else { n - 1 }
+            for i in 0..stop {
+                let a = c.points[i]
+                let b = c.points[(i + 1) % n]
+                hair_line(mut pm, paint, mask, inv, transform.map(a.x, a.y), transform.map(b.x, b.y), opacity)
+            }
+        }
+    } else {
+        pm.fill_path(stroked(path, stroke), paint, .Winding, transform, mask)
+    }
+}

@@ -1,0 +1,130 @@
+namespace export
+
+pub const MUSIC_EXTENSIONS: [str; 7] = ["mp3", "m4a", "aac", "wav", "aiff", "flac", "ogg"]
+
+pub fn music_source(dir: str, p: cue.Project) -> Option<str> needs { std.sys.Fs } fails { ExportError } {
+    if p.audio.music_active() && p.audio.music is .Some(m) {
+        let path = core.music_file(dir, m.file)
+        if (std.sys.Fs.exists(path) ?? false) { return .Some(path) }
+        fail ExportError.MusicMissing(m.file.clone())
+    }
+    .None
+}
+
+pub fn import_music(dir: str, from: str) -> str needs { std.sys.Fs } fails { ExportError } {
+    let ext = std.text.ascii_lower_str(std.path.extension(from) ?? "")
+    let supported = false
+    for s in MUSIC_EXTENSIONS { if s == ext { supported = true } }
+    if !supported {
+        fail ExportError.MusicImport("$from is not an audio file Blood Studio can use. Choose an MP3, M4A, AAC, WAV, AIFF, FLAC or OGG file.")
+    }
+    let (_, seed) = std.sys.Fs.temp_seed(from)
+    let id = ""
+    std.text.push_hex_u64(mut id, seed & 0xffffffff, 8)
+    let name = "music-$id.$ext"
+    let dest = core.music_file(dir, name)
+    if std.sys.Fs.exists(dest) ?? true { fail ExportError.Io(std.sys.io(.Exists, dest)) }
+    let _ = std.sys.Fs.copy_file(from, dest) catch { e => fail ExportError.MusicImport("Could not copy $from into the project ($e). The project is unchanged; check the file can be read and try again.") }
+    name
+}
+
+pub fn click_sound_files(sound: cue.ClickSound) -> (str, str) {
+    match sound {
+        .Mx => ("mx-master-4-press.wav", "mx-master-4-release.wav")
+        .Magic => ("magic-press.wav", "magic-release.wav")
+        .Plain => ("trackpad-press.wav", "trackpad-release.wav")
+    }
+}
+
+priv fn decode_sound(assets: gfx.Resources, name: str) -> Vec<f32> needs { std.sys.Process } fails { ExportError } {
+    let cmd = media.command("ffmpeg", ["-v", "error", "-i", assets.path("sounds/$name"), "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])
+    let out = std.sys.run_bytes(cmd, 16777216) catch { e => fail ExportError.Media(.Spawn { tool: "ffmpeg", source: e }) }
+    if out.status != .Code(0) || out.stdout.is_empty() || out.truncated {
+        fail ExportError.Encoder("Could not decode the click sound $name. Check the app's sound files or turn off click sounds.")
+    }
+    Vec.from_fn(out.stdout.len() / 4) { i => std.f32.from_bits(std.bytes.load_u32_le(out.stdout, i * 4)) }
+}
+
+priv const BLOCK: u64 = 8192
+
+@derive(Copy)
+priv struct SoundPiece {
+    block: u64
+    offset: u64
+    clip: u64
+    start: u64
+    len: u64
+}
+
+priv fn add_sound(mut pieces: Vec<SoundPiece>, index: u64, position: u64, samples: u64, len: u64) {
+    let start = 0u64
+    while start < samples && start + position < len {
+        let at = position + start
+        let offset = at % BLOCK
+        let count = std.num.min(samples - start, std.num.min(BLOCK - offset, len - at))
+        pieces.push(SoundPiece { block: at - offset, offset, clip: index, start, len: count })
+        start += count
+    }
+}
+
+priv fn mix_clicks(out: std.os.Fd, len: u64, gain: f32, sounds: Vec<Vec<f32>>, move pieces: Vec<SoundPiece>, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { ExportError } {
+    pieces.sort_by_key { p => p.block }
+    std.sys.Fs.truncate(out, len * 4) catch { e => fail ExportError.Io(e) }
+    let bytes = std.bytes.Bytes.with_capacity(BLOCK * 4)
+    let mixed = Vec.filled(BLOCK, 0.0f32)
+    let i = 0u64
+    while i < pieces.len() {
+        if cancel.load(.Relaxed) { fail ExportError.Cancelled }
+        let block = pieces[i].block
+        for sample in mut mixed { sample = 0.0 }
+        while i < pieces.len() && pieces[i].block == block {
+            let p = pieces[i]
+            for j in 0..p.len { mixed[p.offset + j] += sounds[p.clip][p.start + j] * gain }
+            i += 1
+        }
+        bytes.clear()
+        for j in 0..std.num.min(BLOCK, len - block) { bytes.push_u32_le(mixed[j].clamp(-1.0, 1.0).to_bits()) }
+        let _ = std.sys.Fs.write_at(out, block * 4, bytes.view_of()) catch { e => fail ExportError.Io(e) }
+    }
+}
+
+pub fn build_click_track(assets: gfx.Resources, p: cue.Project, track: cue.CursorTrack, tone: cue.ClickTone, path: str, cancel: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Fs } fails { ExportError } {
+    let (a, b) = click_sound_files(tone.sound)
+    let sounds: Vec<Vec<f32>> = [decode_sound(assets, a)?, decode_sound(assets, b)?]
+    let lookup = p.out_times()
+    let len = (p.out_duration() * 48000.0).to_u64() * 2 + 2
+    let pieces: Vec<SoundPiece> = []
+    for event in track.clicks {
+        if lookup.at(p, event.t) is .Some(t) { add_sound(mut pieces, 0, (t * 48000.0).to_u64() * 2, sounds[0].len(), len) }
+    }
+    for event in track.releases {
+        if lookup.at(p, event.t) is .Some(t) { add_sound(mut pieces, 1, (t * 48000.0).to_u64() * 2, sounds[1].len(), len) }
+    }
+    let fd = std.sys.Fs.open(path, .CreateNew) catch { e => fail ExportError.Io(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    mix_clicks(fd, len, (tone.volume / 100.0).clamp(0.0, 1.0), sounds, move pieces, cancel)?
+}
+
+test "click track mixes overlaps across blocks and leaves gaps silent" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let path = beside(std.path.join(std.sys.temp_dir(), "test"), "test.raw")
+        let out = std.sys.Fs.open(path, .CreateNew)?
+        let sounds: Vec<Vec<f32>> = [[0.5, -0.25, 0.75, -0.5], [0.75, -0.75, 0.1, 0.2], [0.5, -0.5, 1.0, 1.0], [1.0, 1.0]]
+        let at: Vec<u64> = [8190, 8192, 40000, 50000]
+        let pieces: Vec<SoundPiece> = []
+        for i in 0..4 { add_sound(mut pieces, i, at[i], sounds[i].len(), 40002) }
+        let result = try mix_clicks(out, 40002, 1.0, sounds, move pieces, std.sync.Atomic.new(false))
+        std.sys.Fs.close_quiet(move out)
+        assert result is .Ok
+        let bytes = std.sys.Fs.read(path)?
+        std.sys.Fs.remove(path)?
+        assert bytes.len() == 40002 * 4
+        let expected: Vec<f32> = [0.5, -0.25, 1.0, -1.0, 0.1, 0.2, 0.5, -0.5]
+        for i in 0..40002 {
+            let v = std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))
+            if i >= 8190 && i < 8196 { assert v == expected[i - 8190] }
+            else if i >= 40000 { assert v == expected[i - 39994] }
+            else { assert v == 0.0 }
+        }
+    }
+}

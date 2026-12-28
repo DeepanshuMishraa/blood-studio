@@ -96,12 +96,61 @@ priv fn over_fixed(mut d: [u8], at: u64, src: simd<i32, 4>, alpha: i32) {
     put_pixel(mut d, at, (s + dst).min(std.simd.i32x4.splat(255)))
 }
 
+/// Multiply two channels in the low bytes of separate halfwords and round
+/// the results by 255 without allowing a carry across channels.
+@inline @overflow(wrap)
+priv fn attenuate(channels: simd<u32, 8>, inv: simd<u32, 8>) -> simd<u32, 8> {
+    let low = std.simd.u32x8.splat(0x00ff00ff)
+    let shift = std.simd.u32x8.splat(8)
+    let t = (channels & low) * inv + std.simd.u32x8.splat(0x00800080)
+    ((t + ((t >> shift) & low)) >> shift) & low
+}
+
+@overflow(wrap)
+priv fn translated(mut dst: Pixmap, src: Pixmap, tx: f32, ty: f32) {
+    let (x0, x1) = span(tx, src.w.to_f32(), dst.w)
+    let (y0, y1) = span(ty, src.h.to_f32(), dst.h)
+    if x0 >= x1 || y0 >= y1 { return }
+    let sx = (-tx).to_u64()
+    let sy = (-ty).to_u64()
+    let width = (x1 - x0) * 4
+    let d = dst.px.view_of_mut()
+    let shift = std.simd.u32x8.splat(8)
+    let full = std.simd.u32x8.splat(255)
+    for y in y0..y1 {
+        let from = ((sy + y - y0) * src.w.to_u64() + sx) * 4
+        let to = (y * dst.w.to_u64() + x0) * 4
+        let x: u64 = 0
+        while x + 32 <= width {
+            let s = std.simd.u32x8.load(src.px, from + x)
+            let alpha = s >> std.simd.u32x8.splat(24)
+            if !(alpha == full).all() {
+                if (alpha == std.simd.u32x8.splat(0)).all() { x += 32; continue }
+                let bg = std.simd.u32x8.load(d, to + x)
+                let inv = full - alpha
+                s += attenuate(bg, inv) | (attenuate(bg >> shift, inv) << shift)
+            }
+            s.store(mut d, to + x)
+            x += 32
+        }
+        while x < width {
+            over_fixed(mut d, to + x, image.expand4(src.px, from + x), 256)
+            x += 4
+        }
+    }
+}
+
 /// The optional integral interior is known opaque at both the source and clip.
 @overflow(wrap)
 pub fn blit_scaled(mut dst: Pixmap, src: Pixmap, rect: R, scale: (f32, f32), offset: (f32, f32),
     mask: Option<view Mask>, opaque: Option<R>) {
     if mask is .Some(m) && (m.w != dst.w || m.h != dst.h) { return }
     if !(scale.0 > 0.0 && scale.1 > 0.0) { return }
+    if mask is .None && scale == (1.0, 1.0) && offset.0.fract() == 0.0 && offset.1.fract() == 0.0
+        && rect == R.new(offset.0, offset.1, src.w.to_f32(), src.h.to_f32()) {
+        translated(mut dst, src, offset.0, offset.1)
+        return
+    }
     let (x0, x1) = span(rect.x, rect.w, dst.w)
     let (y0, y1) = span(rect.y, rect.h, dst.h)
     if x0 >= x1 || y0 >= y1 { return }
@@ -196,6 +245,10 @@ pub fn Pixmap.fill_pattern(mut dst: Pixmap, rect: R, src: Pixmap, paint: PixmapP
 pub fn Pixmap.draw_pixmap(mut dst: Pixmap, x: i32, y: i32, src: Pixmap, paint: PixmapPaint,
     transform: Transform, mask: Option<view Mask>) {
     let t = transform.pre_translate(x.to_f32(), y.to_f32())
+    if mask is .None && paint.opacity >= 1.0 && t == Transform.from_translate(t.tx.round(), t.ty.round()) {
+        translated(mut dst, src, t.tx, t.ty)
+        return
+    }
     let a = t.map(0.0, 0.0)
     let b = t.map(src.w.to_f32(), 0.0)
     let c = t.map(src.w.to_f32(), src.h.to_f32())
