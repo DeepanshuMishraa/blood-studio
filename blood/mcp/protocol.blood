@@ -36,12 +36,24 @@ priv fn result(id: str, body: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}"
 }
 
+priv fn local_header(req: http.Request, name: str, optional: bool) -> bool {
+    let lines = req.head.headers
+    let span = http.header_in(req.rx.view_of(), lines, name) ?? return optional
+    let start = span.off.to_u64()
+    let end = start + span.len.to_u64()
+    let value = std.bytes.to_str(req.rx.view_range(start, end)) ?? return false
+    if !loopback_authority(value) { return false }
+    let limit = lines.off.to_u64() + lines.len.to_u64()
+    let rest = std.bytes.Span { off: end.to_u32(), len: (limit - end).to_u32() }
+    (try http.header_in(req.rx.view_of(), rest, name)).is_err()
+}
+
 priv fn denied(req: http.Request) -> Option<http.Response> {
-    if !loopback_authority(req.header("host") ?? "") {
+    if !local_header(req, "host", false) {
         return .Some(plain(403, "MCP only accepts a loopback Host."))
     }
-    if req.header("origin") is .Some(origin) {
-        if !loopback_authority(origin) { return .Some(plain(403, "MCP rejects a non-loopback Origin.")) }
+    if !local_header(req, "origin", true) {
+        return .Some(plain(403, "MCP rejects a non-loopback Origin."))
     }
     .None
 }
@@ -54,10 +66,10 @@ priv fn string(value: std.json.Value, name: str) -> str { field(value, name).as_
 
 priv fn info(version: str) -> str {
     let chosen = if supported(version) && version != LATEST { version.clone() } else { LEGACY }
-    "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
+    "{\"protocolVersion\":\"$chosen\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Blood Studio\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
 }
 
-priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
+priv fn rpc_response(id: str, method: str, params: std.json.Value, port: u16, current: bool) -> str needs { Bridge } {
     let unknown = rpc_error(id, -32601, method)
     let extra = if current { "\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"," } else { "" }
     let body = match method {
@@ -70,7 +82,7 @@ priv fn dispatch(id: str, method: str, params: std.json.Value, port: u16, curren
             let output = call(name, input, port)
             if current { "{\"resultType\":\"complete\",${output[1..output.len()]}" } else { output }
         },
-        "server/discover" if current => "{\"resultType\":\"complete\",\"supportedVersions\":$VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"serverInfo\":{\"name\":\"rmcp\",\"version\":\"3.9.0\"}}",
+        "server/discover" if current => "{\"resultType\":\"complete\",\"supportedVersions\":$VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"serverInfo\":{\"name\":\"Blood Studio\",\"version\":\"$VERSION\"}}",
         "ping" if !current => "{}",
         "resources/list" => "{$extra\"resources\":[]}",
         "resources/templates/list" => "{$extra\"resourceTemplates\":[]}",
@@ -108,7 +120,7 @@ priv fn current_request(req: http.Request, id: str, method: str, params: std.jso
             return current_error(id, -32020, "Mcp-Name header `$named` does not match body name `$name`")
         }
     }
-    let answer = dispatch(id, method, params, port, true)
+    let answer = rpc_response(id, method, params, port, true)
     if answer.contains("\"error\":{\"code\":-32601") {
         return plain(404, answer).with_content_type("application/json")
     }
@@ -201,7 +213,7 @@ priv fn Sessions.handle(mut state: Sessions, req: http.Request, port: u16) -> ht
     let n = state.active[i].next
     state.active[i].next += 1
     state.active[i].touched = now
-    let answer = dispatch(id, method, params, port, false)
+    let answer = rpc_response(id, method, params, port, false)
     .Reply(event("data: \nid: 0/$n\nretry: 3000\n\ndata: $answer\nid: 1/$n\n\n"))
 }
 

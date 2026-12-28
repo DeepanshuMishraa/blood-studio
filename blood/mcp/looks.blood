@@ -1,0 +1,190 @@
+namespace mcp
+
+priv fn rgb(s: str) -> cue.Rgb fails { Error } {
+    cue.Rgb.parse(s) ?? fail error("Invalid colour `$s`. Use #RRGGBB.")
+}
+
+priv fn color(v: std.json.Value) -> cue.Rgb fails { Error } {
+    rgb(field(v, "color").as_str() ?? "#ffffff")?
+}
+
+priv fn from_json<T: std.Json>(v: std.json.Value, prefix: str) -> T fails { Error } {
+    std.json.decode<T>(v.encode()) catch {
+        std.json.Bad { expected, .. } => fail error("$prefix: expected $expected")
+    }
+}
+
+priv fn fill(v: std.json.Value) -> cue.Fill fails { Error } {
+    if none(v) { return .None }
+    if v.as_str() is .Some(s) { return .Color(rgb(s)?) }
+    if field(v, "color").as_str() is .Some(s) { return .Color(rgb(s)?) }
+    let g = field(v, "gradient")
+    if g.is_object() {
+        let from = rgb(field(g, "from").as_str() ?? "#000000")?
+        let to = rgb(field(g, "to").as_str() ?? "#ffffff")?
+        return .Gradient { from, to }
+    }
+    if field(v, "wallpaper").as_u64() is .Some(i) { return .Wallpaper(i) }
+    if field(v, "image").as_str() is .Some(path) { return .Image(path) }
+    from_json<cue.Fill>(v, "Invalid fill")?
+}
+
+priv fn device(v: std.json.Value) -> Option<cue.Device> fails { Error } {
+    if none(v) { return .None }
+    let .Some(s) = v.as_str() else { return .Some(from_json<cue.Device>(v, "Invalid device")?) }
+    match std.text.ascii_lower_str(s).replace("-", "").replace("_", "") {
+        "iphone18promax" => .Some(.IPhone18ProMax),
+        "galaxys26ultra" => .Some(.GalaxyS26Ultra),
+        "iphoneduo" => .Some(.IPhoneDuo(.Open)),
+        "iphoneduofolded" => .Some(.IPhoneDuo(.Folded)),
+        "macbookpro14m4" | "macbookpro14inchm4" | "macbookpro14m4open" => .Some(.MacBookPro14M4(.Open)),
+        "macbookpro14m4closed" | "macbookpro14inchm4closed" => .Some(.MacBookPro14M4(.Closed)),
+        _ => fail error("Unknown device `$s`. Use iphone-18-pro-max, galaxy-s26-ultra, iphone-duo, iphone-duo-folded, macbook-pro-14-m4, macbook-pro-14-m4-closed or none.")
+    }
+}
+
+priv fn appearance_set(mut a: cue.Appearance, args: std.json.Value) fails { Error } {
+    if supplied(args, "fill") { a.background.fill = fill(field(args, "fill"))? }
+    a.background.padding = number(args, "padding", a.background.padding)
+    a.background.blur = number(args, "blur", a.background.blur)
+    a.background.noise = number(args, "noise", a.background.noise)
+    a.border.radius = number(args, "radius", a.border.radius)
+    if field(args, "border_color").as_str() is .Some(s) { a.border.color = rgb(s)? }
+    a.border.thickness = number(args, "border_thickness", a.border.thickness)
+    a.shadow.opacity = number(args, "shadow_opacity", a.shadow.opacity)
+    a.shadow.blur = number(args, "shadow_blur", a.shadow.blur)
+    if supplied(args, "shadow_offset") { a.shadow.offset = vector(field(args, "shadow_offset")) }
+    if supplied(args, "aspect") {
+        let size = field(args, "aspect")
+        a.aspect.w = (item(size, 0).as_u64() ?? 0).to_u32()
+        a.aspect.h = (item(size, 1).as_u64() ?? 0).to_u32()
+    }
+    if field(args, "browser_chrome").as_str() is .Some(s) { a.browser.chrome = parse_browser_chrome(s)? }
+    a.browser.size = number(args, "browser_size", a.browser.size)
+    if field(args, "browser_url").as_str() is .Some(url) { a.browser.url = url }
+    if field(args, "browser_tab").as_str() is .Some(tab) { a.browser.tab = tab }
+    if supplied(args, "scene_shadow") {
+        let v = field(args, "scene_shadow")
+        if none(v) { a.scene_shadow = .None }
+        else if v.is_object() {
+            a.scene_shadow = .Some(cue.SceneShadow {
+                pattern: (integer(v, "pattern") % 256).to_u8(), opacity: number(v, "opacity", 50.0), overlay: boolean(v, "overlay")
+            })
+        } else { fail error("scene_shadow must be an object or \"none\".") }
+    }
+    if supplied(args, "crop") {
+        let v = field(args, "crop")
+        if none(v) { a.crop = .None }
+        else if v.is_object() {
+            a.crop = .Some(cue.CropRect { x: number(v, "x"), y: number(v, "y"), w: number(v, "w", 1.0), h: number(v, "h", 1.0) })
+        } else { fail error("crop must be an object or \"none\".") }
+    }
+    if supplied(args, "device") { a.device = device(field(args, "device"))? }
+}
+
+priv fn click_sound(v: std.json.Value, volume: f32) -> Option<cue.ClickTone> fails { Error } {
+    let s = v.as_str() ?? fail error("click_sound must be a string or null.")
+    let sound: cue.ClickSound = match std.text.ascii_lower_str(s) {
+        "none" | "off" => return .None,
+        "mx" => .Mx,
+        "magic" => .Magic,
+        "plain" => .Plain,
+        _ => fail error("Unknown click sound `$s`. Use mx, magic, plain or none.")
+    }
+    .Some(cue.ClickTone { sound, volume })
+}
+
+priv fn cursor_set(mut c: cue.Cursor, args: std.json.Value) fails { Error } {
+    c.visible = boolean(args, "visible", c.visible)
+    if field(args, "style").as_str() is .Some(s) { c.style = parse_cursor_shape(s)? }
+    c.size = number(args, "size", c.size)
+    c.rotate = number(args, "rotate", c.rotate)
+    c.always_pointer = boolean(args, "always_pointer", c.always_pointer)
+    if supplied(args, "click_sound") {
+        c.click_sound = click_sound(field(args, "click_sound"), number(args, "click_volume", 60.0))?
+    } else if c.click_sound is .Some(tone) {
+        c.click_sound = .Some(cue.ClickTone { sound: tone.sound, volume: number(args, "click_volume", tone.volume) })
+    }
+    c.click_ripple = boolean(args, "click_ripple", c.click_ripple)
+    c.motion_blur = boolean(args, "motion_blur", c.motion_blur)
+    c.motion_blur_amount = number(args, "motion_blur_amount", c.motion_blur_amount)
+    c.hide_idle = boolean(args, "hide_idle", c.hide_idle)
+    if supplied(args, "motion") {
+        let v = field(args, "motion")
+        if !v.is_object() { fail error("motion must be an object.") }
+        c.motion = cue.CursorMotion {
+            tilt: number(v, "tilt", cue.CURSOR_GLIDE.tilt),
+            snappiness: number(v, "snappiness", cue.CURSOR_GLIDE.snappiness),
+            drag: number(v, "drag", cue.CURSOR_GLIDE.drag),
+            weight: number(v, "weight", cue.CURSOR_GLIDE.weight)
+        }
+    }
+}
+
+priv fn camera_set(mut c: cue.Camera, args: std.json.Value) fails { Error } {
+    c.visible = boolean(args, "visible", c.visible)
+    c.mirror = boolean(args, "mirror", c.mirror)
+    c.hide_during_silence = boolean(args, "hide_during_silence", c.hide_during_silence)
+    if field(args, "layout").as_str() is .Some(s) { c.layout = parse_camera_layout(s)? }
+    c.layout_variant = integer(args, "layout_variant", c.layout_variant.to_u64()).to_u8()
+    if supplied(args, "shrink_during_zoom") {
+        let v = field(args, "shrink_during_zoom")
+        if none(v) { c.shrink_during_zoom = .None }
+        else if v.as_f64() is .Some(n) { c.shrink_during_zoom = .Some(n.to_f32()) }
+        else { fail error("Expected a number or \"none\".") }
+    }
+    if field(args, "shape").as_str() is .Some(s) { c.shape = parse_camera_shape(s)? }
+    c.roundness = number(args, "roundness", c.roundness)
+    c.size = number(args, "size", c.size)
+    c.padding = number(args, "padding", c.padding)
+    if supplied(args, "anchor") {
+        let pos = vector(field(args, "anchor"))
+        c.anchor = cue.Anchor { x: pos.x, y: pos.y }.clamped()
+    }
+    if supplied(args, "border") {
+        let v = field(args, "border")
+        if none(v) { c.border = .None }
+        else if v.is_object() {
+            c.border = .Some(cue.CameraBorder {
+                preset: (integer(v, "preset") % 256).to_u8(), thickness: number(v, "thickness", 4.0), color: color(v)?
+            })
+        } else { fail error("border must be an object or \"none\".") }
+    }
+    if field(args, "style").as_str() is .Some(s) { c.style = parse_camera_style(s)? }
+    if supplied(args, "removal") {
+        let v = field(args, "removal")
+        if !v.is_object() { fail error("removal must be an object.") }
+        let r = cue.Camera.standard().removal
+        r.edge_softness = number(v, "edge_softness", r.edge_softness)
+        r.edge_inset = number(v, "edge_inset", r.edge_inset)
+        r.pop_out = number(v, "pop_out", r.pop_out)
+        r.replacement_blur = number(v, "replacement_blur", r.replacement_blur)
+        if v.get_view("replacement") is .Some(val) { r.replacement = fill(val)? }
+        c.removal = r
+    }
+}
+
+priv fn camera_clip(mut c: cue.Camera, tool: Tool, args: std.json.Value) fails { Error } {
+    let i = integer(args, "clip")
+    let count = c.clips.len()
+    if tool is .CameraClipRemove {
+        let _ = c.clips.remove(i) ?? fail error("No camera clip at index $i. The project has $count.")
+        return
+    }
+    if tool is .CameraClipAdd {
+        let layout = parse_camera_layout(field(args, "layout").as_str() ?? "default")?
+        c.clips.push(cue.CameraClip {
+            start: decimal(args, "start"), end: decimal(args, "end"), layout,
+            variant: integer(args, "variant").to_u8(), look: .None
+        })
+        c.clips.sort_by { a, b => a.start.cmp(b.start) }
+        return
+    }
+    if i >= count { fail error("No camera clip at index $i. The project has $count.") }
+    let clip = c.clips[i]
+    clip.start = decimal(args, "start", clip.start)
+    clip.end = decimal(args, "end", clip.end)
+    if field(args, "layout").as_str() is .Some(s) { clip.layout = parse_camera_layout(s)? }
+    clip.variant = integer(args, "variant", clip.variant.to_u64()).to_u8()
+    c.clips[i] = clip
+}

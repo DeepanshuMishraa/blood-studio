@@ -1,0 +1,134 @@
+namespace mcp
+
+pub fn parse_hinge(s: str) -> (Option<cue.DuoFold>, Option<cue.Lid>) fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "open" => (.Some(.Open), .Some(.Open)),
+        "closed" | "close" | "folded" | "shut" => (.Some(.Folded), .Some(.Closed)),
+        "rest" | "none" => (.None, .None),
+        _ => fail error("Unknown hinge `$s`. Use open, closed or rest.")
+    }
+}
+
+priv fn focus(v: std.json.Value) -> Option<cue.V2> fails { Error } {
+    if v.is_null() { return .None }
+    if v.as_str() is .Some(s) {
+        return match std.text.ascii_lower_str(s) {
+            "auto" | "cursor" => .None,
+            "manual" | "center" => .Some(cue.V2 { x: 0.5, y: 0.5 }),
+            _ => fail error("Unknown focus `$s`. Use auto, manual or [x, y].")
+        }
+    }
+    if v.is_array() { return .Some(vector(v, 0.5)) }
+    if v.is_object() { return .Some(cue.V2 { x: number(v, "x", 0.5), y: number(v, "y", 0.5) }) }
+    fail error("focus must be \"auto\", \"manual\", [x, y] or {x, y}.")
+}
+
+priv fn rotation(v: std.json.Value) -> cue.Rotation3d fails { Error } {
+    if v.is_null() { return cue.NO_ROTATION }
+    if v.is_array() {
+        let xy = vector(v)
+        return cue.Rotation3d { x: xy.x, y: xy.y, z: (item(v, 2).as_f64() ?? 0.0).to_f32() }
+    }
+    if !v.is_object() { fail error("rotation must be {x, y, z} or [x, y, z].") }
+    cue.Rotation3d { x: number(v, "x"), y: number(v, "y"), z: number(v, "z") }
+}
+
+priv fn zoom_set(mut z: cue.Zoom, args: std.json.Value) fails { Error } {
+    if field(args, "mode").as_str() is .Some(s) { z.mode = parse_zoom_mode(s)? }
+    z.scale = number(args, "scale", z.scale)
+    if supplied(args, "position") { z.position = vector(field(args, "position")) }
+    if supplied(args, "rotation") { z.rotation = rotation(field(args, "rotation"))? }
+    z.auto_scale = number(args, "auto_scale", z.auto_scale)
+    z.smoothing = number(args, "smoothing", z.smoothing)
+}
+
+priv fn zoom_add(mut p: cue.Project, args: std.json.Value) -> u64 fails { Error } {
+    let start = decimal(args, "start")
+    let end = decimal(args, "end", (start + 2.0).min(p.out_duration().max(start + 0.1)))
+    let block = cue.ZoomBlock.new(start, end, number(args, "scale", 1.6), focus(field(args, "focus"))?)
+    block.rotation = rotation(field(args, "rotation"))?
+    block.position = vector(field(args, "position"))
+    block.disabled = boolean(args, "disabled")
+    block.easing = parse_easing(field(args, "easing").as_str() ?? "smooth")?
+    let end_focus = focus(field(args, "end_focus"))?
+    let end_rotation = rotation(field(args, "end_rotation"))?
+    if parse_animation(field(args, "animation").as_str() ?? "global")? {
+        let to = block.start_keyframe()
+        to.scale = number(args, "end_scale", block.scale)
+        if end_focus.is_some() { to.focus = end_focus }
+        if supplied(args, "end_position") { to.position = vector(field(args, "end_position")) }
+        to.rotation = end_rotation
+        block.to = .Some(to)
+    }
+    // An update can move an existing block without sorting. Count equal starts before the new block.
+    let index: u64 = 0
+    for b in p.zoom.blocks { if b.start <= start { index += 1 } }
+    p.zoom.blocks.push(block)
+    p.zoom.blocks.sort_by { a, b => a.start.cmp(b.start) }
+    index
+}
+
+priv fn zoom_edit(mut z: cue.Zoom, tool: Tool, args: std.json.Value) fails { Error } {
+    let i = integer(args, "block")
+    if i >= z.blocks.len() { fail error("No zoom block at index $i. The project has ${z.blocks.len()}.") }
+    if tool is .ZoomBlockRemove {
+        let _ = z.blocks.remove(i) ?? fail error("No zoom block at index $i. The project has ${z.blocks.len()}.")
+        return
+    }
+    let b = z.blocks[i]
+    if tool is .ZoomBlockUpdate {
+        b.start = decimal(args, "start", b.start)
+        b.end = decimal(args, "end", b.end)
+        b.disabled = boolean(args, "disabled", b.disabled)
+    }
+    if tool is .KeyframeSwap { b.swap_keyframes() }
+    if tool is .ZoomBlockEnabled { b.disabled = !boolean(args, "enabled") }
+    if tool is .KeyframeEasing || tool is .ZoomBlockUpdate {
+        if field(args, "easing").as_str() is .Some(s) { b.easing = parse_easing(s)? }
+    }
+    if tool is .ZoomBlockAnimation || tool is .ZoomBlockUpdate {
+        if field(args, "animation").as_str() is .Some(s) {
+            if parse_animation(s)? { b.to = .Some(b.to ?? b.start_keyframe()) } else { b.to = .None }
+        }
+    }
+    if tool is .KeyframeSet || tool is .ZoomBlockUpdate {
+        let side = parse_side(field(args, "side").as_str() ?? "start")?
+        let k = b.keyframe(side)
+        if tool is .KeyframeSet {
+            if field(args, "hinge").as_str() is .Some(s) {
+                let (fold, lid) = parse_hinge(s)?
+                k.fold = fold
+                k.lid = lid
+            }
+        }
+        k.scale = number(args, "scale", k.scale)
+        if supplied(args, "position") { k.position = vector(field(args, "position")) }
+        if supplied(args, "focus") { k.focus = focus(field(args, "focus"))? }
+        if supplied(args, "rotation") { k.rotation = rotation(field(args, "rotation"))? }
+        if tool is .KeyframeSet || supplied(args, "scale") || supplied(args, "position") || supplied(args, "focus") || supplied(args, "rotation") {
+            b.edit_keyframe(side) { mut target => target = k }
+        }
+    }
+    z.blocks[i] = b
+}
+
+priv fn still_to_motion(mut p: cue.Project, args: std.json.Value) fails { Error } {
+    let point = if supplied(args, "focus") {
+        focus(field(args, "focus"))? ?? fail error("Auto focus needs a cursor track, and a screenshot has none. Pass \"manual\" or [x, y].")
+    } else { cue.V2 { x: 0.5, y: 0.5 } }
+    let duration = decimal(args, "duration", cue.STILL_MOTION_SECS).clamp(1.0, 30.0)
+    let easing = parse_easing(field(args, "easing").as_str() ?? "smooth")?
+    if !(p.source.kind is .Screenshot) {
+        fail error("still_to_motion only works on screenshots. Recordings already play on a timeline.")
+    }
+    p.mode = .Motion
+    p.ensure_still_timeline()
+    p.set_still_length(duration)
+    p.zoom.mode = .Manual
+    let block = cue.ZoomBlock.new(0.0, duration, number(args, "start_scale", 1.0), .Some(point))
+    block.easing = easing
+    let end = block.start_keyframe()
+    end.scale = number(args, "end_scale", 1.12)
+    block.to = .Some(end)
+    p.zoom.blocks = [block]
+}

@@ -1,0 +1,51 @@
+namespace mcp
+
+priv fn timeline_edit(mut p: cue.Project, args: std.json.Value) fails { Error } {
+    let op = std.text.ascii_lower_str(string(args, "op"))
+    let mode: Option<cue.Mode> = if field(args, "mode").as_str() is .Some(s) { .Some(parse_mode(s)?) } else { .None }
+    match op {
+        "set_mode" => {
+            p.mode = mode ?? fail error("set_mode needs `mode` (static or motion).")
+            p.ensure_still_timeline()
+        },
+        "set_still_length" | "still_length" => {
+            let seconds = field(args, "seconds").as_f64() ?? fail error("set_still_length needs `seconds`.")
+            p.set_still_length(seconds)
+        },
+        "set_segments" => {
+            let segments = field(args, "segments")
+            if segments.is_null() { fail error("set_segments needs `segments`.") }
+            p.segments.clear()
+            for i in 0..segments.len() {
+                let row = item(segments, i)
+                p.segments.push(cue.Segment {
+                    start: decimal(row, "start"), end: decimal(row, "end"),
+                    speed: number(row, "speed", 1.0), hide_cursor: boolean(row, "hide_cursor")
+                })
+            }
+        },
+        "trim" => {
+            let start = field(args, "start").as_f64() ?? fail error("trim needs `start`.")
+            let end = field(args, "end").as_f64() ?? fail error("trim needs `end`.")
+            p.segments = [cue.Segment { start, end, speed: 1.0, hide_cursor: false }]
+        },
+        "split" => {
+            let at = field(args, "at").as_f64() ?? fail error("split needs `at`.")
+            let i = p.segments.find_index({ s => at > s.start && at < s.end }) ?? fail error("No segment contains source time $at.")
+            let original = p.segments[i]
+            p.segments[i].end = at
+            p.segments.insert(i + 1, cue.Segment { start: at, ..original }) ?? fail error("No segment contains source time $at.")
+        },
+        "speed" | "hide_cursor" | "remove_segment" => {
+            let i = field(args, "segment").as_u64() ?? fail error("$op needs `segment`.")
+            if op == "speed" && !supplied(args, "speed") { fail error("speed needs `speed`.") }
+            if op == "hide_cursor" && !supplied(args, "hidden") { fail error("hide_cursor needs `hidden`.") }
+            let count = p.segments.len()
+            if i >= count { fail error("No segment at index $i. The timeline has $count.") }
+            if op == "speed" { p.segments[i].speed = number(args, "speed") }
+            else if op == "hide_cursor" { p.segments[i].hide_cursor = boolean(args, "hidden") }
+            else { let _ = p.segments.remove(i) ?? fail error("No segment at index $i. The timeline has $count.") }
+        },
+        _ => fail error("Unknown timeline op `$op`.")
+    }
+}

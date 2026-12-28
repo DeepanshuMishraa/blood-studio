@@ -1,0 +1,106 @@
+namespace mcp
+
+priv fn parse_browser_chrome(s: str) -> cue.BrowserChrome fails { Error } {
+    match std.text.ascii_lower_str(s).replace("-", "").replace("_", "") {
+        "none" => .None,
+        "light" => .Light,
+        "dark" => .Dark,
+        "minimal" => .Minimal,
+        "tabs" => .Tabs,
+        "compact" => .Compact,
+        "plain" => .Plain,
+        "slate" => .Slate,
+        _ => fail error("Unknown browser chrome `$s`. Use none, light, dark, minimal, tabs, compact, plain or slate.")
+    }
+}
+
+priv fn parse_cursor_shape(s: str) -> cue.CursorShape fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "pointer" => .Pointer,
+        "circle" => .Circle,
+        "wedge" => .Wedge,
+        _ => fail error("Unknown cursor style `$s`. Use pointer, circle or wedge.")
+    }
+}
+
+priv fn parse_camera_layout(s: str) -> cue.CameraLayout fails { Error } {
+    match std.text.ascii_lower_str(s).replace("-", "").replace("_", "") {
+        "default" => .Default,
+        "fullscreen" => .Fullscreen,
+        "presenter" => .Presenter,
+        "shortform" => .ShortForm,
+        "splitscreen" => .SplitScreen,
+        _ => fail error("Unknown camera layout `$s`. Use default, fullscreen, presenter, short_form or split_screen.")
+    }
+}
+
+priv fn parse_camera_shape(s: str) -> cue.CameraShape fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "square" => .Square,
+        "wide" => .Wide,
+        "tall" => .Tall,
+        _ => fail error("Unknown camera shape `$s`. Use square, wide or tall.")
+    }
+}
+
+priv fn parse_camera_style(s: str) -> cue.CameraStyle fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "background" => .Background,
+        "cutout" => .Cutout,
+        _ => fail error("Unknown camera style `$s`. Use background or cutout.")
+    }
+}
+
+priv fn parse_zoom_mode(s: str) -> cue.ZoomMode fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "auto" => .Auto,
+        "manual" => .Manual,
+        "none" | "off" => .None,
+        _ => fail error("Unknown zoom mode `$s`. Use auto, manual or none.")
+    }
+}
+
+priv fn parse_mode(s: str) -> cue.Mode fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "static" => .Static,
+        "motion" => .Motion,
+        _ => fail error("Unknown mode `$s`. Use static or motion.")
+    }
+}
+
+priv fn parse_source_kind(s: str) -> cue.SourceKind fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "screenshot" | "shot" => .Screenshot,
+        "recording" | "video" => .Recording,
+        _ => fail error("Unknown capture kind `$s`. Use screenshot or recording.")
+    }
+}
+
+priv fn parse_easing(s: str) -> cue.Easing fails { Error } {
+    match std.text.ascii_lower_str(s).replace("-", "").replace("_", "").replace(" ", "") {
+        "smooth" => .Smooth,
+        "linear" => .Linear,
+        "easein" => .EaseIn,
+        "easeout" => .EaseOut,
+        "easeinout" => .EaseInOut,
+        "spring" => .Spring,
+        "bouncy" => .Bouncy,
+        _ => fail error("Unknown easing `$s`. Use smooth, linear, ease_in, ease_out, ease_in_out, spring or bouncy.")
+    }
+}
+
+priv fn parse_animation(s: str) -> bool fails { Error } {
+    match std.text.ascii_lower_str(s).replace("-", "").replace("_", "") {
+        "global" | "held" => false,
+        "keyframes" | "keyframe" => true,
+        _ => fail error("Unknown animation `$s`. Use global or keyframes.")
+    }
+}
+
+priv fn parse_side(s: str) -> cue.KeyframeSide fails { Error } {
+    match std.text.ascii_lower_str(s) {
+        "start" => .Start,
+        "end" => .End,
+        _ => fail error("Unknown side `$s`. Use start or end.")
+    }
+}

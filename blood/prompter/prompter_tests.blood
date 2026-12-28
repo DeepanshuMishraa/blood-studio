@@ -1,0 +1,193 @@
+namespace prompter
+
+priv fn sample(text: str) -> Take {
+    let t = Take.start(core.Script.parse(text), 0)
+    t.place(6.0) { word => word.len().to_f32() * 11.0 }
+    t
+}
+
+test "reading skips punctuation, fades confirmed words and glides one line behind" {
+    let t = sample("— hello —\nworld!\nread\nthis")
+    assert next_token(t) == .Some(1)
+    assert t.layout.x.value(0) == 39.0
+    assert t.layout.first == [0, 3, 4, 5, 6]
+    assert status(t) == "Listening…"
+    t.frame([.Downloading], 5 * MS)
+    assert status(t) == "Getting voice model…"
+    t.frame([.Ready, .Words { text: "hello world", settled: false }], 10 * MS)
+    assert t.tracker.pos == 2 && t.shown == 2
+    assert status(t).is_empty() && next_token(t) == .Some(4)
+    assert t.lit == [10 * MS, 10 * MS, 10 * MS, 10 * MS]
+    assert ink(t, 0, next_token(t), 0.0) == 0.34
+    assert ink(t, 4, next_token(t), 0.0) == 0.72
+    assert t.layout.scroll.value(90 * MS) == 28.0
+    assert t.layout.y.value(170 * MS) == 64.0
+    t.frame([], 200 * MS)
+    assert (ink(t, 3, next_token(t), 0.0) - 0.94).abs() < 0.001
+    assert (ink(t, 3, next_token(t), -16.0) - 0.47).abs() < 0.001
+    t.frame([.Words { text: "hello world read this", settled: true }], 240 * MS)
+    assert t.lit.len() == 6 && t.lit[0] == 10 * MS && next_token(t).is_none()
+    assert t.layout.scroll.target == 64.0
+}
+
+test "word wrapping respects the measured column and explicit breaks" {
+    let t = Take.start(core.Script.parse("word two three verylong\nend"), 0)
+    t.place(12.0) { word => if word == "verylong" { 700.0 } else { 250.0 } }
+    assert t.layout.first == [0, 2, 3, 4, 5]
+    assert t.layout.placed[1].x == 262.0
+    assert t.layout.placed[2].x == 0.0 && t.layout.placed[2].y == LINE
+    assert t.layout.placed[3].w == 700.0
+}
+
+test "pausing freezes the clock and discards speech until resumed, restart resets the take" {
+    let t = sample("first second third")
+    t.frame([.Level(1.0), .Words { text: "first", settled: true }], 100 * MS)
+    assert t.level == 0.5
+    t.pause(true, 1000 * MS)
+    t.pause(true, 2000 * MS)
+    t.frame([.Level(1.0), .Words { text: "second", settled: true }], 3000 * MS)
+    assert status(t) == "Paused" && clock(t) == "0:01"
+    assert t.tracker.pos == 1 && t.hearing.tail(4) == ["first"]
+    assert (t.level - 0.44).abs() < 0.001
+    t.pause(false, 4000 * MS)
+    t.frame([.Words { text: "second", settled: true }], 66000 * MS)
+    assert clock(t) == "1:03" && t.tracker.pos == 2
+    t.pause(true, 67000 * MS)
+    t.restart(68000 * MS)
+    assert !t.paused() && t.shown == 0 && t.tracker.pos == 0 && t.hearing.tail(4).is_empty()
+    assert t.lit.is_empty() && clock(t) == "0:00" && t.layout.x.target == 0.0
+}
+
+test "speech prediction moves the caret without prematurely lighting words" {
+    let t = sample("first second third fourth fifth")
+    t.frame([], 0)
+    t.frame([.Level(0.8)], 400 * MS)
+    t.frame([.Words { text: "first second", settled: true }], 600 * MS)
+    assert t.shown == 4 && t.tracker.pos == 2 && t.lit.len() == 2
+    t.frame([], 1900 * MS)
+    assert t.shown == 2 && t.layout.x.target == t.layout.placed[2].x
+    t.frame([.Failed("Microphone offline")], 2000 * MS)
+    assert status(t) == "Not listening" && t.listen is .Failed("Microphone offline")
+}
+
+test "the island opens from the notch, overshoots, and folds after the content fades" {
+    let t = sample("hello")
+    assert shape(t) == (190.0, 32.0, 0.0)
+    t.now = 400 * MS
+    let (w, h, alpha) = shape(t)
+    assert w == WIDTH && h > 160.0 && h < t.display.height() && alpha > 0.0 && alpha < 1.0
+    t.now = OPEN
+    assert shape(t) == (WIDTH, 160.0, 1.0)
+    t.closing = .Some(t.now)
+    t.now += CLOSE / 2
+    assert shape(t) == (241.25, 48.0, 0.0)
+    t.now += CLOSE / 2
+    assert shape(t) == (190.0, 32.0, 0.0)
+}
+
+test "the overlay centers in logical points for both desktop coordinate systems" {
+    let metrics = ui.DisplayMetrics.zero()
+    metrics.frame = std.simd.f32x4.from_array([-1440.0, 10.0, 1440.0, 900.0])
+    metrics.flags = ui.DISPLAY_TOP_LEFT_ORIGIN
+    let plain = Display.on_screen(metrics)
+    assert plain.origin == .Some(ui.app.Point.new(-1020.0, 10.0))
+    metrics.flags = ui.DISPLAY_HAS_NOTCH
+    metrics.aux_top_left_w = 610.0
+    metrics.aux_top_right_w = 610.0
+    metrics.safe_insets = std.simd.f32x4.from_array([0.0, 36.0, 0.0, 0.0])
+    let d = Display.on_screen(metrics)
+    assert d.origin == .Some(ui.app.Point.new(-1020.0, 730.0))
+    assert d.notch_w == 220.0 && d.band == 36.0
+}
+
+test "a missing helper gives a readable error, and closing is idempotent" {
+    provide { std.sys.Host } {
+        let patch = std.sys.EnvPatch.new().set("CUE_HELPER", "/nonexistent/blood-studio-prompter-test")?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let m = Model.new()
+            let voice = Voice.new()
+            defer Voice.shutdown(move voice)
+            m.open(mut voice, "— !", .None)
+            assert m.window().is_none()
+            m.open(mut voice, "hello", .None)
+            assert m.take.listen is .Failed(reason) && !reason.is_empty()
+            assert m.window() is .Some(spec) && spec.screen_share_private
+            m.close(mut voice)
+            let at = m.take.now
+            m.close(mut voice)
+            m.advance(mut voice, at + CLOSE - 1)
+            assert m.window().is_some()
+            m.advance(mut voice, at + CLOSE)
+            assert m.window().is_none()
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a synthetic speech helper receives the mic and vocabulary, follows words, and stops on close" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reader")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("helper")?
+        std.sys.write_text(path, r#"#!/bin/sh
+if [ "$*" = "listen --mic test-input --hint First second" ]; then
+    echo '{"event":"ready"}'
+    echo '{"event":"heard","text":"first","final":true}'
+    read -r ignored
+else
+    echo '{"event":"error","message":"Wrong arguments"}'
+fi
+"#)?
+        assert std.sys.Process.run_status(media.command("chmod", ["700", path.clone()]))?.status == .Code(0)
+        let patch = std.sys.EnvPatch.new().set("CUE_HELPER", path)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let m = Model.new()
+            let voice = Voice.new()
+            defer Voice.shutdown(move voice)
+            m.open(mut voice, "First second first", .Some("test-input"))
+            let deadline = std.sys.Clock.now() + 2_000 * MS
+            while std.sys.Clock.now() < deadline && m.take.tracker.pos == 0 {
+                m.tick(mut voice)
+                if m.take.listen is .Failed(_) { break }
+            }
+            assert m.take.tracker.pos == 1 && voice.listener.is_some()
+            m.set_paused(true)
+            assert status(m.take) == "Paused"
+            m.restart()
+            assert !m.take.paused() && m.take.tracker.pos == 0
+            m.close(mut voice)
+            assert voice.listener.is_none() && m.take.closing.is_some()
+        }
+    }
+}
+
+test "headless shell owns a click-through reader and renders the live and failed states" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let m = Model.new()
+        let voice = Voice.new()
+        defer Voice.shutdown(move voice)
+        m.take = Take.start(core.Script.parse("test one two three"), 0)
+        let runner = ui.app.Runner.open_headless<u64, u64>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        for i in 0..3 {
+            let _ = runner.next(mut m,
+                { s, sh => if s.window() is .Some(spec) {
+                    sh.window_with(1, "Prompter", spec)
+                    sh.every("reader", std.time.millis(16), 1)
+                } },
+                { _, s, v => s.draw(mut v) },
+                { s, move _, _ => s.tick(mut voice) })
+            m.sync(mut runner, 1)
+            if i == 0 { m.take.frame([.Ready, .Level(0.8)], OPEN) }
+            if i == 1 { m.take.frame([.Failed("No microphone")], OPEN + MS) }
+        }
+        if runner.has_open_error(1) { m.take = sample("test one two three") }
+        assert m.window() is .Some(spec) && spec.kind is .OverlayHud { visible, ignores_mouse, .. } && visible && ignores_mouse
+        m.take.now = OPEN
+        let scene = ui.Scene.open<u64>(64, WIDTH, 176.0)
+        let fake = ui.FakeShell {}
+        let _ = scene.step_with(m, mut fake, ui.OutlineText {}, { state, v => state.draw(mut v) })
+        assert fake.presented == 1 && fake.strokes >= 3
+    }
+}

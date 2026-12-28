@@ -1,0 +1,38 @@
+namespace mcp
+
+test "area captures use display-local points, clipping to the display under the pointer" {
+    let display = core.Screen {
+        id: 2, name: "External", frame: core.Rect { x: 800.0, y: 0.0, w: 300.0, h: 200.0 },
+        scale: 2.0, top_inset: 18.0
+    }
+    let state = core.DesktopState { pointer: (810.0, 10.0), displays: [display] }
+    provide { std.sys.Host, core.Desktop.Memory(move state) } {
+        let args = std.json.Value.parse(r#"{"target":{"kind":"area","x":-5,"y":190,"w":450,"h":100}}"#)?
+        let target = resolve_target(args)?
+        assert target == media.Target.Area { display: 2, x: 0.0, y: 190.0, w: 300.0, h: 10.0 }
+        assert resolve_target(.Null)? == media.Target.Display(2)
+        assert displays_list()?.value.at(0)?.get("pixel_width")?.as_u64() == .Some(600)
+        let missing = std.json.Value.parse(r#"{"target":{"kind":"display","id":99}}"#)?
+        assert (try resolve_target(missing)).err() == .Some(error("No display with id 99."))
+        let zero = std.json.Value.parse(r#"{"target":{"kind":"area","x":0,"y":0,"w":0,"h":2}}"#)?
+        assert (try resolve_target(zero)).err() == .Some(error("Area width and height must be at least 1 point."))
+    }
+}
+
+test "phone resolution uses explicit id or first connected device" {
+    let phones = [media.DeviceInfo { id: "a", name: "Phone" }, media.DeviceInfo { id: "b", name: "Tablet" }]
+    assert resolve_phone(phones, .None)? == media.Target.Phone("a")
+    assert resolve_phone(phones, .Some("b"))? == media.Target.Phone("b")
+    assert (try resolve_phone(phones, .Some("missing"))).is_err()
+    assert (try resolve_phone([], .None)).is_err()
+}
+
+test "a stopped recorder is idle and rejects pause and resume" {
+    provide { std.sys.Host } {
+        let recorder = Recorder.new()
+        defer recorder.close()
+        assert recorder.status()?.value.encode() == r#"{"recording":false}"#
+        assert (try recorder.pause(true)).err() == .Some(error("No recording is running."))
+        assert (try recorder.pause(false)).err() == .Some(error("No recording is running."))
+    }
+}

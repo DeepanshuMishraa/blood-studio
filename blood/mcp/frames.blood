@@ -1,0 +1,93 @@
+namespace mcp
+
+priv fn cache_folder() -> str needs { std.sys.Env } {
+    let flavor = std.path.host_flavor()
+    let base = if std.os.target() is .MacOs {
+        if std.sys.home_dir() is .Some(home) { std.path.join(home, "Library/Caches") } else { std.sys.temp_dir() }
+    } else { std.sys.cache_dir() ?? std.sys.temp_dir() }
+    let app = if std.os.target() is .MacOs { "cue" } else { "blood-studio" }
+    std.path.join_in(flavor, std.path.join_in(flavor, base, app), "mcp")
+}
+
+priv fn preview_side(n: u64) -> u32 { std.num.min(std.num.max(n, 16), 4096).to_u32() & 0xfffffffeu32 }
+
+priv fn preview_frame(renderer: render.Renderer, root: str, cache: str, v: ProjectView, args: std.json.Value) -> Output
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Error } {
+    let t = decimal(args, "t").clamp(0.0, v.project.out_duration().max(0.0))
+    let (w, h) = export.output_size(v.project, export.Resolution.P720.scale(v.project))
+    let size = (preview_side(integer(args, "width", w.to_u64())), preview_side(integer(args, "height", h.to_u64())))
+    let state = preview.State.at(root)
+    defer preview.State.close(move state)
+    let req = preview.Request { id: 0, dir: v.dir.clone(), snapshot: preview.Snapshot.new(v.project), t, size }
+    let update = state.draw(renderer, req) catch { e => fail error(e.message) }
+    let .Draw(frame) = move update else { fail error("No initial preview frame was rendered.") }
+    if frame.bgra.len() != frame.w.to_u64() * frame.h.to_u64() * 4 { fail error("Invalid preview buffer size.") }
+    let i = 0u64
+    while i < frame.bgra.len() {
+        let b = frame.bgra[i]
+        frame.bgra[i] = frame.bgra[i + 2]
+        frame.bgra[i + 2] = b
+        i += 4
+    }
+    let pm = gfx.Pixmap { w: frame.w, h: frame.h, px: move frame.bgra }
+    let png = pm.encode_png() ?? fail error("Could not encode the preview PNG.")
+    std.sys.Fs.make_dir_all(cache) catch { e => fail error("Could not create the preview folder: $e") }
+    let path = std.path.join_in(std.path.host_flavor(), cache, "preview-${unique_id()?}.png")
+    std.sys.Fs.write_atomic(path, png) catch { e => fail error("Could not write the preview PNG: $e") }
+    let out = std.json.object()
+    out.push("dir", json(v.dir)?)
+    out.push("height", json(pm.h)?)
+    out.push("live", json(v.live)?)
+    out.push("path", json(path)?)
+    out.push("t", json(t)?)
+    out.push("width", json(pm.w)?)
+    Output { value: out.finish(), png: .Some(move png) }
+}
+
+priv fn destination(p: cue.Project, args: std.json.Value, ext: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let path = field(args, "path").as_str() ?? export.default_export_path(p, ext)
+    let flavor = std.path.host_flavor()
+    let suffix = std.text.ascii_lower_str(std.path.extension_in(flavor, path) ?? "")
+    if !std.path.is_abs_in(flavor, path) || (suffix != ext && !(ext == "jpg" && suffix == "jpeg")) {
+        fail error("Choose an absolute .$ext file path for the export.")
+    }
+    let parent = std.path.parent_in(flavor, path) ?? fail error("Choose an export folder.")
+    if !((try std.sys.Fs.stat(parent)) is .Ok(meta) && meta.kind is .Dir) {
+        fail error("Export folder does not exist: $parent.")
+    }
+    if (try std.sys.Fs.lstat(path)) is .Ok(file) && !(file.kind is .File) {
+        fail error("Choose a regular file for the export.")
+    }
+    let name = std.text.ascii_lower_str(std.path.file_name_in(flavor, path) ?? "")
+    if (name == "source.png" || name == "screen.mp4" || name == "camera.mp4") &&
+        (std.sys.Fs.exists(core.project_path(parent)) ?? true) {
+        fail error("Choose a different path; this one is reserved for the capture source.")
+    }
+    path
+}
+
+priv fn export_result(v: ProjectView, path: str, job: Option<str> = .None) -> Output fails { Error } {
+    let out = std.json.object()
+    out.push("dir", json(v.dir)?)
+    if job is .Some(id) { out.push("job_id", json(id)?) }
+    out.push("live", json(v.live)?)
+    out.push("ok", json(true)?)
+    out.push("path", json(path)?)
+    Output { value: out.finish() }
+}
+
+priv fn export_image(renderer: render.Renderer, root: str, v: ProjectView, args: std.json.Value) -> Output
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let format: export.ImageFormat = match std.text.ascii_lower_str(field(args, "format").as_str() ?? "png") {
+        "png" => .Png
+        "jpg" => .Jpeg
+        "jpeg" => .Jpeg
+        other => fail error("Unknown image format `$other`. Use png or jpeg.")
+    }
+    let path = destination(v.project, args, if format is .Png { "png" } else { "jpg" })?
+    let size = export.output_size(v.project, number(args, "scale", 1.0).clamp(1.0, 4.0))
+    let pm = export.render_still_in(root, renderer, v.dir, v.project, size) catch { e => fail error(e.message()) }
+    let bytes = export.image_bytes(pm, format) catch { e => fail error(e.message()) }
+    std.sys.Fs.write_atomic(path, bytes) catch { e => fail error("Could not write the export: $e") }
+    export_result(v, path)?
+}

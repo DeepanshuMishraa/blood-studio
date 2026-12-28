@@ -23,9 +23,9 @@ pub service Bridge {
 pub layer Bridge.Queue(commands: std.sync.Channel<Command>, replies: std.sync.Channel<Result<Output, Error>>): Bridge {
     fn execute(command: Command) -> Output fails { Error } {
         if commands.send(command.clone()) is .Err(_) {
-            fail Error { message: "The Cue app is shutting down." }
+            fail Error { message: "Blood Studio is shutting down." }
         }
-        let reply = replies.recv() ?? fail Error { message: "The Cue app did not answer the request." }
+        let reply = replies.recv() ?? fail Error { message: "Blood Studio did not answer the request." }
         match reply {
             .Ok(output) => output,
             .Err(error) => fail error
@@ -49,6 +49,7 @@ pub fn tool_error(message: str) -> str {
 pub fn call(name: str, args: std.json.Value, port: u16) -> str needs { Bridge } {
     try {
         let tool = Tool.parse(name)?
+        validate(tool, args)?
         let output = Bridge.execute(Command { tool, args: args.clone(), port })?
         tool_result(output)
     } catch {

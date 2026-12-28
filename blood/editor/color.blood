@@ -1,0 +1,86 @@
+namespace editorui
+
+@derive(Copy)
+struct Hsv {
+    h: f32 = 0.0
+    s: f32 = 0.0
+    v: f32 = 1.0
+}
+
+fn Hsv.from_rgb(color: cue.Rgb) -> Hsv {
+    let r = color.r.to_f32() / 255.0
+    let g = color.g.to_f32() / 255.0
+    let b = color.b.to_f32() / 255.0
+    let v = r.max(g).max(b)
+    let d = v - r.min(g).min(b)
+    let h = if d == 0.0 { 0.0 }
+        else if v == r { ((g - b) / d).rem_euclid(6.0) / 6.0 }
+        else if v == g { ((b - r) / d + 2.0) / 6.0 }
+        else { ((r - g) / d + 4.0) / 6.0 }
+    Hsv { h, s: if v == 0.0 { 0.0 } else { d / v }, v }
+}
+
+fn Hsv.rgb(c: Hsv) -> cue.Rgb {
+    let h = c.h.rem_euclid(1.0) * 6.0
+    let f = h - h.floor()
+    let p = c.v * (1.0 - c.s)
+    let q = c.v * (1.0 - c.s * f)
+    let t = c.v * (1.0 - c.s * (1.0 - f))
+    let (r, g, b) = match h.floor().to_u32() % 6 {
+        0 => (c.v, t, p)
+        1 => (q, c.v, p)
+        2 => (p, c.v, t)
+        3 => (p, q, c.v)
+        4 => (t, p, c.v)
+        _ => (c.v, p, q)
+    }
+    cue.Rgb { r: (r * 255.0).round().to_u8(), g: (g * 255.0).round().to_u8(), b: (b * 255.0).round().to_u8() }
+}
+
+fn Model.color_drag(mut s: Model, hue_bar: bool, x: f32, y: f32, kind: ui.DragKind) {
+    let .Some(target) = s.picker else { return }
+    if kind is .Cancel { s.dragging = false; return }
+    if kind is .Start || !s.dragging { s.history.snapshot(s.project) }
+    s.dragging = !(kind is .End)
+    if hue_bar { s.hsv.h = x.min(0.9999) }
+    else { s.hsv.s = x; s.hsv.v = 1.0 - y }
+    let color = s.hsv.rgb()
+    s.hex = color.hex()
+    target.write(mut s.project, color)
+    s.changed()
+}
+
+priv fn stop(mut v: ui.View<Msg>, key: str, from: ui.Color, to: ui.Color, vertical: bool) {
+    let style = ui.Style { gradient: .Some(ui.Gradient { from, to, vertical }) }
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(style) }) { _ => {} }
+}
+
+priv fn handle(mut v: ui.View<Msg>, x: f32, y: f32, color: cue.Rgb) {
+    let st = ui.Style { border_w: 2.0, border: .Some(cue_white()), radius: 7.0, bg: .Some(hue(color.u32(), 1.0)), shadow_blur: 3.0, shadow_alpha: 0.8 }
+    at(mut v, "handle", x - 7.0, y - 7.0, 14.0, 14.0, v.style(st)) { _ => {} }
+}
+
+priv fn cue_white() -> ui.Color { hue(0xFFFFFF, 1.0) }
+
+fn spectrum(mut v: ui.View<Msg>, hsv: Hsv) {
+    let w: f32 = 216.0
+    let h: f32 = 116.0
+    let base = Hsv { h: hsv.h, s: 1.0 }.rgb()
+    let style = ui.Style { radius: 9.0, clip_children: true }
+    v.stack("sv", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(style) }) { v =>
+        stop(mut v, "saturation", cue_white(), hue(base.u32(), 1.0), false)
+        stop(mut v, "value", hue(0, 0.0), hue(0, 1.0), true)
+        handle(mut v, (hsv.s * w).clamp(7.0, w - 7.0), ((1.0 - hsv.v) * h).clamp(7.0, h - 7.0), hsv.rgb())
+        bare(mut v, "drag", "Saturation and brightness", 9.0, .Color(hsv.rgb()))
+        v.on_drag { ev => .Some(.ColorDrag { hue_bar: false, x: ev.ratio_x(), y: ev.ratio_y(), kind: ev.kind }) }
+    }
+    v.stack("hue", ui.Box { w: .Fixed(w), h: .Fixed(18.0), style: v.style(style) }) { v =>
+        v.row("colors", ui.Box { w: .Fill, h: .Fill }) { v =>
+            let rgb: [u32; 7] = [0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000]
+            for i in 0..6 { stop(mut v, "${i}", hue(rgb[i], 1.0), hue(rgb[i + 1], 1.0), false) }
+        }
+        handle(mut v, (hsv.h * w).clamp(7.0, w - 7.0), 9.0, base)
+        bare(mut v, "drag", "Hue", 9.0, .Color(hsv.rgb()))
+        v.on_drag { ev => .Some(.ColorDrag { hue_bar: true, x: ev.ratio_x(), y: 0.0, kind: ev.kind }) }
+    }
+}

@@ -1,0 +1,133 @@
+namespace mcp.project_tests
+
+priv fn view_of(kind: cue.SourceKind) -> mcp.ProjectView {
+    let source = cue.Source {
+        kind, width: 1920, height: 1080, fps: 60.0, duration: if kind is .Screenshot { 0.0 } else { 8.0 },
+        has_camera: false, camera_offset: 0.0, has_system_audio: false, has_mic: false, points_w: 960.0, points_h: 540.0
+    }
+    mcp.ProjectView { dir: "example", live: true, project: cue.Project.new("Example", source) }
+}
+
+priv fn run(mut v: mcp.ProjectView, tool: mcp.Tool, args: str) -> std.json.Value fails { mcp.Error } {
+    let input = std.json.Value.parse(args) ?? fail mcp.Error { message: "Invalid test input" }
+    let c = mcp.Command { tool, args: input, port: 47821 }
+    mcp.project_command(mut v, c)?.value
+}
+
+test "hinge words set both the Duo fold and the MacBook lid" {
+    let (fold, lid) = mcp.parse_hinge("open")?
+    assert fold == .Some(.Open)
+    assert lid == .Some(.Open)
+    let (fold2, lid2) = mcp.parse_hinge("Closed")?
+    assert fold2 == .Some(.Folded)
+    assert lid2 == .Some(.Closed)
+    let (fold3, lid3) = mcp.parse_hinge("rest")?
+    assert fold3.is_none()
+    assert lid3.is_none()
+    assert (try mcp.parse_hinge("ajar")).is_err()
+}
+
+test "a failed edit cannot leave a partial project" {
+    let v = view_of(.Screenshot)
+    let original = v.project.clone()
+    assert (try run(mut v, .AppearanceSet, r#"{"padding":30,"device":"bogus"}"#)).is_err()
+    assert v.project == original
+    assert (try run(mut v, .ProjectPatch, r#"{"patch":{"source":null}}"#)).is_err()
+    assert v.project == original
+    let _ = run(mut v, .ProjectPatch, r#"{"patch":{"name":"Patched","appearance":{"background":{"padding":60}}}}"#)?
+    assert v.project.name == "Patched"
+    assert v.project.appearance.background.padding == 40.0
+    assert v.project.appearance.background.fill == original.appearance.background.fill
+}
+
+test "RFC 7396 replaces arrays and drops null object members" {
+    let target = std.json.Value.parse(r#"{"a":"b","c":{"d":"e","f":"g"},"h":[1,2]}"#)?
+    let patch = std.json.Value.parse(r#"{"a":"z","c":{"f":null},"h":[3],"new":{"gone":null}}"#)?
+    assert mcp.merge_patch(target, patch).encode() == r#"{"a":"z","c":{"d":"e"},"h":[3],"new":{}}"#
+}
+
+test "still push in, global and keyframed blocks, swap and stable indexes" {
+    let v = view_of(.Screenshot)
+    let _ = run(mut v, .StillToMotion, "{}")?
+    assert v.project.out_duration() == 5.0
+    assert v.project.mode is .Motion
+    assert v.project.zoom.blocks[0].keyframe(.End).scale == 1.12
+    let _ = run(mut v, .ZoomBlockAnimation, r#"{"block":0,"animation":"global"}"#)?
+    assert v.project.zoom.blocks[0].to.is_none()
+    let _ = run(mut v, .KeyframeSet, r#"{"block":0,"side":"end","hinge":"closed","scale":2.0,"focus":"auto"}"#)?
+    assert v.project.zoom.blocks[0].keyframe(.End).lid == .Some(.Closed)
+    let _ = run(mut v, .KeyframeSwap, r#"{"block":0}"#)?
+    assert v.project.zoom.blocks[0].scale == 2.0
+    assert v.project.zoom.blocks[0].focus.is_none()
+    let added = run(mut v, .ZoomBlockAdd, r#"{"start":0,"end":1,"animation":"keyframes","end_focus":[0.4,0.3]}"#)?
+    assert added.get("block")?.as_u64() == .Some(1)
+    let _ = run(mut v, .ZoomBlockEnabled, r#"{"block":1,"enabled":false}"#)?
+    assert v.project.zoom.blocks[1].disabled
+    let _ = run(mut v, .ZoomBlockRemove, r#"{"block":1}"#)?
+    assert v.project.zoom.blocks.len() == 1
+}
+
+test "a timed annotation distinguishes omitted time from explicit null" {
+    let v = view_of(.Recording)
+    let added = run(mut v, .AnnotationAdd, r#"{"kind":{"text":"Title","backdrop":"pill"},"rect":{"x":0.2},"time":[1,3]}"#)?
+    assert added.get("id")?.as_u64() == .Some(1)
+    let _ = run(mut v, .AnnotationUpdate, r#"{"id":1,"kind":{"shape":"arrow"}}"#)?
+    assert v.project.annotations[0].time.is_some()
+    assert run(mut v, .TimelineGet, "{}")?.get("annotations")?.len() == 1
+    let _ = run(mut v, .AnnotationUpdate, r#"{"id":1,"time":null}"#)?
+    assert v.project.annotations[0].time.is_none()
+    assert run(mut v, .TimelineGet, "{}")?.get("annotations")?.len() == 0
+    assert run(mut v, .AnnotationsList, "{}")?.get("annotations")?.len() == 1
+    let _ = run(mut v, .AnnotationRemove, r#"{"id":1}"#)?
+    assert v.project.annotations.is_empty()
+}
+
+test "timeline edits split, retime, hide and remove individual segments" {
+    let v = view_of(.Recording)
+    let _ = run(mut v, .TimelineEdit, r#"{"op":"split","at":2}"#)?
+    let _ = run(mut v, .TimelineEdit, r#"{"op":"speed","speed":2,"segment":1}"#)?
+    assert v.project.out_duration() == 5.0
+    let _ = run(mut v, .TimelineEdit, r#"{"op":"hide_cursor","segment":1,"hidden":true}"#)?
+    let _ = run(mut v, .TimelineEdit, r#"{"op":"remove_segment","segment":0}"#)?
+    assert v.project.segments[0].hide_cursor
+    assert v.project.out_duration() == 3.0
+}
+
+test "appearance, camera, cursor and framing use inspector words and normalized values" {
+    let v = view_of(.Recording)
+    let _ = run(mut v, .AppearanceSet, r##"{"padding":90,"fill":{"gradient":{"from":"#010203"}},"device":"iphone-duo-folded","aspect":[1080,1920],"browser_chrome":"tabs"}"##)?
+    assert v.project.appearance.background.padding == 40.0
+    assert v.project.appearance.device == .Some(.IPhoneDuo(.Folded))
+    assert v.project.appearance.browser.chrome is .Tabs
+    assert v.project.appearance.background.fill == .Gradient { from: cue.rgb(0x010203), to: cue.WHITE }
+    let _ = run(mut v, .CursorSet, r#"{"click_sound":"magic","style":"wedge","motion":{"weight":2.5}}"#)?
+    let _ = run(mut v, .CursorSet, r#"{"click_volume":42}"#)?
+    assert v.project.cursor.click_sound == .Some(cue.ClickTone { sound: .Magic, volume: 42.0 })
+    assert v.project.cursor.motion.weight == 2.5
+    let _ = run(mut v, .CameraSet, r#"{"anchor":[-1,2],"shrink_during_zoom":"none","layout":"split_screen"}"#)?
+    assert v.project.camera.anchor == cue.Anchor { x: 0.0, y: 1.0 }
+    assert v.project.camera.shrink_during_zoom.is_none()
+    assert v.project.camera.layout is .SplitScreen
+    let _ = run(mut v, .CameraClipAdd, r#"{"start":3,"end":4}"#)?
+    let _ = run(mut v, .CameraClipAdd, r#"{"start":1,"end":2,"variant":1}"#)?
+    assert v.project.camera.clips[0].start == 1.0
+    let _ = run(mut v, .CameraClipUpdate, r#"{"clip":0,"layout":"presenter"}"#)?
+    assert v.project.camera.clips[0].layout is .Presenter
+    let _ = run(mut v, .CameraClipRemove, r#"{"clip":0}"#)?
+    assert v.project.camera.clips.len() == 1
+    let _ = run(mut v, .ZoomSet, r#"{"mode":"off","rotation":[20,10,-30]}"#)?
+    assert v.project.zoom.rotation.z == -30.0
+    assert v.project.zoom.mode is .None
+}
+
+test "malformed parameters report the missing field or exact invalid value" {
+    let v = view_of(.Recording)
+    assert (try run(mut v, .KeyframeSwap, "{}")).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `block`" })
+    assert (try run(mut v, .ZoomBlockRemove, r#"{"block":-1}"#)).err() == .Some(mcp.Error { message: "Invalid arguments: invalid value: integer `-1`, expected usize" })
+    assert (try run(mut v, .ZoomBlockRemove, r#"{"block":7}"#)).err() == .Some(mcp.Error { message: "No zoom block at index 7. The project has 0." })
+    assert (try run(mut v, .AnnotationAdd, r#"{"kind":{}}"#)).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `rect`" })
+    assert (try run(mut v, .AppearanceSet, r#"{"aspect":[-1,10]}"#)).is_err()
+    assert (try run(mut v, .CameraSet, r#"{"style":false}"#)).is_err()
+    let target = std.json.Value.parse(r#"{"target":{"kind":"area","x":10}}"#)?
+    assert (try mcp.validate(.Screenshot, target)).err() == .Some(mcp.Error { message: "Invalid arguments: missing field `y`" })
+}

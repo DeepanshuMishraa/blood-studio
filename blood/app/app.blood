@@ -24,6 +24,7 @@ priv struct Document {
 pub struct App {
     priv lib: Library
     priv documents: Vec<Document> = []
+    priv focused_editor: Option<u64> = .None
     priv next_id: u64 = 1
     priv library_open: bool = true
     priv palette: Palette = DARK
@@ -48,11 +49,7 @@ priv fn refresh(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
 priv fn open_project(mut s: App, dir: str) needs { std.sys.Fs } {
     for d in s.documents { if d.dir == dir { return } }
     let project = core.load(dir) catch { e => { s.error = e.message; return } }
-    let model = editorui.Model.open(move project)
-    apply_shortcuts(mut model, s.settings)
-    model.captions.saved = s.settings.caption_styles.clone()
-    s.documents.push(Document { id: s.next_id, dir: dir.clone(), model: move model })
-    s.next_id += 1
+    mcp.Editors.open(mut s, dir, move project)
 }
 
 priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -337,23 +334,49 @@ pub fn main() -> u8 {
         }
         let worker = preview.Previewer.new()
         defer preview.Previewer.release(move worker)
+        let bridge = new_automation()
+        defer release_automation(move bridge)
+        let discovery: Option<str> = if mcp.disabled() { .None } else { .Some(mcp.discovery.path()) }
+        let remote = mcp.Runtime.new()
+        let jobs = std.sync.Channel.new<mcp.Worker>(1)
+        defer std.sync.Channel.close_drain(move jobs, mcp.Worker.close)
+        if discovery.is_some() {
+            match move jobs.send(remote.worker()) {
+                .Ok => ()
+                .Err(.Closed(item)) => mcp.Worker.close(move item)
+                .Err(.Full(item)) => mcp.Worker.close(move item)
+            }
+        }
+        jobs.close()
         let status: u8 = 0
         scope {
             let backend = fork { provide { std.sys.Env.Snapshot } { render_worker(worker) } }
-            status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native, desktop.System } {
-                run_windows(mut s, worker)
+            let server = fork { if discovery is .Some(file) { serve_automation(bridge, file) } }
+            let encoder = fork {
+                if move (try jobs.recv()) is .Ok(w) {
+                    w.run()
+                    mcp.Worker.close(move w)
+                }
             }
+            status = provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, actions.Native, desktop.System } {
+                run_windows(mut s, worker, bridge, mut remote)
+            }
+            stop_automation(bridge)
             worker.stop()
+            mcp.Runtime.close(move remote)
+            std.tasks.Task.join_ok(move encoder)
+            std.tasks.Task.join_ok(move server)
             std.tasks.Task.join_ok(move backend)
         }
         status
     }
 }
 
-priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop } {
+priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, mut remote: mcp.Runtime) -> u8 needs { std.sys.Host, ui.WindowHost, ui.desktop.Host, actions.Native, core.Desktop, std.tasks.Tasks } {
         let runner = ui.app.Runner.open<Window, Msg>()
         defer runner.close()
         install_fonts(mut runner)
+        if !mcp.disabled() { runner.set_idle_wait_ms(50) }
         let recording: Option<media.Recording> = .None
         defer close_recording(move recording)
         let assets = gfx.Resources.new()
@@ -365,6 +388,12 @@ priv fn run_windows(mut s: App, worker: preview.Previewer) -> u8 needs { std.sys
             if runner.open_error_count() > 0 {
                 std.sys.Stdio.eprintln("Blood Studio could not open a window. Check your desktop graphics driver and display.")
                 return 2
+            }
+            sync_automation(mut runner, mut s, bridge, mut remote)
+            if remote.recording() && s.hud.action is .Some(.Start) {
+                s.hud.action = .None
+                s.bar.open = true
+                s.bar.notice = "Stop the active MCP recording first."
             }
             sync_images(mut runner, mut s, worker, assets)
             sync_picker(mut runner, mut s.picker)

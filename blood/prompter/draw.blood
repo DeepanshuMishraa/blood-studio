@@ -1,0 +1,154 @@
+namespace prompter
+
+priv fn white(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
+
+priv fn shape(t: Take) -> (f32, f32, f32) {
+    let (scale, alpha) = match t.closing {
+        .Some(at) => (1.0 - cubic(progress(t.now, at, CLOSE)), 1.0 - progress(t.now, at, CLOSE / 2))
+        .None => {
+            let p = progress(t.now, t.opened, OPEN)
+            let u = p - 1.0
+            (1.0 + 2.2 * u * u * u + 1.2 * u * u, ((p - 0.4) / 0.5).clamp(0.0, 1.0))
+        }
+    }
+    let w = t.display.notch_w + (WIDTH - t.display.notch_w) * scale
+    (w.min(WIDTH), t.display.band + EXTRA * scale, cubic(alpha))
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn strip(mut g: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, band: f32) {
+    if b.y <= a.y { return }
+    let top = ui.Color.from_rgb(0, 1.0 - 0.08 * ((a.y - band) / 22.0).clamp(0.0, 1.0))
+    let bottom = ui.Color.from_rgb(0, 1.0 - 0.08 * ((b.y - band) / 22.0).clamp(0.0, 1.0))
+    let right_a = pt(WIDTH - a.x, a.y)
+    let right_b = pt(WIDTH - b.x, b.y)
+    g.tri(a, right_a, b, top, top, bottom, 0)
+    g.tri(b, right_a, right_b, bottom, top, bottom, 0)
+}
+
+priv fn island(mut g: ui.canvas.Ctx, w: f32, h: f32, band: f32) {
+    let x = (WIDTH - w) * 0.5
+    let ear = EAR.min(w * 0.25)
+    let r = (0.5 * (h - ear)).min(w * 0.5 - ear).clamp(0.0, 28.0)
+    let side = x + ear
+    let p = pt(x, 0.0)
+    for i in 1..9 {
+        let t = i.to_f32() / 8.0
+        let q = pt(side - ear * (1.0 - t) * (1.0 - t), ear * t * t)
+        strip(mut g, p, q, band)
+        p = q
+    }
+    let bottom = h - r
+    let a = pt(side, band.min(bottom))
+    let b = pt(side, (band + 22.0).min(bottom))
+    strip(mut g, p, a, band)
+    strip(mut g, a, b, band)
+    p = pt(side, bottom)
+    strip(mut g, b, p, band)
+    for i in 1..13 {
+        let t = i.to_f32() / 12.0
+        let q = pt(side + r * t * t, h - r * (1.0 - t) * (1.0 - t))
+        strip(mut g, p, q, band)
+        p = q
+    }
+    let rim = ui.canvas.StrokeStyle { width: 1.0, ink: white(0.22) }
+    let y = h - 0.5
+    for i in 0..10 {
+        let a = 0.35 * h + (bottom - 0.35 * h) * i.to_f32() * 0.1
+        let b = 0.35 * h + (bottom - 0.35 * h) * (i + 1).to_f32() * 0.1
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: white(0.022 * (i.to_f32() + 0.5)) }
+        g.line(pt(side, a), pt(side, b), st)
+        g.line(pt(WIDTH - side, a), pt(WIDTH - side, b), st)
+    }
+    g.quad_bezier(pt(side, bottom), pt(side, y), pt(side + r, y), rim)
+    g.line(pt(side + r, y), pt(WIDTH - side - r, y), rim)
+    g.quad_bezier(pt(WIDTH - side - r, y), pt(WIDTH - side, y), pt(WIDTH - side, bottom), rim)
+}
+
+priv fn status(t: Take) -> str {
+    match t.listen {
+        .Starting => "Listening…"
+        .Downloading => "Getting voice model…"
+        .Failed(_) => "Not listening"
+        .Live => if t.paused() { "Paused" } else { "" }
+    }
+}
+
+priv fn clock(t: Take) -> str {
+    let secs = t.elapsed() / 1_000_000_000
+    "${secs / 60}:${secs % 60 / 10}${secs % 10}"
+}
+
+priv const BARS: [f32; 5] = [0.55, 0.85, 1.0, 0.75, 0.5]
+
+priv fn wings<Msg>(t: Take, mut v: ui.View<Msg>) {
+    let band = t.display.band
+    let wing = (WIDTH - t.display.notch_w) * 0.5 - EAR
+    let time = t.now.saturating_sub(t.opened).to_f32() / 1e9
+    let pulse: f32 = if t.paused() { 0.35 } else { 0.55 + 0.45 * (time * 3.2).sin().abs() }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(EAR + 22.0, band * 0.5 - 4.0, 8.0, 8.0),
+        radius: 4.0, fill: ui.Color.from_rgb(0xe3152f, pulse) })
+    let _ = v.paint_text(clock(t), ui.PaintText { at: ui.Rect.new(EAR + 38.0, 0.0, wing - 38.0, band),
+        font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO), trim_cap: true, color: white(0.86) })
+    let label = status(t)
+    if !label.is_empty() {
+        let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(WIDTH - EAR - wing, 0.0, wing - 24.0, band),
+            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), trim_cap: true, color: white(0.5) })
+        return
+    }
+    for i in 0..BARS.len() {
+        let wobble = 0.75 + 0.25 * (time * 9.0 + i.to_f32() * 1.7).sin()
+        let height = 3.0 + 13.0 * (t.level * BARS[i] * wobble).clamp(0.0, 1.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(WIDTH - EAR - 51.0 + 6.0 * i.to_f32(),
+            (band - height) * 0.5, 3.0, height), radius: 1.5, fill: white(0.4 + 0.5 * t.level) })
+    }
+}
+
+priv fn ink(t: Take, i: u64, next: Option<u64>, y: f32) -> f32 {
+    let alpha: f32 = if i < t.lit.len() {
+        0.34 + 0.60 * cubic(progress(t.now, t.lit[i], LIGHT))
+    } else if next == .Some(i) { 0.72 } else { 0.34 }
+    alpha * ((y + LINE).min(BODY - y) / LINE).clamp(0.0, 1.0)
+}
+
+priv fn words<Msg>(t: Take, mut v: ui.View<Msg>) {
+    let l = t.layout
+    let next = next_token(t)
+    let scroll = l.scroll.value(t.now)
+    if next.is_some() {
+        let caret = ui.Rect.new(l.x.value(t.now) - 7.0, l.y.value(t.now) - scroll + 3.0, l.w.value(t.now) + 14.0, LINE - 6.0)
+        let _ = v.paint_rect(ui.PaintRect { at: caret, radius: 9.0, fill: white(0.11), border_w: 1.0, border_color: white(0.09) })
+    }
+    let first = (scroll / LINE).floor().to_u64()
+    let last = std.num.min(first + 4, l.first.len() - 1)
+    for i in l.first[first]..l.first[last] {
+        let p = l.placed[i]
+        let y = p.y - scroll
+        let _ = v.paint_text(t.script.tokens[i].text, ui.PaintText { at: ui.Rect.new(p.x, y, p.w + 1.0, LINE),
+            font: ui.Font.sized(FONT, ui.FACE_SEMIBOLD), color: white(ink(t, i, next, y)) })
+    }
+    if t.listen is .Failed(message) {
+        v.col("error", ui.Box { h: .Fill, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.82)) }) }) { v =>
+            v.text_box("reason", message, .Fill, .Hug, v.style(ui.Style {
+                font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(white(0.7)) }))
+        }
+    }
+}
+
+pub fn Model.draw<Msg>(m: Model, mut v: ui.View<Msg>) {
+    let t = m.take
+    if t.layout.placed.is_empty() { return }
+    let (w, h, alpha) = shape(t)
+    v.stack("prompter", ui.Box.fixed(WIDTH, t.display.height())) { v =>
+        v.canvas_static("island", ui.Size { w: WIDTH, h: t.display.height() }) { g => island(mut g, w, h, t.display.band) }
+        if alpha <= 0.0 { return }
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets { left: MARGIN, top: t.display.band + TOP },
+            style: v.style(ui.Style { opacity: alpha }) }) { v =>
+            wings(t, mut v)
+            v.stack("script", ui.Box { w: .Fixed(COLUMN), h: .Fixed(BODY), style: v.style(ui.Style { clip_children: true }) }) { v =>
+                words(t, mut v)
+            }
+        }
+    }
+}

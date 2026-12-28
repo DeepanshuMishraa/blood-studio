@@ -169,10 +169,13 @@ fn clip_menu(s: Model, mut v: ui.View<Msg>) {
         }
         if video || sel is .Music(_) {
             note(mut v, "Speed")
-            v.row("speeds", ui.Box { gap: 4.0 }) { v =>
-                let rates: [f32; 4] = [0.5, 1.0, 1.5, 2.0]
-                for speed in rates {
-                    pill(mut v, "${speed}", "${hundredths(speed)}x", s.speed() == speed, .Clip(.Speed(speed)))
+            let rates: [f32; 10] = [0.5, 1.0, 1.2, 1.4, 1.5, 1.6, 1.8, 2.0, 3.0, 4.0]
+            for row in 0..3 {
+                v.row_ix(row, ui.Box { gap: 4.0 }) { v =>
+                    for i in row * 4..std.num.min(row * 4 + 4, rates.len()) {
+                        let speed = rates[i]
+                        pill(mut v, "${i}", "${hundredths(speed)}x", s.speed() == speed, .Clip(.Speed(speed)))
+                    }
                 }
             }
             note(mut v, "Custom speed")
