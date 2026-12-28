@@ -1,0 +1,98 @@
+namespace widgets
+
+priv fn rgb(value: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(value, a) }
+
+pub fn accent(radius: f32 = 9.0) -> ui.Style {
+    ui.Style { radius, border_w: 1.0, bg: .Some(rgb(0x115ff5)),
+        gradient: .Some(ui.Gradient { from: rgb(0x306dff), to: rgb(0x0757e7), vertical: true, rim_alpha: 0.21 }),
+        color: .Some(rgb(0xffffff)), shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.34 }
+}
+
+// A bright curved lip fades into the face over its first few points.
+pub fn shine<Msg>(mut v: ui.View<Msg>, r: f32 = 9.0) {
+    v.rect("shine", ui.Box { w: .Fill, h: .Fixed(r), style: v.style(ui.Style {
+        radii: .Some(ui.CornerRadii { tl: r, tr: r, br: 0.0, bl: 0.0 }),
+        gradient: .Some(ui.Gradient { from: rgb(0xffffff, 0.26), to: rgb(0xffffff, 0.0), vertical: true }) }) })
+    v.row("lip", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: r * 0.76, right: r * 0.76 } }) { v =>
+        v.rect("reflection", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style {
+            radius: 0.5, bg: .Some(rgb(0xffffff, 0.48)) }) })
+    }
+}
+
+pub fn key<Msg: std.Clone>(mut v: ui.View<Msg>, p: Palette, id: str, label: str, on: bool, move msg: Msg, compact: bool = false) {
+    let h = if compact { 29.0f32 } else { 32.0f32 }
+    let size = if compact { 12.0f32 } else { 13.0f32 }
+    let pad = ui.Insets.xy(if compact { 10.0 } else { 13.0 }, if compact { 6.0 } else { 7.0 })
+    let ink = if on { p.on_signal } else { p.text }
+    let face = ui.Style { radius: 9.0, pad, color: .Some(rgb(ink)), text_align: .Some(.Center),
+        bg: .Some(if on { ui.Color.clear() } else { rgb(p.key) }),
+        hover_bg: .Some(if on { rgb(0xffffff, 0.10) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.09) }),
+        pressed_bg: .Some(if on { rgb(0, 0.14) } else { ui.Color.mix_srgb(rgb(p.key), rgb(p.text), 0.17) }),
+        font: ui.Font.sized(size, typeface.SEMIBOLD), animate: true }
+    let surface = if on { accent() } else { ui.Style { radius: 9.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.14 } }
+    v.stack(id, ui.Box { w: .Hug, h: .Fixed(h), style: v.style(surface) }) { v =>
+        if on { shine(mut v) }
+        v.button_box("click", label, .Hug, .Fixed(h), v.style(face), msg.clone())
+    }
+}
+
+priv fn porcelain(r: f32) -> ui.Style {
+    ui.Style { radius: r, gradient: .Some(ui.Gradient { from: rgb(0xffffff), to: rgb(0xefefef), vertical: true }),
+        border_w: 1.0, border: .Some(rgb(0, 0.12)), shadow_alpha: 0.28, shadow_blur: 4.0, shadow_dy: 1.5 }
+}
+
+pub fn toggle<Msg>(mut v: ui.View<Msg>, p: Palette, on: bool) {
+    let style = if on { accent(7.0) } else { ui.Style { radius: 7.0, border_w: 1.0, border: .Some(rgb(p.text, 0.07)), bg: .Some(rgb(p.well)) } }
+    v.stack("switch", ui.Box { w: .Fixed(32.0), h: .Fixed(19.0), style: v.style(style) }) { v =>
+        if on { shine(mut v, 7.0) }
+        let x = v.spring("glide", if on { 15.0 } else { 2.0 }, ui.motion.SNAP)
+        v.col("offset", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 2.0 } }) { v =>
+            v.rect("knob", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0), style: v.style(porcelain(5.5)) })
+        }
+    }
+}
+
+pub fn knob_x(w: f32, fraction: f32) -> f32 { 3.0 + ui.clamp01(fraction) * (w - 18.0).max(0.0) }
+
+pub fn slider<Msg>(mut v: ui.View<Msg>, p: Palette, w: f32, label: str, value: str, fraction: f32, active: bool) {
+    let f = ui.clamp01(fraction)
+    let over = v.hover_within(v.scope_id())
+    v.col("body", ui.Box { w: .Fixed(w), gap: 7.0, pad: ui.Insets { top: 2.0, bottom: 4.0 } }) { v =>
+        v.row("caption", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            v.text("label", label, v.style(ui.Style { color: .Some(rgb(if active || over { p.text } else { p.muted })),
+                font: ui.Font.sized(13.0, typeface.REGULAR) }))
+            v.text("value", value, v.style(ui.Style { color: .Some(rgb(if active { p.signal } else { p.text })),
+                font: ui.Font.sized(11.5, typeface.MONO) }))
+        }
+        v.stack("well", ui.Box { w: .Fixed(w), h: .Fixed(28.0), style: v.style(ui.Style { bg: .Some(rgb(p.well)), radius: 10.0 }) }) { v =>
+            let x = knob_x(w, f)
+            v.col("inset", ui.Box { pad: ui.Insets.all(3.0), h: .Fill }) { v =>
+                let ramp = ui.Gradient { from: rgb(p.signal, if active { 0.30 } else { 0.18 }),
+                    to: rgb(p.signal, if active { 0.95 } else { 0.75 }), rim_alpha: 0.12 }
+                v.rect("fill", ui.Box { w: .Fixed((w - 6.0) * f), h: .Fixed(22.0),
+                    style: v.style(ui.Style { radius: 7.0, border_w: 1.0, gradient: .Some(ramp) }) })
+            }
+            v.canvas("detents", ui.Size { w, h: 28.0 }) { mut g, _ =>
+                for i in 0..7 {
+                    let at = i.to_f32() / 6.0
+                    let cx = 10.5 + (w - 21.0) * at
+                    let ink = rgb(if at <= f { 0xffffff } else { p.faint }, 0.7)
+                    g.line(ui.canvas.Pt.new(cx, 14.0), ui.canvas.Pt.new(cx + 0.01, 14.0),
+                        ui.canvas.StrokeStyle { width: 3.0, ink, caps: ui.CAP_ROUND })
+                }
+            }
+            if active {
+                v.col("halo", ui.Box { pad: ui.Insets { top: 1.0, left: x - 2.0 } }) { v =>
+                    v.rect("ring", ui.Box { w: .Fixed(16.0), h: .Fixed(26.0), style: v.style(ui.Style {
+                        radius: 7.0, bg: .Some(rgb(p.signal, 0.55)) }) })
+                }
+            }
+            v.col("offset", ui.Box { pad: ui.Insets { left: x, top: 3.0 } }) { v =>
+                v.row("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(22.0), align: .Center, justify: .Center,
+                    style: v.style(porcelain(5.0)) }) { v =>
+                    v.rect("grip", ui.Box { w: .Fixed(2.0), h: .Fixed(8.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(rgb(0, 0.14)) }) })
+                }
+            }
+        }
+    }
+}

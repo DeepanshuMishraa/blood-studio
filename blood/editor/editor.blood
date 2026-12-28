@@ -51,6 +51,7 @@ pub struct Model {
     pub sel: Option<Sel> = .None
     pub side: cue.KeyframeSide = .Start
     pub history: cue.History = cue.History.new()
+    active_slider: Option<Param> = .None
     pub dragging: bool = false
     pub peaks: Vec<f32> = []
     pub track: Track = Track {}
@@ -474,6 +475,7 @@ priv fn update(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>, dt: f64) {
         .Undo => { if s.history.undo(mut s.project) { s.restored() } }
         .Redo => { if s.history.redo(mut s.project) { s.restored() } }
         .Set { param, value, kind } => {
+            s.active_slider = if kind is .Start | .Move { .Some(param) } else { .None }
             if kind is .Cancel { s.dragging = false; return }
             if kind is .Start || !s.dragging { s.history.snapshot(s.project) }
             s.dragging = !(kind is .End)

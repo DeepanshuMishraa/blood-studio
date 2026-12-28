@@ -1,0 +1,14 @@
+namespace widgets
+
+test "the grip travels inside a three point inset without overrunning the track" {
+    assert knob_x(264.0, -0.5) == 3.0
+    assert knob_x(264.0, 0.5) == 126.0
+    assert knob_x(264.0, 1.5) + 12.0 == 261.0
+}
+
+test "accent keys have medium corners, a lit rim, a blue face and lift" {
+    let style = accent()
+    assert style.radius == 9.0 && style.border_w == 1.0 && style.shadow_dy > 0.0
+    assert style.gradient is .Some(g) && g.vertical && g.rim_alpha > 0.0 && g.from != g.to
+    assert DARK.signal == LIGHT.signal && DARK.on_signal == LIGHT.on_signal
+}

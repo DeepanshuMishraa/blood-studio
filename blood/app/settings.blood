@@ -4,7 +4,7 @@ namespace app
 pub enum Binding { Global(core.GlobalAction), Editor(core.EditorCommand) }
 
 pub enum Preference {
-    Page(u64), Theme(u64), Volume(f32), Sounds, SoundMenu(core.SoundEvent), Sound(core.SoundEvent, Option<str>)
+    Page(u64), Theme(u64), Volume(f32, ui.DragKind), Sounds, SoundMenu(core.SoundEvent), Sound(core.SoundEvent, Option<str>)
     Countdown(u32), Copy, Camera, Dock, Edge(core.HudEdge)
     Record(Binding), Clear(Binding), Bind(core.Shortcut), Cancel, Reset
 }
@@ -13,6 +13,7 @@ priv struct Preferences {
     open: bool = false
     page: u64 = 0
     recording: Option<Binding> = .None
+    volume_drag: bool = false
     sound: Option<core.SoundEvent> = .None
     notice: str = ""
     path: str = ""
@@ -42,7 +43,7 @@ priv fn system_light() -> bool needs { std.sys.Process } {
 
 priv fn apply_theme(mut s: App) {
     let light = s.settings.theme is .Light || (s.settings.theme is .System && s.prefs.system_light)
-    s.palette = if light { LIGHT } else { DARK }
+    s.palette = if light { widgets.LIGHT } else { widgets.DARK }
 }
 
 priv fn bind_shortcut(mut s: App, move sc: core.Shortcut) -> bool {
@@ -73,7 +74,11 @@ priv fn change_preference(mut s: App, move pref: Preference) needs { std.sys.Env
     match move pref {
         .Page(i) => { s.prefs.page = i; s.prefs.recording = .None; s.prefs.sound = .None; return }
         .Theme(i) => s.settings.theme = match i { 1 => .Light, 2 => .Dark, _ => .System }
-        .Volume(level) => s.settings.sounds.volume = ui.clamp01(level)
+        .Volume(level, kind) => {
+            s.prefs.volume_drag = kind is .Start | .Move
+            if !(kind is .Cancel) { s.settings.sounds.volume = (ui.clamp01(level) * 100.0).round() / 100.0 }
+            if s.prefs.volume_drag { return }
+        }
         .Sounds => s.settings.sounds.enabled = !s.settings.sounds.enabled
         .SoundMenu(e) => { s.prefs.sound = if s.prefs.sound == .Some(e) { .None } else { .Some(e) }; return }
         .Sound(e, file) => {
@@ -148,7 +153,7 @@ priv fn binding_row(s: App, mut v: ui.View<Msg>, which: Binding) {
     }
 }
 
-priv fn section(mut v: ui.View<Msg>, p: Palette, title: str, detail: str) {
+priv fn section(mut v: ui.View<Msg>, p: widgets.Palette, title: str, detail: str) {
     v.col(title, ui.Box { gap: 6.0, pad: ui.Insets { top: 12.0 } }) { v =>
         v.text("title", title, type_of(mut v, p.text, 18.0, typeface.SEMIBOLD))
         v.text("detail", detail, type_of(mut v, p.muted))
@@ -160,7 +165,7 @@ priv fn draw_sounds(s: App, mut v: ui.View<Msg>) {
     let sounds = s.settings.sounds
     switch_row(mut v, p, "enabled", "Play sounds", sounds.enabled, .Pref(.Sounds))
     v.text("about", "Shutter, countdown, recording and export cues.", type_of(mut v, p.muted))
-    slider(mut v, p, "volume", "Volume", sounds.volume, 500.0) { level => .Pref(.Volume(level)) }
+    volume_slider(s, mut v, 500.0)
     section(mut v, p, "Sounds", "Choose what Blood Studio plays for each event.")
     for e in core.SOUND_EVENT_ALL {
         let label = e.label()
@@ -220,12 +225,12 @@ priv fn draw_preferences(s: App, mut v: ui.View<Msg>) {
             match s.prefs.page {
                 0 => {
                     let selected: u64 = match s.settings.theme { .System => 0, .Light => 1, .Dark => 2 }
-                    let showing = if p.desk == LIGHT.desk { "Light" } else { "Dark" }
+                    let showing = if p.desk == widgets.LIGHT.desk { "Light" } else { "Dark" }
                     section(mut v, p, "Theme", if selected == 0 { "Following the system, showing $showing now." } else { "Blood Studio stays this way whatever your system is set to." })
                     v.row("previews", ui.Box { gap: 20.0, pad: ui.Insets.xy(0.0, 16.0) }) { v =>
                         for i in 0..3 {
-                            let swatch = if i == 0 { p } else if i == 1 { LIGHT } else { DARK }
-                            v.stack_ix(i, ui.Box { w: .Fixed(160.0), h: .Fixed(112.0), style: v.style(ui.Style { bg: .Some(hue(swatch.desk)), radius: 15.0, border_w: 1.5,
+                            let swatch = if i == 0 { p } else if i == 1 { widgets.LIGHT } else { widgets.DARK }
+                            v.stack_ix(i, ui.Box { w: .Fixed(160.0), h: .Fixed(112.0), style: v.style(ui.Style { bg: .Some(hue(swatch.desk)), radius: 9.0, border_w: 1.5,
                                 border: .Some(if selected == i { hue(p.signal) } else { hue(p.text, 0.13) }), animate: true }) }) { v =>
                                 v.col("content", ui.Box { pad: ui.Insets.all(14.0), h: .Fill, gap: 12.0 }) { v =>
                                     v.rect("bar", ui.Box { w: .Fixed(54.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(hue(swatch.text)), radius: 4.0 }) })

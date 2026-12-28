@@ -114,13 +114,13 @@ fn ColorTarget.write(t: ColorTarget, mut p: cue.Project, color: cue.Rgb) {
     }
 }
 
-fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
+fn color_field(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
     let c = target.read(s.project)
     v.row(label, ui.Box { gap: 8.0, align: .Center }) { v =>
         v.stack("color", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hue(c.u32(), 1.0)), radius: 12.0 }) }) { v =>
             hit(mut v, "pick", label, 12.0, .PickColor(target))
         }
-        pill(mut v, "pick", "${label}   ${c.hex()}", s.picker == .Some(target), .PickColor(target))
+        pill(skin, mut v, "pick", "${label}   ${c.hex()}", s.picker == .Some(target), .PickColor(target))
     }
     if s.picker != .Some(target) { return }
     let colors: [u32; 18] = [
@@ -134,7 +134,7 @@ fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
             v.row_ix(row, ui.Box { gap: 7.0 }) { v =>
                 for j in 0..6 {
                     let rgb = colors[row * 6 + j]
-                    let style = ui.Style { bg: .Some(hue(rgb, 1.0)), radius: 9.0, border_w: if rgb == c.u32() { 2.0 } else { 0.0 }, border: .Some(hot()) }
+                    let style = ui.Style { bg: .Some(hue(rgb, 1.0)), radius: 9.0, border_w: if rgb == c.u32() { 2.0 } else { 0.0 }, border: .Some(hue(skin.signal, 1.0)) }
                     v.stack_ix(j, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: v.style(style) }) { v =>
                         hit(mut v, "swatch", cue.rgb(rgb).hex(), 9.0, .Color(cue.rgb(rgb)))
                     }
@@ -142,8 +142,8 @@ fn color_field(s: Model, mut v: ui.View<Msg>, label: str, target: ColorTarget) {
             }
         }
         v.row("custom", ui.Box { gap: 8.0, align: .Center }) { v =>
-            v.field("hex", "Hex", s.hex, ui.FieldSpec { w: .Fixed(120.0), style: field_style(mut v) }) { move value => .Hex(move value) }
-            pill(mut v, "done", "Done", true, .CloseColor)
+            v.field("hex", "Hex", s.hex, ui.FieldSpec { w: .Fixed(120.0), style: field_style(skin, mut v) }) { move value => .Hex(move value) }
+            pill(skin, mut v, "done", "Done", true, .CloseColor)
         }
     }
 }
@@ -162,18 +162,18 @@ priv fn gradient(camera: bool, index: u64) -> Msg {
     .Look(.Fill { camera, fill: .Gradient { from: cue.rgb(from), to: cue.rgb(to) } })
 }
 
-fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w: f32) {
+fn fill_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w: f32) {
     v.row("kinds", ui.Box { gap: 5.0 }) { v =>
-        pill(mut v, "none", "None", fill is .None, .Look(.Fill { camera, fill: .None }))
-        pill(mut v, "color", "Color", fill is .Color(_), .Look(.Fill { camera, fill: .Color(cue.WHITE) }))
-        pill(mut v, "gradient", "Gradient", fill is .Gradient { .. }, gradient(camera, 0))
+        pill(skin, mut v, "none", "None", fill is .None, .Look(.Fill { camera, fill: .None }))
+        pill(skin, mut v, "color", "Color", fill is .Color(_), .Look(.Fill { camera, fill: .Color(cue.WHITE) }))
+        pill(skin, mut v, "gradient", "Gradient", fill is .Gradient { .. }, gradient(camera, 0))
     }
     v.row("files", ui.Box { gap: 5.0 }) { v =>
-        pill(mut v, "wallpapers", "Wallpapers", fill is .Wallpaper(_), .Look(.Fill { camera, fill: .Wallpaper(0) }))
-        pill(mut v, "image", "Choose image…", fill is .Image(_), .Host(.PickImage(camera)))
+        pill(skin, mut v, "wallpapers", "Wallpapers", fill is .Wallpaper(_), .Look(.Fill { camera, fill: .Wallpaper(0) }))
+        pill(skin, mut v, "image", "Choose image…", fill is .Image(_), .Host(.PickImage(camera)))
     }
     match fill {
-        .Color(_) => color_field(s, mut v, "Color", .Background(camera))
+        .Color(_) => color_field(skin, s, mut v, "Color", .Background(camera))
         .Gradient { from, to } => {
             let tile = (w - 25.0) / 6.0
             for row in 0..4 {
@@ -182,7 +182,7 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
                         let i = row * 6 + j
                         let (a, b) = GRADIENTS[i]
                         let chosen = from.u32() == a && to.u32() == b
-                        let style = ui.Style { radius: 9.0, border: .Some(bone()), border_w: if chosen { 2.0 } else { 0.0 },
+                        let style = ui.Style { radius: 9.0, border: .Some(hue(skin.text, 1.0)), border_w: if chosen { 2.0 } else { 0.0 },
                             gradient: .Some(ui.Gradient { from: hue(a, 1.0), to: hue(b, 1.0), vertical: true }) }
                         v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(tile), style: v.style(style) }) { v =>
                             hit(mut v, "gradient", "Gradient ${i + 1}", 9.0, gradient(camera, i))
@@ -190,8 +190,8 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
                     }
                 }
             }
-            color_field(s, mut v, "From", .From(camera))
-            color_field(s, mut v, "To", .To(camera))
+            color_field(skin, s, mut v, "From", .From(camera))
+            color_field(skin, s, mut v, "To", .To(camera))
         }
         .Wallpaper(index) => {
             let tile = (w - 18.0) / 4.0
@@ -202,11 +202,11 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
                     for j in 0..4 {
                         let slot = row * 4 + j
                         if slot == 3 {
-                            pill(mut v, "expand", if expanded { "Less" } else { "More" }, false, .MoreWallpapers(camera))
+                            pill(skin, mut v, "expand", if expanded { "Less" } else { "More" }, false, .MoreWallpapers(camera))
                             continue
                         }
                         let i = if slot > 3 { slot - 1 } else if slot == 2 && !expanded && index >= 3 && index < 55 { index } else { slot }
-                        let style = ui.Style { clip_children: true, radius: 9.0, border: .Some(hot()), border_w: if index == i { 2.0 } else { 0.0 } }
+                        let style = ui.Style { clip_children: true, radius: 9.0, border: .Some(hue(skin.signal, 1.0)), border_w: if index == i { 2.0 } else { 0.0 } }
                         v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(40.0), style: v.style(style) }) { v =>
                             if i < s.wallpapers.len() && !s.wallpapers[i].is_none() {
                                 v.image("thumbnail", ui.Size { w: tile, h: 40.0 }, s.wallpapers[i])
@@ -217,7 +217,7 @@ fn fill_controls(s: Model, mut v: ui.View<Msg>, fill: cue.Fill, camera: bool, w:
                 }
             }
         }
-        .Image(path) => note(mut v, path)
+        .Image(path) => note(skin, mut v, path)
         .None => {}
     }
 }
@@ -241,21 +241,21 @@ priv fn gcd(width: u32, height: u32) -> u32 {
     a
 }
 
-fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
+fn layout_panel(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32) {
     let selected = s.selected_preset()
     let tile = (w - 12.0) / 3.0
     for row in 0..5 {
         let group = cue.ASPECT_PRESETS[row * 3].group
         if row == 0 || group != cue.ASPECT_PRESETS[row * 3 - 1].group {
-            note(mut v, if group.is_empty() { "Aspect ratio" } else { group })
+            note(skin, mut v, if group.is_empty() { "Aspect ratio" } else { group })
         }
         v.row_at("ratios", row, ui.Box { gap: 6.0 }) { v =>
             for j in 0..3 {
                 let i = row * 3 + j
                 let p = cue.ASPECT_PRESETS[i]
                 let on = selected == .Some(i)
-                let style = ui.Style { bg: .Some(if on { hue(0x480C1A, 1.0) } else { plate() }), radius: 11.0,
-                    border_w: if on { 1.5 } else { 0.0 }, border: .Some(hot()), animate: true }
+                let style = ui.Style { bg: .Some(if on { hue(skin.signal, 0.15) } else { hue(skin.plate, 1.0) }), radius: 11.0,
+                    border_w: if on { 1.5 } else { 0.0 }, border: .Some(hue(skin.signal, 1.0)), animate: true }
                 v.stack_ix(j, ui.Box { w: .Fixed(tile), h: .Fixed(88.0), style: v.style(style) }) { v =>
                     v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { v =>
                         let k = 36.0 / std.num.max(p.w, p.h).to_f32()
@@ -263,13 +263,13 @@ fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
                         v.stack("icon", ui.Box { w: .Fixed(42.0), h: .Fixed(38.0) }) { v =>
                             let rw = p.w.to_f32() * k
                             let rh = p.h.to_f32() * k
-                            at(mut v, "shape", (42.0 - rw) / 2.0, (38.0 - rh) / 2.0, rw, rh, v.style(ui.Style { radius: 3.0, bg: .Some(if on { blood() } else { hue(0x573A40, 1.0) }) })) { _ => {} }
+                            at(mut v, "shape", (42.0 - rw) / 2.0, (38.0 - rh) / 2.0, rw, rh, v.style(ui.Style { radius: 3.0, bg: .Some(if on { hue(skin.signal, 1.0) } else { hue(skin.faint, 1.0) }) })) { _ => {} }
                             v.col("ratio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
-                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, bone(), 9.0, typeface.SEMIBOLD))
+                                v.text("value", "${p.w / divisor}:${p.h / divisor}", type_of(mut v, hue(skin.text, 1.0), 9.0, typeface.SEMIBOLD))
                             }
                         }
-                        v.text("name", p.label, type_of(mut v, bone(), 11.5, typeface.SEMIBOLD))
-                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, dust(), 10.0, typeface.REGULAR))
+                        v.text("name", p.label, type_of(mut v, hue(skin.text, 1.0), 11.5, typeface.SEMIBOLD))
+                        v.text("size", "${p.w} × ${p.h}", type_of(mut v, hue(skin.muted, 1.0), 10.0, typeface.REGULAR))
                     }
                     hit(mut v, "pick", "${p.group} ${p.label}", 11.0, .CanvasPreset(i))
                 }
@@ -278,48 +278,48 @@ fn layout_panel(s: Model, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-fn device_controls(s: Model, mut v: ui.View<Msg>) {
+fn device_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     let d = s.project.appearance.device
-    note(mut v, "Device")
-    pill(mut v, "none", "None", d is .None, .Look(.Device(.None)))
-    pill(mut v, "iphone", "iPhone 18 Pro Max", d is .Some(.IPhone18ProMax), .Look(.Device(.Some(.IPhone18ProMax))))
-    pill(mut v, "galaxy", "Galaxy S26 Ultra", d is .Some(.GalaxyS26Ultra), .Look(.Device(.Some(.GalaxyS26Ultra))))
-    pill(mut v, "duo", "iPhone Duo", d is .Some(.IPhoneDuo(_)), .Look(.Device(.Some(.IPhoneDuo(.Open)))))
-    pill(mut v, "mac", "MacBook Pro 14 M4", d is .Some(.MacBookPro14M4(_)), .Look(.Device(.Some(.MacBookPro14M4(.Open)))))
-    hinge(s, mut v)
+    note(skin, mut v, "Device")
+    pill(skin, mut v, "none", "None", d is .None, .Look(.Device(.None)))
+    pill(skin, mut v, "iphone", "iPhone 18 Pro Max", d is .Some(.IPhone18ProMax), .Look(.Device(.Some(.IPhone18ProMax))))
+    pill(skin, mut v, "galaxy", "Galaxy S26 Ultra", d is .Some(.GalaxyS26Ultra), .Look(.Device(.Some(.GalaxyS26Ultra))))
+    pill(skin, mut v, "duo", "iPhone Duo", d is .Some(.IPhoneDuo(_)), .Look(.Device(.Some(.IPhoneDuo(.Open)))))
+    pill(skin, mut v, "mac", "MacBook Pro 14 M4", d is .Some(.MacBookPro14M4(_)), .Look(.Device(.Some(.MacBookPro14M4(.Open)))))
+    hinge(skin, s, mut v)
 }
 
-fn hinge(s: Model, mut v: ui.View<Msg>) {
+fn hinge(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     let key: Option<cue.Keyframe> = if s.effect() is .Some(i) { .Some(s.project.zoom.blocks[i].keyframe(s.side)) } else { .None }
     if s.project.appearance.device is .Some(.IPhoneDuo(rest)) {
         let fold: Option<cue.DuoFold> = if key is .Some(k) { k.fold } else { .Some(rest) }
-        note(mut v, "Fold")
+        note(skin, mut v, "Fold")
         v.row("fold", ui.Box { gap: 5.0 }) { v =>
-            if key is .Some(_) { pill(mut v, "rest", "Resting", fold is .None, .Look(.Fold(.None))) }
-            pill(mut v, "open", "Open", fold == .Some(.Open), .Look(.Fold(.Some(.Open))))
-            pill(mut v, "folded", "Folded", fold == .Some(.Folded), .Look(.Fold(.Some(.Folded))))
+            if key is .Some(_) { pill(skin, mut v, "rest", "Resting", fold is .None, .Look(.Fold(.None))) }
+            pill(skin, mut v, "open", "Open", fold == .Some(.Open), .Look(.Fold(.Some(.Open))))
+            pill(skin, mut v, "folded", "Folded", fold == .Some(.Folded), .Look(.Fold(.Some(.Folded))))
         }
     }
     if s.project.appearance.device is .Some(.MacBookPro14M4(rest)) {
         let lid: Option<cue.Lid> = if key is .Some(k) { k.lid } else { .Some(rest) }
-        note(mut v, "Lid")
+        note(skin, mut v, "Lid")
         v.row("lid", ui.Box { gap: 5.0 }) { v =>
-            if key is .Some(_) { pill(mut v, "rest", "Resting", lid is .None, .Look(.Lid(.None))) }
-            pill(mut v, "open", "Open", lid == .Some(.Open), .Look(.Lid(.Some(.Open))))
-            pill(mut v, "closed", "Closed", lid == .Some(.Closed), .Look(.Lid(.Some(.Closed))))
+            if key is .Some(_) { pill(skin, mut v, "rest", "Resting", lid is .None, .Look(.Lid(.None))) }
+            pill(skin, mut v, "open", "Open", lid == .Some(.Open), .Look(.Lid(.Some(.Open))))
+            pill(skin, mut v, "closed", "Closed", lid == .Some(.Closed), .Look(.Lid(.Some(.Closed))))
         }
     }
 }
 
-fn shadow_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
+fn shadow_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32) {
     let shadow = s.project.appearance.scene_shadow
-    note(mut v, "Scene shadows")
+    note(skin, mut v, "Scene shadows")
     let tile = (w - 24.0) / 5.0
     for row in 0..3 {
         v.row_at("shadows", row, ui.Box { gap: 6.0 }) { v =>
             for j in 0..5 {
                 let i = row * 5 + j
-                if i == 0 { pill(mut v, "none", "Off", shadow is .None, .Look(.Shadow(.None))) }
+                if i == 0 { pill(skin, mut v, "none", "Off", shadow is .None, .Look(.Shadow(.None))) }
                 else {
                     let msg = Msg.Look(.Shadow(.Some((i - 1).to_u8())))
                     if i <= s.shadows.len() && !s.shadows[i - 1].is_none() {
@@ -329,14 +329,14 @@ fn shadow_controls(s: Model, mut v: ui.View<Msg>, w: f32) {
                         }
                     } else {
                         let chosen = if shadow is .Some(sh) { sh.pattern.to_u64() == i - 1 } else { false }
-                        pill(mut v, "${i}", "${i}", chosen, move msg)
+                        pill(skin, mut v, "${i}", "${i}", chosen, move msg)
                     }
                 }
             }
         }
     }
     if shadow is .Some(sh) {
-        flip(mut v, if sh.overlay { "Overlay" } else { "Underlay" }, sh.overlay, .Look(.Overlay))
-        sliders(s, mut v, [Param.SceneShadowOpacity], w)
+        flip(skin, mut v, if sh.overlay { "Overlay" } else { "Underlay" }, sh.overlay, .Look(.Overlay))
+        sliders(skin, s, mut v, [Param.SceneShadowOpacity], w)
     }
 }

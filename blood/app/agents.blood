@@ -22,7 +22,7 @@ priv fn client_badge(lib: Library, mut v: ui.View<Msg>, i: u64, size: f32) {
     }
 }
 
-priv fn draw_agents(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+priv fn draw_agents(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
     let width = (v.width() - 84.0).min(880.0)
     let live = lib.port != 0
     let selected = lib.client

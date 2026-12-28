@@ -230,7 +230,7 @@ fn Model.canvas_event(mut s: Model, e: ui.DragEvent) {
     else { s.end_annotation(stroke, e.kind is .Cancel) }
 }
 
-fn annotation_tools(s: Model, mut v: ui.View<Msg>) {
+fn annotation_tools(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     v.row("annotation-tools", ui.Box { gap: 5.0, align: .Center, justify: .Center }) { v =>
         for tool in [Tool.Select, Tool.Shape(.Rect), Tool.Shape(.Ellipse), Tool.Shape(.Line), Tool.Shape(.Arrow), Tool.Text, Tool.Pixelate, Tool.Spotlight, Tool.Pen, Tool.Highlighter] {
             let name = match tool {
@@ -245,13 +245,13 @@ fn annotation_tools(s: Model, mut v: ui.View<Msg>) {
                 .Pen => "Draw"
                 .Highlighter => "Highlighter"
             }
-            pill(mut v, name, name, s.tool == tool, .Tool(tool))
+            pill(skin, mut v, name, name, s.tool == tool, .Tool(tool))
         }
-        if s.sel is .Some(.Text(_)) { pill(mut v, "delete", "Delete", false, .Delete) }
+        if s.sel is .Some(.Text(_)) { pill(skin, mut v, "delete", "Delete", false, .Delete) }
     }
 }
 
-fn annotation_surface(s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
+fn annotation_surface(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
     bare(mut v, "canvas", "Canvas", 0.0, .Escape)
     v.on_drag { e => .Some(.Canvas(e)) }
     let .Some(.Text(id)) = s.sel else { return }
@@ -264,65 +264,65 @@ fn annotation_surface(s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
             if a.kind is .Text { text, size, color, .. } {
                 let box_w = (w * r.w + 50.0).max(180.0).min(w)
                 at(mut v, "edit", x.min(w - box_w), y, box_w, 42.0, ui.StyleId.none()) { v =>
-                    let style = ui.Style { color: .Some(hue(color.u32(), 1.0)), bg: .Some(plate()), radius: 8.0, font: ui.Font.sized((size * h / 1080.0).clamp(12.0, 28.0), typeface.MEDIUM) }
+                    let style = ui.Style { color: .Some(hue(color.u32(), 1.0)), bg: .Some(hue(skin.plate, 1.0)), radius: 8.0, font: ui.Font.sized((size * h / 1080.0).clamp(12.0, 28.0), typeface.MEDIUM) }
                     v.field("text", "Add text", text, ui.FieldSpec { style: v.style(style) }) { move value => .Text(move value) }
                 }
             }
         } else {
-            let style = ui.Style { border: .Some(hot()), border_w: 1.5, radius: 3.0 }
+            let style = ui.Style { border: .Some(hue(skin.signal, 1.0)), border_w: 1.5, radius: 3.0 }
             at(mut v, "selection", x - 3.0, y - 3.0, w * r.w.abs() + 6.0, h * r.h.abs() + 6.0, v.style(style)) { _ => {} }
         }
     }
 }
 
-fn text_controls(s: Model, mut v: ui.View<Msg>, id: u64, w: f32, h: f32) {
+fn text_controls(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, id: u64, w: f32, h: f32) {
     for a in s.project.annotations {
         if a.id != id { continue }
         let .Text { text, size, style, align, backdrop, color } = a.kind else { return }
-        v.scroll("type", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius: 22.0, bg: .Some(well()) }) }) { v =>
+        v.scroll("type", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius: 14.0, bg: .Some(hue(skin.well, 1.0)) }) }) { v =>
             v.col("tools", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(16.0), gap: 10.0 }) { v =>
-                v.text("title", "Text", type_of(mut v, bone(), 22.0, typeface.BOLD))
-                v.field("value", "Add text", text, ui.FieldSpec { style: field_style(mut v) }) { move value => .Text(move value) }
-                note(mut v, "Style")
+                v.text("title", "Text", type_of(mut v, hue(skin.text, 1.0), 22.0, typeface.BOLD))
+                v.field("value", "Add text", text, ui.FieldSpec { style: field_style(skin, mut v) }) { move value => .Text(move value) }
+                note(skin, mut v, "Style")
                 for face in [cue.TextFace.Simple, cue.TextFace.Bold, cue.TextFace.Mono, cue.TextFace.Rounded] {
                     let label = match face { .Simple => "Simple", .Bold => "Bold", .Mono => "Mono", .Rounded => "Rounded" }
-                    pill(mut v, label, label, face == style, .TextStyle(.Face(face)))
+                    pill(skin, mut v, label, label, face == style, .TextStyle(.Face(face)))
                 }
-                note(mut v, "Size")
+                note(skin, mut v, "Size")
                 for row in 0..3 {
                     v.row_ix(row, ui.Box { gap: 7.0 }) { v =>
                         let sizes: [f32; 9] = [16.0, 24.0, 32.0, 40.0, 56.0, 72.0, 96.0, 128.0, 160.0]
                         for j in 0..3 {
                             let value = sizes[row * 3 + j]
-                            pill(mut v, "${j}", "${value.to_u32()}", size == value, .TextStyle(.Size(value)))
+                            pill(skin, mut v, "${j}", "${value.to_u32()}", size == value, .TextStyle(.Size(value)))
                         }
                     }
                 }
-                note(mut v, "Color")
+                note(skin, mut v, "Color")
                 v.row("swatches", ui.Box { gap: 5.0 }) { v =>
                     for rgb in [0xFFFFFFu32, 0x18181B, 0xEF4444, 0xF97316, 0xFACC15, 0x22C55E, 0x3B82F6, 0xA855F7] {
                         let c = cue.rgb(rgb)
-                        let tile = ui.Style { bg: .Some(hue(rgb, 1.0)), border_w: if color == c { 2.0 } else { 0.0 }, border: .Some(bone()), radius: 11.0 }
+                        let tile = ui.Style { bg: .Some(hue(rgb, 1.0)), border_w: if color == c { 2.0 } else { 0.0 }, border: .Some(hue(skin.text, 1.0)), radius: 11.0 }
                         v.stack("${rgb}", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: v.style(tile) }) { v =>
                             hit(mut v, "choose", c.hex(), 11.0, .TextStyle(.Color(c)))
                         }
                     }
                 }
-                note(mut v, "Backdrop")
+                note(skin, mut v, "Backdrop")
                 v.row("backdrops", ui.Box { gap: 5.0 }) { v =>
                     for b in [cue.TextBackdrop.Standard, cue.TextBackdrop.Box, cue.TextBackdrop.Pill] {
                         let label = match b { .Standard => "Standard", .Box => "Box", .Pill => "Pill" }
-                        pill(mut v, label, label, backdrop == b, .TextStyle(.Backdrop(b)))
+                        pill(skin, mut v, label, label, backdrop == b, .TextStyle(.Backdrop(b)))
                     }
                 }
-                note(mut v, "Alignment")
+                note(skin, mut v, "Alignment")
                 v.row("align", ui.Box { gap: 5.0 }) { v =>
                     for position in [cue.TextAlignment.Left, cue.TextAlignment.Center, cue.TextAlignment.Right] {
                         let label = match position { .Left => "Left", .Center => "Center", .Right => "Right" }
-                        pill(mut v, label, label, align == position, .TextStyle(.Align(position)))
+                        pill(skin, mut v, label, label, align == position, .TextStyle(.Align(position)))
                     }
                 }
-                pill(mut v, "done", "Done", true, .FinishText)
+                pill(skin, mut v, "done", "Done", true, .FinishText)
             }
         }
     }

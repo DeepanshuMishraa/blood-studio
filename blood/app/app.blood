@@ -28,7 +28,7 @@ pub struct App {
     priv focused_editor: Option<u64> = .None
     priv next_id: u64 = 1
     priv library_open: bool = true
-    priv palette: Palette = DARK
+    priv palette: widgets.Palette = widgets.DARK
     priv settings: core.Settings = core.Settings.fresh()
     priv prefs: Preferences = Preferences {}
     priv bar: CaptureBar = CaptureBar {}
@@ -100,7 +100,7 @@ priv fn save_document(mut d: Document) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
+priv fn draw_dialog(s: App, mut v: ui.View<Msg>, p: widgets.Palette) {
     let lib = s.lib
     let search = lib.palette
     let width: f32 = if search || s.choosing { 540.0 } else { 410.0 }
@@ -180,7 +180,7 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
             .Picker => draw_picker(s.picker, mut v)
             .Project(ix) => for d in s.documents {
                 if d.id == ix {
-                    v.scope("ed", |move child: editorui.Msg| -> Msg { .Edit(ix, move child) }) { child => editorui.draw(d.model, mut child) }
+                    v.scope("ed", |move child: editorui.Msg| -> Msg { .Edit(ix, move child) }) { child => editorui.draw(d.model, mut child, s.palette) }
                     if s.pairing == .Some(ix) { pair_dialog(s, d, mut v) }
                     if !s.error.is_empty() { draw_dialog(s, mut v, s.palette) }
                 }

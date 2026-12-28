@@ -139,13 +139,13 @@ fn Crop.drag(mut c: Crop, e: ui.DragEvent, src: cue.Source) {
     c.rect = r
 }
 
-fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
+fn crop_view(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
     let src = s.project.source
     let scale = ((w - 80.0) / src.width.to_f32().max(1.0)).min((h - 132.0) / src.height.to_f32().max(1.0))
     let pw = src.width.to_f32() * scale
     let ph = src.height.to_f32() * scale
     let r = c.rect
-    v.stack("crop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(stage()), radius: 18.0 }) }) { v =>
+    v.stack("crop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(hue(skin.stage, 1.0)), radius: 18.0 }) }) { v =>
         at(mut v, "image", (w - pw) / 2.0, (h - ph) / 2.0, pw, ph, ui.StyleId.none()) { v =>
             let image = if s.crop_image.is_none() { s.image } else { s.crop_image }
             if !image.is_none() { v.image("source", ui.Size { w: pw, h: ph }, image) }
@@ -154,7 +154,7 @@ fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
                 let y = ph * r.y
                 let right = pw * (r.x + r.w)
                 let bottom = ph * (r.y + r.h)
-                let shade = hue(0x060206, 0.68)
+                let shade = hue(0, 0.68)
                 for band in 0..4 {
                     let top: f32 = if band == 0 { 0.0 } else if band == 1 { bottom } else { y }
                     let end = if band == 0 { y } else if band == 1 { ph } else { bottom }
@@ -164,7 +164,7 @@ fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
                     if end > top && edge > left { g.line(pt(left, mid), pt(edge, mid), ui.canvas.StrokeStyle { width: end - top, ink: shade }) }
                 }
                 for i in 0..4 {
-                    let line = thread(if i == 0 || i == 3 { 2.0 } else { 0.5 }, bone())
+                    let line = thread(if i == 0 || i == 3 { 2.0 } else { 0.5 }, hue(skin.text, 1.0))
                     let xx = x + r.w * pw * i.to_f32() / 3.0
                     let yy = y + r.h * ph * i.to_f32() / 3.0
                     g.line(pt(xx, y), pt(xx, bottom), line)
@@ -177,18 +177,18 @@ fn crop_view(s: Model, mut v: ui.View<Msg>, c: Crop, w: f32, h: f32) {
         v.col("bars", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), justify: .SpaceBetween }) { v =>
             v.row("aspects", ui.Box { gap: 6.0, justify: .Center }) { v =>
                 for a in [CropAspect.Any, CropAspect.Original, CropAspect.Wide, CropAspect.Standard, CropAspect.Square, CropAspect.Portrait] {
-                    pill(mut v, a.label(), a.label(), c.aspect == a, .CropAspect(a))
+                    pill(skin, mut v, a.label(), a.label(), c.aspect == a, .CropAspect(a))
                 }
             }
             v.row("save", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
-                let spec = ui.FieldSpec { w: .Fixed(78.0), style: field_style(mut v) }
+                let spec = ui.FieldSpec { w: .Fixed(78.0), style: field_style(skin, mut v) }
                 v.field("width", "Width", "${(r.w * src.width.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: true, value: move value } }
-                note(mut v, "×")
+                note(skin, mut v, "×")
                 v.field("height", "Height", "${(r.h * src.height.to_f32()).round().to_u32()}", spec) { move value => .CropDimension { width: false, value: move value } }
-                note(mut v, "px")
-                pill(mut v, "reset", "Reset", false, .CropReset)
-                pill(mut v, "cancel", "Cancel", false, .Crop)
-                pill(mut v, "apply", "Save crop", true, .CropSave)
+                note(skin, mut v, "px")
+                pill(skin, mut v, "reset", "Reset", false, .CropReset)
+                pill(skin, mut v, "cancel", "Cancel", false, .Crop)
+                pill(skin, mut v, "apply", "Save crop", true, .CropSave)
             }
         }
     }

@@ -45,9 +45,9 @@ fn Model.song_event(mut s: Model, ev: ui.DragEvent) {
     s.changed()
 }
 
-fn song_view(s: Model, mut v: ui.View<Msg>, m: cue.Music, w: f32) {
+fn song_view(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, m: cue.Music, w: f32) {
     let secs = s.song_duration
-    note(mut v, m.file)
+    note(skin, mut v, m.file)
     if secs > 0.0 {
         let r = m.playback_range(secs)
         v.stack("song", ui.Box { w: .Fixed(w), h: .Fixed(58.0) }) { v =>
@@ -59,15 +59,15 @@ fn song_view(s: Model, mut v: ui.View<Msg>, m: cue.Music, w: f32) {
                     let x = i.to_f32() * 3.0
                     let t = secs * i.to_f64() / count.to_f64()
                     let bar = (level * 24.0).max(1.0)
-                    g.line(pt(x, 29.0 - bar), pt(x, 29.0 + bar), thread(2.0, if t >= r.start && t <= r.end { hot() } else { dust() }))
+                    g.line(pt(x, 29.0 - bar), pt(x, 29.0 + bar), thread(2.0, if t >= r.start && t <= r.end { hue(skin.signal, 1.0) } else { hue(skin.muted, 1.0) }))
                 }
             }
             bare(mut v, "range", "Select music range", 9.0, .Clip(.WholeSong))
             v.on_drag { ev => .Some(.Song(ev)) }
         }
-        note(mut v, "${fmt_time(r.start)} – ${fmt_time(r.end)}")
-        if m.range is .Some(_) { pill(mut v, "whole", "Use whole song", false, .Clip(.WholeSong)) }
+        note(skin, mut v, "${fmt_time(r.start)} – ${fmt_time(r.end)}")
+        if m.range is .Some(_) { pill(skin, mut v, "whole", "Use whole song", false, .Clip(.WholeSong)) }
     }
-    pill(mut v, "preview", "Preview music", false, .Host(.PreviewMusic))
-    pill(mut v, "remove", "Remove music", false, .Clip(.RemoveMusic))
+    pill(skin, mut v, "preview", "Preview music", false, .Host(.PreviewMusic))
+    pill(skin, mut v, "remove", "Remove music", false, .Clip(.RemoveMusic))
 }

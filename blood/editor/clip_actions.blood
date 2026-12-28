@@ -125,65 +125,65 @@ fn Model.clip_action(mut s: Model, action: ClipAction) {
     s.changed()
 }
 
-fn clip_menu(s: Model, mut v: ui.View<Msg>) {
+fn clip_menu(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>) {
     let .Some(sel) = s.sel else { return }
     let video = sel is .Segment(_)
     v.col("menu", ui.Box { gap: 8.0, w: .Fill }) { v =>
         v.row("title", ui.Box { justify: .SpaceBetween, align: .Center }) { v =>
-            note(mut v, "Edit layer")
-            pill(mut v, "close", "Close", false, .Cancel)
+            note(skin, mut v, "Edit layer")
+            pill(skin, mut v, "close", "Close", false, .Cancel)
         }
         match sel {
             .Segment(i) => {
                 if i < s.project.segments.len() {
-                    flip(mut v, "Hide cursor", s.project.segments[i].hide_cursor, .Clip(.HideCursor))
-                    pill(mut v, "clear", "Clear trims", false, .Clip(.Clear))
-                    if i > 0 { pill(mut v, "prev", "Merge with previous", false, .Clip(.Previous)) }
-                    if i + 1 < s.project.segments.len() { pill(mut v, "next", "Merge with next", false, .Clip(.Next)) }
+                    flip(skin, mut v, "Hide cursor", s.project.segments[i].hide_cursor, .Clip(.HideCursor))
+                    pill(skin, mut v, "clear", "Clear trims", false, .Clip(.Clear))
+                    if i > 0 { pill(skin, mut v, "prev", "Merge with previous", false, .Clip(.Previous)) }
+                    if i + 1 < s.project.segments.len() { pill(skin, mut v, "next", "Merge with next", false, .Clip(.Next)) }
                 }
             }
             .Zoom(i) => {
                 if i < s.project.zoom.blocks.len() {
                     let label = if s.project.zoom.blocks[i].disabled { "Enable" } else { "Disable" }
-                    pill(mut v, "enable", label, false, .Clip(.Toggle))
-                    pill(mut v, "copy", "Copy effects", false, .Clip(.Copy))
-                    if s.zoom_clipboard is .Some(_) { pill(mut v, "paste", "Paste effects", false, .Clip(.Paste)) }
-                    pill(mut v, "restore", "Restore all click zooms", false, .Clip(.Restore))
-                    pill(mut v, "all", "Enable all effects", false, .Clip(.EnableAll))
-                    pill(mut v, "off", "Disable all effects", false, .Clip(.DisableAll))
-                    pill(mut v, "clear", "Delete all effects", false, .Clip(.DeleteAll))
+                    pill(skin, mut v, "enable", label, false, .Clip(.Toggle))
+                    pill(skin, mut v, "copy", "Copy effects", false, .Clip(.Copy))
+                    if s.zoom_clipboard is .Some(_) { pill(skin, mut v, "paste", "Paste effects", false, .Clip(.Paste)) }
+                    pill(skin, mut v, "restore", "Restore all click zooms", false, .Clip(.Restore))
+                    pill(skin, mut v, "all", "Enable all effects", false, .Clip(.EnableAll))
+                    pill(skin, mut v, "off", "Disable all effects", false, .Clip(.DisableAll))
+                    pill(skin, mut v, "clear", "Delete all effects", false, .Clip(.DeleteAll))
                 }
             }
             .CamClip(_) => {
-                pill(mut v, "match", "Match video look", false, .Clip(.Match))
-                pill(mut v, "duplicate", "Duplicate", false, .Clip(.Duplicate))
+                pill(skin, mut v, "match", "Match video look", false, .Clip(.Match))
+                pill(skin, mut v, "duplicate", "Duplicate", false, .Clip(.Duplicate))
             }
             .Music(_) => {
-                pill(mut v, "audio", "Select audio…", false, .Host(.PickMusic))
-                pill(mut v, "split", "Split at playhead", false, .Clip(.SplitMusic))
-                pill(mut v, "full", "Reset to full length", false, .Clip(.FullLength))
-                if s.project.audio.music is .Some(m) { pill(mut v, "music", if m.level.on { "Mute music" } else { "Unmute music" }, false, .Toggle(.Music)) }
-                pill(mut v, "remove", "Remove music", false, .Clip(.RemoveMusic))
+                pill(skin, mut v, "audio", "Select audio…", false, .Host(.PickMusic))
+                pill(skin, mut v, "split", "Split at playhead", false, .Clip(.SplitMusic))
+                pill(skin, mut v, "full", "Reset to full length", false, .Clip(.FullLength))
+                if s.project.audio.music is .Some(m) { pill(skin, mut v, "music", if m.level.on { "Mute music" } else { "Unmute music" }, false, .Toggle(.Music)) }
+                pill(skin, mut v, "remove", "Remove music", false, .Clip(.RemoveMusic))
             }
             .Text(_) => {}
         }
         if video || sel is .Music(_) {
-            note(mut v, "Speed")
+            note(skin, mut v, "Speed")
             let rates: [f32; 10] = [0.5, 1.0, 1.2, 1.4, 1.5, 1.6, 1.8, 2.0, 3.0, 4.0]
             for row in 0..3 {
                 v.row_ix(row, ui.Box { gap: 4.0 }) { v =>
                     for i in row * 4..std.num.min(row * 4 + 4, rates.len()) {
                         let speed = rates[i]
-                        pill(mut v, "${i}", "${hundredths(speed)}x", s.speed() == speed, .Clip(.Speed(speed)))
+                        pill(skin, mut v, "${i}", "${hundredths(speed)}x", s.speed() == speed, .Clip(.Speed(speed)))
                     }
                 }
             }
-            note(mut v, "Custom speed")
+            note(skin, mut v, "Custom speed")
             v.row("custom", ui.Box { gap: 8.0 }) { v =>
-                v.field("speed", "Custom speed", s.speed_input, ui.FieldSpec { w: .Fixed(104.0), style: field_style(mut v) }) { move t => .SpeedInput(move t) }
-                pill(mut v, "apply", "Apply", true, .Clip(.Custom))
+                v.field("speed", "Custom speed", s.speed_input, ui.FieldSpec { w: .Fixed(104.0), style: field_style(skin, mut v) }) { move t => .SpeedInput(move t) }
+                pill(skin, mut v, "apply", "Apply", true, .Clip(.Custom))
             }
         }
-        pill(mut v, "delete", "Delete clip", false, .Delete)
+        pill(skin, mut v, "delete", "Delete clip", false, .Delete)
     }
 }

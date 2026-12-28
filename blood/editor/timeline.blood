@@ -169,7 +169,7 @@ fn Model.track_event(mut s: Model, e: TrackEvent) {
     s.changed()
 }
 
-priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f32, start: f64, end: f64) {
+priv fn clip(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f32, start: f64, end: f64) {
     let x = a.x(start)
     let right = a.x(end)
     if right < 0.0 || x > a.width { return }
@@ -184,19 +184,24 @@ priv fn clip(s: Model, mut v: ui.View<Msg>, a: Axis, item: Sel, label: str, y: f
         let wide = ((right - pull.min(0.0)).min(a.width) - left).max(3.0)
         let live = start <= s.playhead && s.playhead < end
         let glow = ui.clamp01(v.spring("glow", if live || selected { 1.0 } else { 0.0 }, ui.motion.SETTLE))
-        let color = if item is .Segment(_) { hue(0x593A40, 1.0) } else { blood() }
-        let face = ui.Style { radius: 9.0, clip_children: true, border_w: if selected { 1.5 } else { 0.0 }, border: .Some(bone()),
-            gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(hue(0x5C202A, 1.0), color, glow), to: hue(0x391820, 1.0), vertical: true }) }
+        let base: u32 = match item {
+            .Segment(_) => 0x4a4a4d, .Zoom(_) => 0xf2a63b, .CamClip(_) => 0x3cc4a6,
+            .Music(_) => 0xee6f97, .Text(_) => 0xa58cf5
+        }
+        let color = hue(base, 1.0)
+        let face = ui.Style { radius: 8.0, clip_children: true, border_w: if selected { 1.5 } else { 0.0 }, border: .Some(hue(skin.text, 1.0)),
+            gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(color, hue(0xffffff, 1.0), glow * 0.10),
+                to: ui.Color.mix_srgb(color, hue(0, 1.0), 0.18), vertical: true }) }
         at(mut v, "clip", left, y + thin / 2.0 - up * 3.0, wide, 30.0 - thin, v.style(face)) { v =>
             if wide >= 40.0 {
                 v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { v =>
-                    v.text("name", label, type_of(mut v, bone(), 12.0, typeface.SEMIBOLD))
+                    v.text("name", label, type_of(mut v, hue(if item is .Segment(_) { 0xffffff } else { 0x151515 }, 1.0), 11.5, typeface.SEMIBOLD))
                 }
             }
             if selected && wide >= 24.0 {
                 v.canvas("grips", ui.Size { w: wide, h: 30.0 - thin }) { mut g, _ =>
-                    if x >= 0.0 { g.line(pt(7.0, 9.0), pt(7.0, 21.0 - thin), thread(2.0, bone())) }
-                    if right <= a.width { g.line(pt(wide - 7.0, 9.0), pt(wide - 7.0, 21.0 - thin), thread(2.0, bone())) }
+                    if x >= 0.0 { g.line(pt(7.0, 9.0), pt(7.0, 21.0 - thin), thread(2.0, hue(skin.text, 1.0))) }
+                    if right <= a.width { g.line(pt(wide - 7.0, 9.0), pt(wide - 7.0, 21.0 - thin), thread(2.0, hue(skin.text, 1.0))) }
                 }
             }
             bare(mut v, "drag", label, 9.0, .Select(item))
@@ -244,18 +249,18 @@ priv fn wheel(a: Axis, kind: ui.InputKind) -> ui.Reply<Msg> {
     .Pass
 }
 
-fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
+fn timeline(skin: widgets.Palette, s: Model, mut v: ui.View<Msg>, w: f32) {
     let h = s.track_height()
     let a = s.axis(w)
     let head = v.spring("head", a.x(s.playhead), ui.motion.INSTANT)
     let tail = v.spring("tail", a.x(s.playhead), TAIL)
-    v.stack("tracks", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(well()), radius: 18.0, clip_children: true }) }) { v =>
+    v.stack("tracks", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(hue(skin.well, 1.0)), radius: 18.0, clip_children: true }) }) { v =>
         v.canvas("ticks", ui.Size { w, h }) { mut g, _ =>
             let step = (a.pps * (18.0 / a.pps).ceil()).max(1.0)
             let (first, last) = visible_samples(a.x(0.0), step, 10000000, w)
             for i in first..last {
                 let x = a.x(0.0) + i.to_f32() * step
-                g.line(pt(x, 10.0), pt(x, if i % 5 == 0 { 20.0 } else { 15.0 }), thread(1.0, dust()))
+                g.line(pt(x, 10.0), pt(x, if i % 5 == 0 { 20.0 } else { 15.0 }), thread(1.0, hue(skin.muted, 1.0)))
             }
             let count = (a.pps * s.duration().to_f32() / 3.0).floor().to_u64()
             if !s.peaks.is_empty() {
@@ -265,7 +270,7 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
                     let t = s.out_to_src(a.time(x)) / s.project.source.duration.max(0.001)
                     let j = (t.clamp(0.0, 1.0) * (s.peaks.len() - 1).to_f64()).to_u64()
                     let size = (s.peaks[j] * 9.0).max(0.75)
-                    g.line(pt(x, 105.0 - size), pt(x, 105.0 + size), thread(2.0, dust()))
+                    g.line(pt(x, 105.0 - size), pt(x, 105.0 + size), thread(2.0, hue(skin.muted, 1.0)))
                 }
             }
         }
@@ -273,7 +278,7 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
         v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Seek(a.time(ev.x - ev.rect.x))) } }
         at(mut v, "effects", 0.0, 26.0, w, 30.0, ui.StyleId.none()) { v =>
             if s.project.zoom.blocks.is_empty() {
-                v.row("hint", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { v => note(mut v, "Click or drag to add motion effects") }
+                v.row("hint", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { v => note(skin, mut v, "Click or drag to add motion effects") }
             }
             bare(mut v, "create", "Add motion effect", 9.0, .AddZoom)
             v.on_drag { ev =>
@@ -284,45 +289,45 @@ fn timeline(s: Model, mut v: ui.View<Msg>, w: f32) {
         }
         for i in 0..s.project.zoom.blocks.len() {
             let b = s.project.zoom.blocks[i]
-            clip(s, mut v, a, .Zoom(i), "Zoom  ${hundredths(b.scale)}x", 26.0, s.project.out_time(b.start) ?? b.start, s.project.out_time(b.end) ?? b.end)
+            clip(skin, s, mut v, a, .Zoom(i), "Zoom  ${hundredths(b.scale)}x", 26.0, s.project.out_time(b.start) ?? b.start, s.project.out_time(b.end) ?? b.end)
         }
         let t: f64 = 0.0
         for i in 0..s.project.segments.len() {
             let seg = s.project.segments[i]
-            clip(s, mut v, a, .Segment(i), "${s.project.name}  ·  ${hundredths(seg.speed)}x", 60.0, t, t + seg.out_len())
+            clip(skin, s, mut v, a, .Segment(i), "${s.project.name}  ·  ${hundredths(seg.speed)}x", 60.0, t, t + seg.out_len())
             t += seg.out_len()
         }
         let row: f32 = 118.0
-        if !s.captions.chips.is_empty() { caption_track(s, mut v, a, row); row += 30.0 }
+        if !s.captions.chips.is_empty() { caption_track(skin, s, mut v, a, row); row += 30.0 }
         for i in 0..s.project.camera.clips.len() {
             let c = s.project.camera.clips[i]
-            clip(s, mut v, a, .CamClip(i), "Camera", row, c.start, c.end)
+            clip(skin, s, mut v, a, .CamClip(i), "Camera", row, c.start, c.end)
         }
         if !s.project.camera.clips.is_empty() { row += 34.0 }
         if s.project.audio.music is .Some(m) {
             for i in 0..m.clips.len() {
                 let c = m.clips[i]
-                clip(s, mut v, a, .Music(i), m.file, row, c.start, c.end)
+                clip(skin, s, mut v, a, .Music(i), m.file, row, c.start, c.end)
             }
             row += 34.0
         }
         for annotation in s.project.annotations {
-            if annotation.time is .Some(span) { clip(s, mut v, a, .Text(annotation.id), "Text", row, span.start, span.end) }
+            if annotation.time is .Some(span) { clip(skin, s, mut v, a, .Text(annotation.id), "Text", row, span.start, span.end) }
         }
         if a.max_scroll > 0.0 {
             at(mut v, "scroll", 0.0, h - 13.0, w, 13.0, ui.StyleId.none()) { v =>
                 let width = w * a.fit / a.pps
                 let left = (w - width) * a.scroll / a.max_scroll
-                at(mut v, "thumb", left, 3.0, width, 5.0, v.style(ui.Style { radius: 3.0, bg: .Some(dust()) })) { _ => {} }
+                at(mut v, "thumb", left, 3.0, width, 5.0, v.style(ui.Style { radius: 3.0, bg: .Some(hue(skin.muted, 1.0)) })) { _ => {} }
                 bare(mut v, "scroll-bar", "Scroll timeline", 3.0, .Fit)
                 v.on_drag { e => .Some(.Scroll { ratio: ui.clamp01((e.x - e.rect.x - width / 2.0) / (w - width)), width: w }) }
             }
         }
         v.canvas("thread", ui.Size { w, h }) { mut g, _ =>
             let bow = (head - tail).clamp(-70.0, 70.0)
-            g.quad_bezier(pt(head, 14.0), pt(head - bow * 0.35, h * 0.5), pt(head - bow, h), thread(2.5, bone()))
-            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(13.0, bone()))
-            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(6.0, blood()))
+            g.quad_bezier(pt(head, 14.0), pt(head - bow * 0.35, h * 0.5), pt(head - bow, h), thread(2.5, hue(skin.text, 1.0)))
+            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(13.0, hue(skin.text, 1.0)))
+            g.line(pt(head, 14.0), pt(head + 0.01, 14.0), thread(6.0, hue(skin.signal, 1.0)))
         }
     }
     v.on_input { move ev => wheel(a, ev.kind) }

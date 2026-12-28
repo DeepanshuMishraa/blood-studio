@@ -113,7 +113,7 @@ priv fn scan(mut lib: Library) -> bool needs { std.sys.Fs, std.sys.Clock } fails
     changed || old.len() > 0
 }
 
-priv fn draw_card(lib: Library, c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
+priv fn draw_card(lib: Library, c: Card, mut v: ui.View<Msg>, p: widgets.Palette, width: f32) {
     let h = 168.0f32
     let over = v.hover_within(v.scope_id())
     let up = v.spring("lift", if over { 1.0 } else { 0.0 }, LIFT)
@@ -139,7 +139,7 @@ priv fn draw_card(lib: Library, c: Card, mut v: ui.View<Msg>, p: Palette, width:
         bare(mut v, "open", c.name, .Open(c.dir.clone()))
         if over {
             at(mut v, "options", width - 43.0, 3.0 + 6.0 * up, 34.0, 30.0, ui.StyleId.none()) { v =>
-                v.button_box("more", "…", .Fill, .Fill, v.style(ui.Style { bg: .Some(hue(0, 0.63)), radius: 15.0,
+                v.button_box("more", "…", .Fill, .Fill, v.style(ui.Style { bg: .Some(hue(0, 0.63)), radius: 9.0,
                     color: .Some(hue(0xffffff)), font: ui.Font.sized(14.0, typeface.SEMIBOLD), text_align: .Some(.Center), pad: ui.Insets.xy(0.0, 5.0), fade_enter: true }), .More(c.dir.clone()))
             }
         }
@@ -150,7 +150,7 @@ priv fn draw_card(lib: Library, c: Card, mut v: ui.View<Msg>, p: Palette, width:
     }
 }
 
-priv fn page_head(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+priv fn page_head(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
     v.row("header", ui.Box { align: .Center, pad: ui.Insets { left: 32.0, right: 32.0, top: 26.0, bottom: 18.0 }, gap: 22.0 }) { v =>
         for page in [false, true] {
             let name = if page { "Agents" } else { "Captures" }
@@ -179,7 +179,7 @@ priv fn page_head(lib: Library, mut v: ui.View<Msg>, p: Palette) {
     }
 }
 
-priv fn draw_grid(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+priv fn draw_grid(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
     let width = (v.width() - 84.0).max(240.0)
     let cols = std.num.clamp((width / 240.0).to_u64(), 2, 6)
     let card_width = (width + 20.0) / cols.to_f32() - 20.0
@@ -207,7 +207,7 @@ priv fn draw_grid(lib: Library, mut v: ui.View<Msg>, p: Palette) {
     }
 }
 
-priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: widgets.Palette) {
     v.key(.Char('k'), ui.Mods { cmd: true }, .Search)
     v.key(.Char('o'), ui.Mods { cmd: true }, .ChooseLibrary)
     v.key(.Char('i'), ui.Mods { cmd: true }, .Import)
