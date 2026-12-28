@@ -17,6 +17,7 @@ priv enum CameraSource {
 
 pub struct CameraFeed {
     pub camera: str
+    priv raw: bool = false
     priv path: str
     priv source: CameraSource
     priv buf: std.bytes.Bytes
@@ -24,6 +25,15 @@ pub struct CameraFeed {
 }
 
 pub fn CameraFeed.start(camera: str) -> CameraFeed needs { std.sys.Env, std.sys.Process } fails { MediaError } {
+    if !(std.os.target() is .MacOs) {
+        let windows = std.os.target() is .Windows
+        let driver = if windows { "dshow" } else { "v4l2" }
+        let device = if windows { "video=$camera" } else { camera.clone() }
+        let filter = "fps=24,crop=min(iw\\,ih):min(iw\\,ih),scale=$FRAME_SIDE:$FRAME_SIDE,hflip"
+        let cmd = command("ffmpeg", ["-nostdin", "-v", "error", "-f", driver, "-i", device, "-an", "-vf", filter,
+            "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"])
+        return CameraFeed { camera: camera.clone(), path: "", raw: true, source: .Process(spawn(cmd, false)?), buf: std.bytes.Bytes.new() }
+    }
     let cmd = command(helper_path(), ["camera-stream", "--camera", camera.clone(), "--size", "$FRAME_SIDE"])
     CameraFeed { camera: camera.clone(), path: "", source: .Process(spawn(cmd, true)?), buf: std.bytes.Bytes.new() }
 }
@@ -98,11 +108,21 @@ priv fn camera_frame(mut buf: std.bytes.Bytes) -> Poll {
     .Frame(CameraFrame { side, bgra: std.bytes.Bytes.into_vec(move bgra) })
 }
 
+priv fn raw_frame(mut buf: std.bytes.Bytes) -> Poll {
+    let n = FRAME_SIDE.to_u64() * FRAME_SIDE.to_u64() * 4
+    if buf.len() < n { return .Waiting }
+    let bytes = std.bytes.Bytes.with_capacity(n)
+    bytes.push_bytes(buf.view_range(0, n))
+    buf.consume(n)
+    .Frame(CameraFrame { side: FRAME_SIDE, bgra: std.bytes.Bytes.into_vec(move bytes) })
+}
+
 pub fn CameraFeed.poll(mut f: CameraFeed) -> Poll needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Fs } {
     if f.failed is .Some(m) { return .Failed(m.clone()) }
     let latest = Poll.Waiting
     for _ in 0..256 {
-        match move camera_frame(mut f.buf) {
+        let decoded = if f.raw { raw_frame(mut f.buf) } else { camera_frame(mut f.buf) }
+        match move decoded {
             .Frame(frame) => { latest = .Frame(move frame); continue }
             .Failed(m) => { f.failed = .Some(m.clone()); return .Failed(move m) }
             .Waiting => ()

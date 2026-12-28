@@ -96,14 +96,15 @@ priv fn close_recording(move recording: Option<media.Recording>) needs { std.sys
     }
 }
 
-priv fn start_recording(mut s: App) -> Option<media.Recording> needs { std.sys.Host, core.Desktop } {
+priv fn start_recording(mut s: App, mut feed: Option<media.CameraFeed>) -> Option<media.Recording> needs { std.sys.Host, core.Desktop } {
     let dir = core.new_capture_dir_at(s.lib.root, .Recording) catch { e => { s.bar.open = true; s.bar.notice = "Cannot create recording folder: $e"; return .None } }
     let phone = s.bar.target is .Phone(_)
     let opts = media.RecordOptions {
-        camera: if phone { .None } else { s.bar.camera.clone() }, camera_preview: s.settings.camera_preview,
+        camera: if phone { .None } else { s.bar.camera.clone() }, camera_preview: s.settings.camera_preview && !s.camera.dismissed && std.os.target() is .MacOs,
         mic: s.bar.mic.clone(), system_audio: s.settings.system_audio, keys: s.settings.record_keys && std.os.target() is .MacOs, fps: 60,
     }
     let session = media.Recording.start(s.bar.target, dir, opts) catch { e => { s.bar.open = true; s.bar.notice = e.message(); return .None } }
+    stop_feed(std.mem.replace(mut feed, session.take_camera_feed()))
     let origin = ui.app.Point.new(12.0, 64.0)
     for screen in s.bar.devices.displays {
         if s.bar.target is .Display(id) && id != screen.id { continue }
@@ -140,16 +141,16 @@ priv fn finish_recording(mut s: App, move session: media.Recording, action: Reco
     open_project(mut s, dir)
 }
 
-priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App) -> bool needs { std.sys.Host, core.Desktop } {
+priv fn sync_recording(mut recording: Option<media.Recording>, mut s: App, mut feed: Option<media.CameraFeed>) -> bool needs { std.sys.Host, core.Desktop } {
     let action = std.mem.replace(mut s.hud.action, .None)
     if action.is_none() && !s.hud.active { return false }
     let current = std.mem.replace(mut recording, .None)
     match move current {
-        .None => if action is .Some(.Start) { close_recording(std.mem.replace(mut recording, start_recording(mut s))) }
+        .None => if action is .Some(.Start) { close_recording(std.mem.replace(mut recording, start_recording(mut s, mut feed))) }
         .Some(session) => {
             if action is .Some(a) && a is .Stop | .Discard | .Restart {
                 finish_recording(mut s, move session, a)
-                if a is .Restart && s.error.is_empty() { close_recording(std.mem.replace(mut recording, start_recording(mut s))) }
+                if a is .Restart && s.error.is_empty() { close_recording(std.mem.replace(mut recording, start_recording(mut s, mut feed))) }
                 return true
             }
             if action is .Some(.Pause) && s.hud.paused.is_none() {

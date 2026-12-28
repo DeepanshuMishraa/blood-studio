@@ -1,0 +1,12 @@
+namespace media
+
+test "portable camera waits for a complete BGRA frame and preserves the next prefix" {
+    let n = FRAME_SIDE.to_u64() * FRAME_SIDE.to_u64() * 4
+    let buf = std.bytes.Bytes.with_capacity(n + 1)
+    buf.push_bytes(Vec.filled<u8>(n - 1, 23))
+    assert raw_frame(mut buf) is .Waiting
+    buf.push_byte(255)
+    buf.push_byte(17)
+    assert raw_frame(mut buf) is .Frame(pic) && pic.side == FRAME_SIDE && pic.bgra.len() == n && pic.bgra[n - 1] == 255
+    assert buf.len() == 1 && buf.byte(0) == 17
+}

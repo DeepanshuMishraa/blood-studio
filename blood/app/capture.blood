@@ -104,7 +104,7 @@ priv fn on_bar(mut s: App, move action: BarAction, mut cmds: ui.Cmds<Msg>) needs
         .Phone(i) => if i < s.bar.phones.len() { s.bar.menu = .None; s.bar.target = .Phone(s.bar.phones[i].id.clone()) }
         .PhoneStart(video) => { s.bar.video = video; cmds.send(.Bar(.Begin)) }
         .Device(camera, id) => {
-            if camera { s.bar.camera = move id } else { s.bar.mic = move id }
+            if camera { s.camera.dismissed = false; s.bar.camera = move id } else { s.bar.mic = move id }
             s.bar.menu = .None
         }
         .SystemAudio => { s.settings.system_audio = !s.settings.system_audio; save_prefs(mut s) }

@@ -1,7 +1,7 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker, Prompt }
+pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker, Prompt, Camera }
 
 pub enum Msg {
     Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
@@ -9,7 +9,7 @@ pub enum Msg {
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
     Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
-    Record(RecordAction), Pulse, Pump
+    Record(RecordAction), Pulse, Pump, MoveCamera(f32, f32)
     Action(actions.Event), Pick(PickAction)
 }
 
@@ -32,6 +32,7 @@ pub struct App {
     priv settings: core.Settings = core.Settings.fresh()
     priv prefs: Preferences = Preferences {}
     priv bar: CaptureBar = CaptureBar {}
+    priv camera: CameraBubble = CameraBubble {}
     priv prompt: prompter.Model = prompter.Model.new()
     priv hud: RecordingHud = RecordingHud {}
     priv rendering: Option<u64> = .None
@@ -74,7 +75,7 @@ priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
 
 priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
     sh.on_quit(.Quit)
-    sh.every("pump", std.time.millis(if s.rendering.is_some() { 12 } else if s.prompt.window().is_some() { 16 } else { 80 }), .Pump)
+    sh.every("pump", std.time.millis(if s.rendering.is_some() { 12 } else if s.prompt.window().is_some() { 16 } else if s.camera.device.is_some() { 32 } else { 80 }), .Pump)
     if s.library_open {
         sh.window_with(.Library, "Blood Studio", ui.app.WindowSpec { kind: .Standard {
             initial_size: ui.app.Size.new(1180.0, 780.0), min: .Some(ui.app.Size.new(820.0, 480.0)) } })
@@ -87,6 +88,7 @@ priv fn shell(s: App, mut sh: ui.app.Shell<Window, Msg>) {
         sh.on_close(.Close(.Settings))
     }
     if s.bar.open { capture_shell(s.bar, mut sh) }
+    camera_shell(s.camera, mut sh)
     if s.hud.active { recording_shell(s, mut sh) }
     if s.prompt.window() is .Some(spec) {
         sh.window_with(.Prompt, "Teleprompter", spec)
@@ -185,6 +187,7 @@ priv fn draw(id: Window, s: App, mut v: ui.View<Msg>) {
             .Capture => draw_capture(s, mut v)
             .Hud => draw_hud(s, mut v)
             .Prompt => s.prompt.draw(mut v)
+            .Camera => draw_camera(s, mut v)
             .Picker => draw_picker(s.picker, mut v)
             .Project(ix) => for d in s.documents {
                 if d.id == ix {
@@ -221,6 +224,9 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Capture => if !s.hud.active { open_bar(mut s.bar) }
         .Bar(action) => on_bar(mut s, move action, mut cmds)
         .Record(action) => s.hud.action = .Some(action)
+        .MoveCamera(dx, dy) => if s.camera.origin is .Some(pos) {
+            s.camera.origin = .Some(ui.app.Point.new(pos.x + dx, pos.y + if std.os.target() is .MacOs { -dy } else { dy }))
+        }
         .Pulse => update_elapsed(mut s.hud)
         .Pump => {
             if s.lib.cards.is_empty() && !s.lib.agents {
@@ -293,6 +299,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             .Capture => { s.bar.open = false; s.bar.due = .None; s.picker = Picker {} }
             .Hud => s.hud.action = .Some(.Stop)
             .Prompt => s.hud.action = .Some(.HidePrompt)
+            .Camera => s.camera.dismissed = true
             .Picker => { s.picker = Picker {}; s.bar.hidden = false }
             .Project(ix) => {
                 for d in mut s.documents {
@@ -419,6 +426,8 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
         if !mcp.disabled() { runner.set_idle_wait_ms(50) }
         let playback = Playback {}
         defer Playback.close(move playback)
+        let feed: Option<media.CameraFeed> = .None
+        defer stop_feed(move feed)
         let voice = prompter.Voice.new()
         defer prompter.Voice.shutdown(move voice)
         let recording: Option<media.Recording> = .None
@@ -447,8 +456,12 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
             sync_shortcuts(mut shortcuts, mut s)
             let was_recording = s.hud.active
             let action = s.hud.action
-            if sync_recording(mut recording, mut s) { runner.invalidate_all(); runner.wake_now() }
+            if action is .Some(.Start) | .Some(.Restart) | .Some(.Stop) | .Some(.Discard) {
+                clear_camera(mut s, mut feed)
+            }
+            if sync_recording(mut recording, mut s, mut feed) { runner.invalidate_all(); runner.wake_now() }
             sync_prompt(mut runner, mut s, mut voice, was_recording, action)
+            sync_camera(mut s, mut feed, mut runner)
         }
         0
 }

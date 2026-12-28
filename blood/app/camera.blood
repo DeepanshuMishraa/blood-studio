@@ -1,0 +1,102 @@
+namespace app
+
+priv const CAMERA_SIDE: f32 = 200.0
+
+priv struct CameraBubble {
+    device: Option<str> = .None
+    image: ui.ImageId = ui.ImageId.none()
+    origin: Option<ui.app.Point> = .None
+    dismissed: bool = false
+}
+
+priv fn camera_shell(b: CameraBubble, mut sh: ui.app.Shell<Window, Msg>) {
+    if b.device.is_none() || b.dismissed { return }
+    sh.window_with(.Camera, "Camera Preview", ui.app.WindowSpec { screen_share_private: true, kind: .OverlayHud {
+        size: ui.app.Size.new(CAMERA_SIDE, CAMERA_SIDE), origin: b.origin, close: .Ask } })
+    sh.on_close(.Close(.Camera))
+}
+
+priv fn draw_camera(s: App, mut v: ui.View<Msg>) {
+    let c = s.camera
+    v.stack("camera", ui.Box { h: .Fill, style: v.style(ui.Style {
+        radius: 32.0, bg: .Some(hue(s.palette.plate)), clip_children: true }) }) { v =>
+        if !c.image.is_none() { v.image("frame", ui.Size { w: CAMERA_SIDE, h: CAMERA_SIDE }, c.image) }
+        else {
+            v.row("loading", ui.Box { h: .Fill, justify: .Center, align: .Center }) { v =>
+                v.text("hint", "Starting camera…", type_of(mut v, s.palette.muted))
+            }
+        }
+        bare(mut v, "move", "Move camera preview", .Pump)
+        v.on_drag { ev => if ev.kind is .End { .Some(.MoveCamera(ev.dx, ev.dy)) } else { .None } }
+    }
+}
+
+priv fn stop_feed(move feed: Option<media.CameraFeed>) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    match move feed { .Some(f) => media.CameraFeed.close(move f), .None => () }
+}
+
+priv fn clear_camera(mut s: App, mut feed: Option<media.CameraFeed>) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    stop_feed(std.mem.replace(mut feed, .None))
+    s.camera.device = .None
+    s.camera.image = ui.ImageId.none()
+}
+
+priv fn install_camera(mut b: CameraBubble, mut runner: ui.app.Runner<Window, Msg>, move frame: media.CameraFrame) needs { ui.WindowHost } {
+    let side = frame.side.to_u64()
+    let _ = runner.with_window(.Camera) { w =>
+        if ui.ExternalSlot.new(0) is .Some(slot) && w.upload_external(slot, frame.bgra, side, side, .Bgra8) {
+            if !b.image.is_external() { w.release_image(b.image) }
+            b.image = ui.ImageId.external(slot)
+        } else {
+            let i = 0u64
+            while i < frame.bgra.len() {
+                let blue = frame.bgra[i]
+                frame.bgra[i] = frame.bgra[i + 2]
+                frame.bgra[i + 2] = blue
+                i += 4
+            }
+            let old = if b.image.is_external() { ui.ImageId.none() } else { b.image }
+            b.image = w.replace_image(old, frame.bgra, side, side)
+        }
+    }
+    runner.invalidate(.Camera)
+}
+
+priv fn sync_camera(mut s: App, mut feed: Option<media.CameraFeed>, mut runner: ui.app.Runner<Window, Msg>)
+    needs { std.sys.Host, ui.WindowHost } {
+    if !s.settings.camera_preview || s.camera.dismissed || (!s.hud.active && (!s.bar.open || s.bar.hidden || s.bar.mode != 1)) {
+        if s.camera.device.is_some() || feed.is_some() { clear_camera(mut s, mut feed) }
+        return
+    }
+    if (!s.hud.active && s.camera.device != s.bar.camera) || (s.hud.active && feed.is_some() && s.camera.device.is_none()) {
+        if !s.hud.active {
+            clear_camera(mut s, mut feed)
+            let .Some(device) = s.bar.camera else { return }
+            let stream = media.CameraFeed.start(device) catch {
+                e => { s.camera.dismissed = true; s.bar.notice = e.message(); return }
+            }
+            stop_feed(std.mem.replace(mut feed, .Some(move stream)))
+        }
+        s.camera.device = s.bar.camera.clone()
+        if s.camera.origin.is_none() && s.bar.devices.displays.get_view(0) is .Some(screen) {
+            let y = if std.os.target() is .MacOs { 110.0f32 } else { screen.height - CAMERA_SIDE - 110.0 }
+            s.camera.origin = .Some(ui.app.Point.new(screen.x + screen.width - CAMERA_SIDE - 16.0, screen.y + y))
+        }
+        runner.wake_now()
+    }
+    if !runner.is_open(.Camera) { return }
+    match move std.mem.replace(mut feed, .None) {
+        .Some(stream) => {
+            match move stream.poll() {
+                .Frame(frame) => install_camera(mut s.camera, mut runner, move frame)
+                .Waiting => ()
+                .Failed(message) => {
+                    s.camera.dismissed = true
+                    if s.hud.active { s.hud.message = move message } else { s.bar.notice = move message }
+                }
+            }
+            stop_feed(std.mem.replace(mut feed, .Some(move stream)))
+        }
+        .None => ()
+    }
+}
