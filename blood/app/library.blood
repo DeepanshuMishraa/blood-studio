@@ -61,6 +61,7 @@ priv struct Library {
     copy_id: u64 = 0
     pulse: f32 = 1.0
     index: core.Index = core.Index.new()
+    cursor: u64 = 0
     cards: Vec<Card> = []
     today: std.time.Date
     kind: u64 = 0
@@ -92,6 +93,7 @@ priv fn scan(mut lib: Library) -> bool needs { std.sys.Fs, std.sys.Clock } fails
     let changed = today != lib.today
     lib.today = today
     let .Some(entries) = move lib.index.scan_changed(lib.root) else { return changed }
+    lib.cursor = 0
     let old: Map<str, Card> = []
     let prev = std.mem.take(mut lib.cards)
     for c in move prev { old.insert(c.dir.clone(), move c) }

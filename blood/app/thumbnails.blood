@@ -1,0 +1,70 @@
+namespace app
+
+priv struct Thumb {
+    dir: str
+    revision: core.Revision
+    index: u64
+}
+
+priv struct Tile {
+    target: Thumb
+    pixels: Option<image.Image>
+}
+
+priv fn matches_file(target: Thumb) -> bool needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.stat(core.project_path(target.dir)) else { return false }
+    let stamp = target.revision
+    info.file_id() == stamp.id && info.modified == stamp.modified && info.changed == stamp.changed && info.len == stamp.len
+}
+
+// The disk cache is shared with Cue. Never mark a thumbnail newer than the
+// edit it represents, even if a save overlaps the render or PNG encoding.
+priv fn thumbnail(target: Thumb, renderer: render.Renderer) -> Option<image.Image>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let path = std.path.join_in(std.path.host_flavor(), target.dir, "thumb.png")
+    if (try std.sys.Fs.stat(path)) is .Ok(stamp) && stamp.modified.ns >= target.revision.modified.ns {
+        if read_png(path, 2097152) is .Some(pic) { return .Some(move pic) }
+    }
+    let .Ok(p) = try core.load(target.dir) else { return .None }
+    p.appearance.aspect = cue.AspectRatio { w: 640, h: 400 }
+    let .Ok(pm) = move (try export.render_still_in(project_library(target.dir), renderer, target.dir, p, (640, 400))) else {
+        return read_png(core.screenshot_file(target.dir), 33554432)
+    }
+    let pic = image.Image { w: pm.w, h: pm.h, pixels: gfx.Pixmap.take_demultiplied(move pm) }
+    if (try image.png_encode(pic)) is .Ok(bytes) && matches_file(target) {
+        if (try std.sys.Fs.write_atomic(path, bytes)).is_ok() {
+            let _ = try std.sys.Fs.set_times(path, .Omit, .At(target.revision.modified))
+        }
+    }
+    .Some(move pic)
+}
+
+priv fn accept_tile(mut runner: ui.app.Runner<Window, Msg>, mut lib: Library, move tile: Tile) needs { ui.WindowHost } {
+    let i = tile.target.index
+    if i >= lib.cards.len() || lib.cards[i].dir != tile.target.dir || lib.cards[i].revision != tile.target.revision { return }
+    lib.cards[i].checked = true
+    let .Some(pic) = move tile.pixels else { return }
+    let id = ui.ImageId.none()
+    let _ = runner.with_window(.Library) { w => id = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
+    lib.cards[i].image = id
+    runner.invalidate(.Library)
+}
+
+// At most one outstanding thumbnail. Edits and foreground exports have priority.
+priv fn sync_thumbnails(mut runner: ui.app.Runner<Window, Msg>, mut s: App, jobs: Jobs) needs { ui.WindowHost } {
+    if jobs.tiles.try_recv() is .Ok(tile) {
+        s.loading_tile = false
+        if runner.is_open(.Library) { accept_tile(mut runner, mut s.lib, move tile) }
+    }
+    if s.loading_tile || !runner.is_open(.Library) || s.hud.active || s.busy.is_some() || s.lib.agents { return }
+    while s.lib.cursor < s.lib.cards.len() {
+        let i = s.lib.cursor
+        if s.lib.cards[i].checked { s.lib.cursor += 1; continue }
+        let target = Thumb { dir: s.lib.cards[i].dir.clone(), revision: s.lib.cards[i].revision, index: i }
+        if jobs.inbox.try_send(.Thumbnail(move target)).is_ok() {
+            s.lib.cursor += 1
+            s.loading_tile = true
+        }
+        break
+    }
+}

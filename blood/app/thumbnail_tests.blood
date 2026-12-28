@@ -1,0 +1,33 @@
+namespace app
+
+test "a saved edit invalidates the card and the worker cannot publish an outdated thumbnail" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-thumb")?
+        defer tmp.close_quiet()
+        let dir = tmp.join("project")?
+        std.sys.Fs.make_dir_all(dir)?
+        let pic = gfx.Pixmap.new(64, 40).get()?
+        pic.fill(gfx.Color.WHITE)
+        assert pic.save_png(core.screenshot_file(dir))
+        let p = core.import_screenshot(dir, 64, 40, .Bare)?
+        let lib = Library { root: tmp.path(), today: std.time.civil_from_days(0) }
+        assert scan(mut lib)?
+        let target = Thumb { dir: dir.clone(), revision: lib.cards[0].revision, index: 0 }
+        let renderer = render.Renderer.new(gfx.Resources.at(""))
+        defer render.Renderer.release(move renderer)
+        let first = thumbnail(target, renderer)
+        assert first is .Some(im) && im.w == 640 && im.h == 400
+        let path = std.path.join(dir, "thumb.png")
+        let bytes = std.sys.Fs.read(path)?
+        assert matches_file(target)
+        assert thumbnail(target, renderer).is_some()
+        p.name = "Edited"
+        core.save(dir, p)?
+        assert !matches_file(target)
+        assert scan(mut lib)?
+        assert !lib.cards[0].checked && lib.cards[0].name == "Edited"
+        let _ = thumbnail(target, renderer)
+        assert std.sys.Fs.read(path)? == bytes
+        assert !scan(mut lib)?
+    }
+}

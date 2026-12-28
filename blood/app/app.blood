@@ -38,6 +38,7 @@ pub struct App {
     priv hud: RecordingHud = RecordingHud {}
     priv rendering: Option<u64> = .None
     priv import_path: Option<str> = .None
+    priv loading_tile: bool = false
     priv busy: Option<u64> = .None
     priv reveal: Option<str> = .None
     priv pairing: Option<u64> = .None
@@ -288,6 +289,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Close(id) => match id {
             .Library => {
                 s.library_open = false
+                s.lib.cursor = 0
                 s.lib.icons = Icons {}
                 for card in mut s.lib.cards { card.image = ui.ImageId.none(); card.checked = false }
                 s.lib.retired.clear()
@@ -469,6 +471,7 @@ priv fn run_windows(mut s: App, worker: preview.Previewer, bridge: Automation, m
             if poll_job(mut s, media_jobs) || requests { runner.invalidate_all(); runner.wake_now() }
             sync_audio(mut playback, s)
             sync_images(mut runner, mut s, worker, assets)
+            sync_thumbnails(mut runner, mut s, media_jobs)
             sync_picker(mut runner, mut s.picker)
             sync_shortcuts(mut shortcuts, mut s)
             let was_recording = s.hud.active

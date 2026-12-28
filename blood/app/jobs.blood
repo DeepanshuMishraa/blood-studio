@@ -2,6 +2,8 @@ namespace app
 
 // One desktop media operation at a time. Playback and MCP have independent workers.
 // Only snapshots cross this boundary. A completed job never replaces an editor model.
+priv enum Task { Thumbnail(Thumb), Foreground(Work) }
+
 priv enum Work {
     Import { base: str, path: str }
     Transcribe { dir: str, project: cue.Project }
@@ -13,14 +15,15 @@ priv enum Finished {
 }
 
 priv struct Jobs {
-    inbox: std.sync.Channel<Work>
+    inbox: std.sync.Channel<Task>
+    tiles: std.sync.Channel<Tile>
     outbox: std.sync.Channel<Finished>
     cancel: std.sync.Atomic<bool>
     progress: Mutex<Option<export.Progress>>
 }
 
 fn Jobs.new() -> Jobs {
-    Jobs { inbox: std.sync.Channel.new(1), outbox: std.sync.Channel.new(1),
+    Jobs { inbox: std.sync.Channel.new(2), tiles: std.sync.Channel.new(1), outbox: std.sync.Channel.new(1),
         cancel: std.sync.Atomic.new(false), progress: Mutex.new(Option<export.Progress>.None) }
 }
 
@@ -28,11 +31,13 @@ fn Jobs.stop(j: Jobs) {
     j.cancel.store(true, .Release)
     j.inbox.close()
     j.outbox.close()
+    j.tiles.close()
 }
 
 fn Jobs.release(move j: Jobs) {
     std.sync.Channel.release(move j.inbox)
     std.sync.Channel.release(move j.outbox)
+    std.sync.Channel.release(move j.tiles)
     let _ = std.sync.Atomic.into_inner(move j.cancel)
     let _ = Mutex.into_inner(move j.progress)
 }
@@ -94,15 +99,23 @@ fn Jobs.run(j: Jobs) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.C
     defer render.Renderer.release(move renderer)
     while !j.inbox.is_closed() {
         let .Ok(item) = try j.inbox.recv() else { break }
-        let result = process_job(j, renderer, item)
-        let _ = j.outbox.try_send(move result)
+        match move item {
+            .Thumbnail(target) => {
+                let pixels = thumbnail(target, renderer)
+                let _ = j.tiles.try_send(Tile { target: move target, pixels: move pixels })
+            }
+            .Foreground(work) => {
+                let result = process_job(j, renderer, work)
+                let _ = j.outbox.try_send(move result)
+            }
+        }
     }
 }
 
 fn Jobs.start(j: Jobs, move work: Work) -> bool {
     j.cancel.store(false, .Release)
     j.progress.with { mut slot => slot = .None }
-    j.inbox.try_send(move work).is_ok()
+    j.inbox.try_send(.Foreground(move work)).is_ok()
 }
 
 priv fn copy_result(result: Finished) needs { core.Desktop, std.sys.Fs } fails { core.ClipboardError } {
