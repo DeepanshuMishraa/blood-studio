@@ -90,11 +90,11 @@ priv fn wings<Msg>(t: Take, mut v: ui.View<Msg>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(EAR + 22.0, band * 0.5 - 4.0, 8.0, 8.0),
         radius: 4.0, fill: ui.Color.from_rgb(0xe3152f, pulse) })
     let _ = v.paint_text(clock(t), ui.PaintText { at: ui.Rect.new(EAR + 38.0, 0.0, wing - 38.0, band),
-        font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO), trim_cap: true, color: white(0.86) })
+        font: ui.Font.sized(13.0, typeface.MONO), trim_cap: true, color: white(0.86) })
     let label = status(t)
     if !label.is_empty() {
         let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(WIDTH - EAR - wing, 0.0, wing - 24.0, band),
-            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), trim_cap: true, color: white(0.5) })
+            font: ui.Font.aligned(12.0, typeface.MEDIUM, .Right), trim_cap: true, color: white(0.5) })
         return
     }
     for i in 0..BARS.len() {
@@ -126,12 +126,12 @@ priv fn words<Msg>(t: Take, mut v: ui.View<Msg>) {
         let p = l.placed[i]
         let y = p.y - scroll
         let _ = v.paint_text(t.script.tokens[i].text, ui.PaintText { at: ui.Rect.new(p.x, y, p.w + 1.0, LINE),
-            font: ui.Font.sized(FONT, ui.FACE_SEMIBOLD), color: white(ink(t, i, next, y)) })
+            font: ui.Font.sized(FONT, typeface.SEMIBOLD), color: white(ink(t, i, next, y)) })
     }
     if t.listen is .Failed(message) {
         v.col("error", ui.Box { h: .Fill, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.82)) }) }) { v =>
             v.text_box("reason", message, .Fill, .Hug, v.style(ui.Style {
-                font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(white(0.7)) }))
+                font: ui.Font.aligned(13.0, typeface.MEDIUM, .Center), color: .Some(white(0.7)) }))
         }
     }
 }

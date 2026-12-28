@@ -52,7 +52,7 @@ priv fn dock(s: Model, mut v: ui.View<Msg>, width: f32) {
 priv fn transport(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.row("transport", ui.Box { w: .Fixed(width), h: .Fixed(40.0), gap: 6.0, align: .Center }) { v =>
         pill(mut v, "play", if s.playing { "Pause" } else { "Play" }, true, .Play)
-        v.text("time", "${fmt_time(s.playhead)}  /  ${fmt_time(s.duration())}", type_of(mut v, bone(), 12.0, ui.FACE_TABULAR_MONO))
+        v.text("time", "${fmt_time(s.playhead)}  /  ${fmt_time(s.duration())}", type_of(mut v, bone(), 12.0, typeface.MONO))
         v.spacer("gap", .Fill, .Fixed(1.0))
         if s.project.source.kind is .Recording {
             pill(mut v, "cut", "Cut", s.cutting, .Cut)

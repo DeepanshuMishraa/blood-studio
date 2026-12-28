@@ -1,7 +1,7 @@
 namespace app
 
 priv fn fixture_card(t: std.time.Timestamp) -> Card {
-    let stat = std.sys.Stat { kind: .File, len: 1, modified: t, inode: 1 }
+    let stat = core.Revision { id: .None, len: 1, modified: t, changed: t }
     Card { name: "x", dir: "x", date: std.time.utc(t).date, time: "00:00", duration: .None, created: t, revision: stat }
 }
 
@@ -61,5 +61,16 @@ test "library scans valid projects and notices same sized atomic saves" {
         open_project(mut s, "/clips/a")
         assert s.documents.len() == 1
         assert s.documents[0].model.project == stored_project("New name!")
+    }
+}
+
+test "the Agents page advertises the port actually bound and all six clients use it" {
+    let lib = Library { root: "/lib", today: std.time.civil_from_days(0) }
+    assert endpoint(lib) == "http://127.0.0.1:47821/mcp"
+    lib.port = 50219
+    assert lib.clients.len() == 6
+    for client in lib.clients {
+        let snippet = client.render(endpoint(lib))
+        assert snippet.contains("http://127.0.0.1:50219/mcp") && !snippet.contains("@url")
     }
 }

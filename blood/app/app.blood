@@ -5,6 +5,7 @@ pub enum Window { Library, Project(u64), Settings, Capture, Hud, Picker }
 
 pub enum Msg {
     Refresh, ChooseLibrary, Browse(str), Open(str), Close(Window), Quit
+    Import, Page(bool), Client(u64), CopyAgent(bool), ClearCopy(u64)
     Sort, Kind(u64), Search, Query(str), Next(bool), Accept, Dismiss
     More(str), Reveal(str), Confirm(str), Delete(str)
     Edit(u64, editorui.Msg), Save(u64, u64), Settings, Pref(Preference), Capture, Bar(BarAction)
@@ -58,6 +59,8 @@ priv fn browse(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
     } else {
         let next = Library { root: path.clone(), today: s.lib.today }
         if (try scan(mut next)).is_err() { s.error = "Cannot read $path."; return }
+        next.icons = std.mem.replace(mut s.lib.icons, Icons {})
+        next.port = s.lib.port
         for c in s.lib.cards { if !c.image.is_none() { next.retired.push(c.image) } }
         s.lib = move next
     }
@@ -207,6 +210,10 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Record(action) => s.hud.action = .Some(action)
         .Pulse => update_elapsed(mut s.hud)
         .Pump => {
+            if s.lib.cards.is_empty() && !s.lib.agents {
+                let t = (std.sys.Clock.now() % 2000000000).to_f32() / 1000000000.0
+                s.lib.pulse = 0.3 + 0.7 * (1.0 - (t - 1.0).abs())
+            }
             for event in s.actions { cmds.send(.Action(event)) }
             s.actions.clear()
             if s.bar.open && s.bar.due is .Some(at) && std.sys.Clock.now() >= at {
@@ -239,6 +246,11 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             break
         }
         .Refresh => if !s.hud.active { refresh(mut s) }
+        .Import => { dismiss(mut s); import_capture(mut s) }
+        .Page(agents) => { dismiss(mut s); s.lib.agents = agents }
+        .Client(i) => if i < s.lib.clients.len() { s.lib.client = i; s.lib.copied = .None }
+        .CopyAgent(config) => agent_copy(mut s, config, mut cmds)
+        .ClearCopy(id) => if id == s.lib.copy_id { s.lib.copied = .None }
         .Sort => s.lib.oldest = !s.lib.oldest
         .Kind(i) => s.lib.kind = i
         .ChooseLibrary => {
@@ -254,7 +266,12 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Browse(path) => s.location = move path
         .Open(dir) => { dismiss(mut s); open_project(mut s, dir) }
         .Close(id) => match id {
-            .Library => s.library_open = false
+            .Library => {
+                s.library_open = false
+                s.lib.icons = Icons {}
+                for card in mut s.lib.cards { card.image = ui.ImageId.none(); card.checked = false }
+                s.lib.retired.clear()
+            }
             .Settings => { s.prefs.open = false; s.prefs.recording = .None }
             .Capture => { s.bar.open = false; s.bar.due = .None; s.picker = Picker {} }
             .Hud => s.hud.action = .Some(.Stop)

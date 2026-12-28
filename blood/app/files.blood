@@ -1,0 +1,42 @@
+namespace app
+
+priv struct DialogError { message: str }
+
+// Blood's desktop backend exposes the system pickers on macOS and Windows.
+priv fn pick_file(title: str, move extensions: Vec<str>, save: Option<str> = .None) -> Option<str>
+    needs { ui.desktop.Host, std.sys.Process } fails { DialogError } {
+    if std.os.target() is .Linux {
+        let cmd = std.sys.command("zenity")
+        cmd.args = ["--file-selection", "--title=$title"]
+        if save is .Some(path) {
+            cmd.args.append_cloned(["--save", "--confirm-overwrite", "--filename=$path"])
+        }
+        let filter = "--file-filter=Supported files |"
+        for ext in extensions { filter.push(" *.$ext") }
+        cmd.args.push(move filter)
+        cmd.args.push("--file-filter=All files | *")
+        let out = std.sys.Process.run(cmd) catch {
+            std.sys.Nonzero { .. } => return .None
+            _ => fail DialogError { message: "Could not open the file dialog. Install Zenity and try again." }
+        }
+        let name = out.stdout
+        if name.is_empty() { return .None }
+        return .Some(if name.ends_with("\n") { name[0..name.len() - 1].clone() } else { name.clone() })
+    }
+    if save is .Some(path) {
+        let opts = ui.desktop.SaveFileOptions { title: .Some(title.clone()),
+            default_name: (try std.path.file_name_in(std.path.host_flavor(), path)).ok(), allowed_extensions: move extensions }
+        return ui.desktop.save_file(opts) catch { _ => fail DialogError { message: "Could not open the save dialog." } }
+    }
+    let opts = ui.desktop.OpenFileOptions { title: .Some(title.clone()), allowed_extensions: move extensions }
+    let files = ui.desktop.open_files(opts) catch { _ => fail DialogError { message: "Could not open the file dialog." } }
+    if files is .Some(paths) { paths.get_cloned(0) } else { .None }
+}
+
+priv fn import_capture(mut s: App) needs { std.sys.Host, ui.desktop.Host } {
+    let choice = pick_file("Import a screenshot or recording", core.Upload.extensions()) catch { e => { s.error = e.message; return } }
+    let .Some(path) = choice else { return }
+    let dir = core.Upload.import_at(s.lib.root, path) catch { e => { s.error = e.message(); return } }
+    refresh(mut s)
+    open_project(mut s, dir)
+}

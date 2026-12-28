@@ -54,7 +54,7 @@ priv fn draw_capture(s: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Close(.Capture))
     v.col("bar", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: 10.0, align: .Center, justify: .Center, style: panel(mut v, p, 28.0) }) { v =>
         if b.countdown > 0 {
-            v.text("count", "${b.countdown}", type_of(mut v, p.text, 60.0, ui.FACE_TABULAR_MONO))
+            v.text("count", "${b.countdown}", type_of(mut v, p.text, 60.0, typeface.MONO))
             return
         }
         v.key(.Enter, ui.Mods {}, .Bar(.Begin))

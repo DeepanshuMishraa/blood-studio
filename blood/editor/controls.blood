@@ -64,7 +64,7 @@ fn slider(s: Model, mut v: ui.View<Msg>, param: Param, w: f32) {
     v.col("sl", ui.Box { w: .Fixed(w), gap: 8.0 }) { v =>
         v.row("cap", ui.Box { justify: .SpaceBetween }) { v =>
             v.text("n", param.label(), type_of(mut v, dust(), 13.0, typeface.MEDIUM))
-            v.text("v", param.fmt(value), type_of(mut v, bone(), 13.0, ui.FACE_TABULAR_MONO))
+            v.text("v", param.fmt(value), type_of(mut v, bone(), 13.0, typeface.MONO))
         }
         v.stack("tr", ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { v =>
             v.canvas("c", ui.Size { w, h: 26.0 }) { mut g, _ =>

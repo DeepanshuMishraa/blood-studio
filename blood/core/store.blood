@@ -92,11 +92,11 @@ pub fn import_screenshot(dir: str, w: u32, h: u32, framing: cue.Framing) -> cue.
 }
 
 @derive(Copy, Eq)
-priv struct Revision {
-    id: Option<std.sys.FileId>
-    modified: std.time.Timestamp
-    changed: std.time.Timestamp
-    len: u64
+pub struct Revision {
+    pub id: Option<std.sys.FileId>
+    pub modified: std.time.Timestamp
+    pub changed: std.time.Timestamp
+    pub len: u64
 }
 
 priv fn revision(path: str) -> Option<Revision> needs { std.sys.Fs } {
@@ -136,8 +136,7 @@ pub struct Index {
 
 pub fn Index.new() -> Index { Index {} }
 
-priv fn refresh(mut index: Index, base: str) -> bool needs { std.sys.Fs } {
-    let stamp = revision(base)
+priv fn refresh(mut index: Index, base: str, stamp: Option<Revision>) -> bool needs { std.sys.Fs } {
     if !index.projects.is_empty() && index.base == base && stamp.is_some() && stamp == index.stamp { return true }
     let .Ok(entries) = try std.sys.Fs.list(base) else {
         index.stamp = .None
@@ -161,13 +160,17 @@ priv fn refresh(mut index: Index, base: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn scan_once(mut index: Index, base: str, retry: bool) -> Vec<Capture> needs { std.sys.Fs } {
-    if !refresh(mut index, base) { return [] }
-    let cards: Vec<Capture> = Vec.with_capacity(index.projects.len())
+priv fn scan_once(mut index: Index, base: str, retry: bool, force: bool) -> Option<Vec<(Capture, Revision)>> needs { std.sys.Fs } {
+    let count = index.projects.len()
+    let stamp = revision(base)
+    let same = index.base == base && stamp.is_some() && index.stamp == stamp
+    if !refresh(mut index, base, stamp) { return .Some([]) }
+    let changed = force || !same || count != index.projects.len()
     let missing = false
     for e in mut index.projects {
         let rev = revision(e.path)
         if rev.is_none() {
+            if e.card.is_some() { changed = true }
             // A recording directory can exist before its first project.json.
             e.revision = .None
             e.card = .None
@@ -176,22 +179,33 @@ priv fn scan_once(mut index: Index, base: str, retry: bool) -> Vec<Capture> need
         }
         if rev != e.revision || e.card.is_none() {
             let card = read_card(mut e)
+            changed = changed || e.card.is_some() || card.is_some()
             e.card = move card
             e.revision = rev
         }
-        if e.card is .Some(c) { cards.push(c.clone()) }
     }
     // On coarse filesystems a rename or deletion can share the last scan's tick.
     if missing {
         index.stamp = .None
-        return scan_once(mut index, base, false)
+        return scan_once(mut index, base, false, true)
     }
-    cards.sort_by { a, b => b.created.cmp(a.created).then(a.dir.cmp(b.dir)) }
-    cards
+    if !changed { return .None }
+    let cards: Vec<(Capture, Revision)> = Vec.with_capacity(index.projects.len())
+    for e in index.projects { if e.card is .Some(c) && e.revision is .Some(rev) { cards.push((c.clone(), rev)) } }
+    cards.sort_by { a, b => b.0.created.cmp(a.0.created).then(a.0.dir.cmp(b.0.dir)) }
+    .Some(move cards)
+}
+
+// Idle library polls check file revisions but skip copying names and sorting the sheet.
+pub fn Index.scan_changed(mut index: Index, base: str) -> Option<Vec<(Capture, Revision)>> needs { std.sys.Fs } {
+    scan_once(mut index, base, true, false)
 }
 
 pub fn Index.scan(mut index: Index, base: str) -> Vec<Capture> needs { std.sys.Fs } {
-    scan_once(mut index, base, true)
+    let cards = scan_once(mut index, base, true, true) ?? []
+    let out: Vec<Capture> = Vec.with_capacity(cards.len())
+    for item in move cards { out.push(move item.0) }
+    out
 }
 
 pub fn list() -> Vec<Capture> needs { std.sys.Fs, std.sys.Env } {

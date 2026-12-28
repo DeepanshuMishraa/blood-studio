@@ -66,7 +66,7 @@ priv fn draw_picker(p: Picker, mut v: ui.View<Msg>) {
             at(mut v, "right", x + r.w, y, width - x - r.w, r.h, dim) { _ => {} }
             at(mut v, "selection", x, y, r.w, r.h, v.style(ui.Style { border: .Some(hue(0xffffff)), border_w: 2.0 })) { _ => {} }
             at(mut v, "size", x, y - 32.0, 144.0, 28.0, panel(mut v, DARK)) { v =>
-                v.text("value", "  ${r.w.round().to_u32()} × ${r.h.round().to_u32()}", type_of(mut v, DARK.text, 14.0, ui.FACE_TABULAR_MONO))
+                v.text("value", "  ${r.w.round().to_u32()} × ${r.h.round().to_u32()}", type_of(mut v, DARK.text, 14.0, typeface.MONO))
             }
         } else {
             v.rect("dim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(hue(0, 0.34)) }) })

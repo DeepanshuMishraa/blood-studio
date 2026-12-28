@@ -118,8 +118,8 @@ pub fn Model.sync<Id: std.Eq + std.Copy, Msg>(mut m: Model, mut runner: ui.app.R
             screen = .Some(d)
         }
         if screen is .Some(d) { m.take.display = Display.on_screen(d) }
-        let space = window.measure_bytes("a b", FONT, ui.FACE_SEMIBOLD, "") - window.measure_bytes("ab", FONT, ui.FACE_SEMIBOLD, "")
-        m.take.place(space) { text => window.measure_bytes(text, FONT, ui.FACE_SEMIBOLD, "") }
+        let space = window.measure_bytes("a b", FONT, typeface.SEMIBOLD, "") - window.measure_bytes("ab", FONT, typeface.SEMIBOLD, "")
+        m.take.place(space) { text => window.measure_bytes(text, FONT, typeface.SEMIBOLD, "") }
     }
     if prepared { runner.invalidate(id) }
 }

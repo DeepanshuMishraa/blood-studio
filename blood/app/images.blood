@@ -25,6 +25,7 @@ priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) 
 
 priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App, worker: preview.Previewer, assets: gfx.Resources) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if r.is_open(.Library) {
+        sync_icons(mut r, mut s.lib, s.palette, assets)
         if !s.lib.retired.is_empty() {
             let _ = r.with_window(.Library) { w => for id in s.lib.retired { w.release_image(id) } }
             s.lib.retired.clear()

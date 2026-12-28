@@ -109,7 +109,7 @@ priv fn settings(s: Model, mut v: ui.View<Msg>) {
             pill(mut v, label, label, side == o.short_side, .Delivery(.Resolution(side)))
         }
     }
-    v.text("summary", "${size.w} × ${size.h}     ·     ${fmt_time(s.duration())}     ·     ~${estimate}", type_of(mut v, dust(), 13.0, ui.FACE_TABULAR_MONO))
+    v.text("summary", "${size.w} × ${size.h}     ·     ${fmt_time(s.duration())}     ·     ~${estimate}", type_of(mut v, dust(), 13.0, typeface.MONO))
     v.row("buttons", ui.Box { gap: 6.0, justify: .End }) { v =>
         pill(mut v, "close", "Cancel", false, .Delivery(.Close))
         pill(mut v, "go", if o.clipboard { "Copy to clipboard" } else { "Export to file" }, true, .Delivery(.Start))

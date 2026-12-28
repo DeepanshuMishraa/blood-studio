@@ -101,6 +101,8 @@ priv fn dispatch(mut s: App, mut remote: mcp.Runtime, cmd: mcp.Command) -> mcp.O
 
 priv fn sync_automation(mut runner: ui.app.Runner<Window, Msg>, mut s: App, a: Automation, mut remote: mcp.Runtime)
     needs { ui.WindowHost, std.sys.Host, core.Desktop, std.tasks.Tasks } {
+    let port = a.port.load(.Acquire)
+    if s.lib.port != port { s.lib.port = port; runner.invalidate(.Library) }
     let .Ok(cmd) = a.commands.try_recv() else { return }
     s.focused_editor = .None
     for d in s.documents {

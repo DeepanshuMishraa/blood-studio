@@ -20,7 +20,8 @@ priv struct Card {
     date: std.time.Date
     time: str
     duration: Option<f64>
-    revision: std.sys.Stat
+    revision: core.Revision
+    search: str = ""
     image: ui.ImageId = ui.ImageId.none()
     checked: bool = false
 }
@@ -47,8 +48,18 @@ priv fn sheet_rows(cards: [Card], order: [u64], cols: u64, today: std.time.Date)
     rows
 }
 
+priv fn agent_configs() -> Vec<mcp.clients.AgentConfig> { mcp.clients.configs() }
+
 priv struct Library {
     root: str
+    icons: Icons = Icons {}
+    clients: Vec<mcp.clients.AgentConfig> = agent_configs()
+    agents: bool = false
+    client: u64 = 0
+    port: u16 = 0
+    copied: Option<bool> = .None
+    copy_id: u64 = 0
+    pulse: f32 = 1.0
     index: core.Index = core.Index.new()
     cards: Vec<Card> = []
     today: std.time.Date
@@ -68,7 +79,7 @@ priv fn order(lib: Library, searching: bool) -> Vec<u64> {
     for i in 0..lib.cards.len() {
         let c = lib.cards[i]
         if searching {
-            if query.is_empty() || std.text.lower(c.name).contains(query) { ids.push(i) }
+            if query.is_empty() || c.search.contains(query) { ids.push(i) }
         } else if lib.kind == 0 || (lib.kind == 1) == c.duration.is_none() { ids.push(i) }
     }
     if lib.oldest && !searching { ids.reverse() }
@@ -77,16 +88,17 @@ priv fn order(lib: Library, searching: bool) -> Vec<u64> {
 
 priv fn scan(mut lib: Library) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let _ = std.sys.Fs.stat(lib.root)?
-    let entries = lib.index.scan(lib.root)
     let today = local_time(std.sys.Clock.wall()).date
     let changed = today != lib.today
     lib.today = today
+    let .Some(entries) = move lib.index.scan_changed(lib.root) else { return changed }
     let old: Map<str, Card> = []
     let prev = std.mem.take(mut lib.cards)
     for c in move prev { old.insert(c.dir.clone(), move c) }
-    for e in move entries {
+    for entry in move entries {
+        let revision = entry.1
+        let e = move entry.0
         let dir = move e.dir
-        let .Ok(revision) = try std.sys.Fs.stat(core.project_path(dir)) else { continue }
         if old.remove(dir) is .Some(c) {
             if c.revision == revision { lib.cards.push(move c); continue }
             if !c.image.is_none() { lib.retired.push(c.image) }
@@ -94,33 +106,33 @@ priv fn scan(mut lib: Library) -> bool needs { std.sys.Fs, std.sys.Clock } fails
         }
         let created = e.created
         let dt = local_time(created)
-        lib.cards.push(Card { dir, name: move e.name, created, date: dt.date, time: std.time.format_civil(dt, "%H:%M"), duration: e.duration, revision })
+        lib.cards.push(Card { dir, search: std.text.lower(e.name), name: move e.name, created, date: dt.date, time: std.time.format_civil(dt, "%H:%M"), duration: e.duration, revision })
         changed = true
     }
     old.for_each { _, c => if !c.image.is_none() { lib.retired.push(c.image) } }
     changed || old.len() > 0
 }
 
-priv fn draw_card(c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
-    let h = (width * 0.5625).round()
+priv fn draw_card(lib: Library, c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let h = 168.0f32
     let over = v.hover_within(v.scope_id())
     let up = v.spring("lift", if over { 1.0 } else { 0.0 }, LIFT)
     let q = ui.clamp01(up)
-    let st = v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 14.0 - 3.0 * q, clip_children: true, border: .Some(hue(p.text, 0.05 + 0.55 * q)),
+    let st = v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 12.0, clip_children: true, border: .Some(hue(p.text, 0.05 + 0.55 * q)),
         border_w: 1.0, shadow_alpha: 0.16 + 0.18 * q, shadow_blur: 10.0 + 18.0 * q, shadow_dy: 4.0 + 6.0 * q,
         fade_enter: true, enter_dy: 10.0, transition: .Curve(GROW.enter) })
     v.stack("picture", ui.Box { w: .Fixed(width), h: .Fixed(h), style: st }) { v =>
         if !c.image.is_none() { v.image("image", ui.Size { w: width, h }, c.image) }
         else {
             v.col("placeholder", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                glyph(mut v, if c.duration.is_some() { .Film } else { .Image }, hue(p.muted))
+                icon(mut v, lib, if c.duration.is_some() { "film" } else { "image" }, 20.0)
             }
         }
         if c.duration is .Some(d) {
-            at(mut v, "length", 10.0, h - 36.0 - 3.0 * up, if d < 3600.0 { 76.0 } else { 100.0 }, 26.0, v.style(ui.Style { bg: .Some(hue(0, 0.68)), radius: 8.0 })) { v =>
+            at(mut v, "length", 8.0, h - 30.0, if d < 3600.0 { 62.0 } else { 86.0 }, 22.0, v.style(ui.Style { bg: .Some(hue(0, 0.68)), radius: 8.0 })) { v =>
                 v.row("duration", ui.Box { h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { v =>
-                    glyph(mut v, .Play, hue(0xffffff))
-                    v.text("time", core.format_duration(d), type_of(mut v, 0xffffff, 11.5, ui.FACE_TABULAR_MONO))
+                    lamp(mut v, "dot", p.danger, 5.0)
+                    v.text("time", core.format_duration(d), type_of(mut v, 0xffffff, 11.5, typeface.MONO))
                 }
             }
         }
@@ -132,65 +144,81 @@ priv fn draw_card(c: Card, mut v: ui.View<Msg>, p: Palette, width: f32) {
             }
         }
     }
-    v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { v =>
-        glyph(mut v, if c.duration.is_some() { .Film } else { .Image }, ui.Color.mix_srgb(hue(p.muted), hue(p.danger), q))
-        v.text_box("name", c.name, .Fill, .Fixed(20.0), type_of(mut v, p.text, 14.0, typeface.SEMIBOLD))
-        v.text("time", c.time, type_of(mut v, p.muted, 12.0, ui.FACE_TABULAR_MONO))
+    v.row("meta", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(2.0, 0.0) }) { v =>
+        v.text_box("name", c.name, .Fill, .Fixed(18.0), type_of(mut v, p.text))
+        v.text("time", c.time, type_of(mut v, p.faint, 11.5, typeface.MONO))
+    }
+}
+
+priv fn page_head(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+    v.row("header", ui.Box { align: .Center, pad: ui.Insets { left: 32.0, right: 32.0, top: 26.0, bottom: 18.0 }, gap: 22.0 }) { v =>
+        for page in [false, true] {
+            let name = if page { "Agents" } else { "Captures" }
+            v.row(name, ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { v =>
+                v.on_click(.Page(page))
+                let selected = page == lib.agents
+                let color = if selected { p.text } else if v.hover_within(v.scope_id()) { p.muted } else { p.faint }
+                v.text("name", name, type_of(mut v, color, 34.0, typeface.SEMIBOLD))
+                if page { lamp(mut v, "live", if lib.port == 0 { p.faint } else { p.green }, 6.0) }
+            }
+        }
+        v.spacer("spring", .Fill, .Fixed(1.0))
+        if !lib.agents && !lib.cards.is_empty() {
+            let stills = 0u64
+            for card in lib.cards { if card.duration.is_none() { stills += 1 } }
+            v.row("filters", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { v =>
+                v.row("sort", ui.Box { w: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 7.0) }) { v =>
+                    v.on_click(.Sort)
+                    v.text("name", if lib.oldest { "Oldest first" } else { "Newest first" }, type_of(mut v, p.muted))
+                    icon(mut v, lib, if lib.oldest { "arrow-up" } else { "arrow-down" }, 12.0)
+                }
+                let labels: [str; 3] = ["All  ${lib.cards.len()}", "Stills  $stills", "Recordings  ${lib.cards.len() - stills}"]
+                tabs(mut v, p, "kinds", labels, lib.kind, if v.width() < 900.0 { 92.0 } else { 109.0 }) { i => .Kind(i) }
+            }
+        }
+    }
+}
+
+priv fn draw_grid(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+    let width = (v.width() - 84.0).max(240.0)
+    let cols = std.num.clamp((width / 240.0).to_u64(), 2, 6)
+    let card_width = (width + 20.0) / cols.to_f32() - 20.0
+    let rows = sheet_rows(lib.cards, order(lib, false), cols, lib.today)
+    v.scroll("grid", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, right: 32.0, bottom: 32.0 } }) { v =>
+        if rows.is_empty() {
+            v.text("none", if lib.kind == 1 { "No stills yet." } else { "No recordings yet." }, type_of(mut v, p.muted, 13.5))
+        }
+        for i in 0..rows.len() {
+            match rows[i] {
+                .Day { label, count } => {
+                    let pad = ui.Insets { top: if i == 0 { 4.0 } else { 18.0 }, bottom: 14.0 }
+                    v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad }) { v =>
+                        v.text("day", label, type_of(mut v, p.text, 16.0, typeface.SEMIBOLD))
+                        v.text("count", "$count", type_of(mut v, p.faint, 11.5, typeface.MONO))
+                    }
+                }
+                .Cards(ids) => v.row_ix(i, ui.Box { gap: 20.0, pad: ui.Insets { bottom: 22.0 } }) { v =>
+                    for id in ids {
+                        v.col_ix(id, ui.Box { w: .Fixed(card_width), gap: 10.0 }) { v => draw_card(lib, lib.cards[id], mut v, p, card_width) }
+                    }
+                }
+            }
+        }
     }
 }
 
 priv fn draw_library(lib: Library, mut v: ui.View<Msg>, p: Palette) {
-    let margin = if v.width() < 970.0 { 26.0 } else { 42.0 }
-    let width = (v.width() - 2.0 * margin).max(240.0)
-    let cols = std.num.clamp((width / 246.0).to_u64(), 2, 6)
-    let card_width = (width + 20.0) / cols.to_f32() - 20.0
     v.key(.Char('k'), ui.Mods { cmd: true }, .Search)
     v.key(.Char('o'), ui.Mods { cmd: true }, .ChooseLibrary)
-    v.col("library", ui.Box { h: .Fill, gap: 23.0, pad: ui.Insets.xy(margin, 24.0), style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
-        library_toolbar(mut v, p)
-        v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.085)) }) })
-        v.row("header", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
-            v.text("heading", "Captures", type_of(mut v, p.text, 34.0, typeface.BOLD))
-            if !lib.cards.is_empty() {
-                let stills: u64 = 0
-                for c in lib.cards { if c.duration.is_none() { stills += 1 } }
-                v.row("filters", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { v =>
-                    let labels: [str; 3] = ["All  ${lib.cards.len()}", "Stills  $stills", "Recordings  ${lib.cards.len() - stills}"]
-                    tabs(mut v, p, "kinds", labels, lib.kind, 110.0) { i => .Kind(i) }
-                    tool_button(mut v, p, "sort", .Sort, if lib.oldest { "Oldest first" } else { "Newest first" }, 136.0, .Sort)
-                }
-            }
-        }
-        let rows = sheet_rows(lib.cards, order(lib, false), cols, lib.today)
-        if lib.cards.is_empty() {
-            v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { v =>
-                empty_art(mut v, p)
-                v.text("title", "No captures yet", type_of(mut v, p.text, 26.0, typeface.BOLD))
-                v.text("hint", "Start a capture or open a library to see your work here.", type_of(mut v, p.muted, 15.0))
-                tool_button(mut v, p, "open", .Library, "Open library", 154.0, .ChooseLibrary)
-            }
-        } else if rows.is_empty() {
-            v.text("none", if lib.kind == 1 { "No stills yet." } else { "No recordings yet." }, type_of(mut v, p.muted))
-        } else {
-            v.scroll("grid", ui.Box { h: .Fill, gap: 20.0 }) { v =>
-                for i in 0..rows.len() {
-                    v.row_ix(i, ui.Box { gap: 20.0, align: .Center }) { v =>
-                        match rows[i] {
-                            .Day { label, count } => {
-                                v.row("group", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { v =>
-                                    v.text("day", label, type_of(mut v, p.text, 16.0, typeface.SEMIBOLD))
-                                    v.row("number", ui.Box { w: .Hug, pad: ui.Insets.xy(7.0, 3.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.07)), radius: 7.0 }) }) { v =>
-                                        v.text("count", "$count", type_of(mut v, p.muted, 11.0, ui.FACE_TABULAR_MONO))
-                                    }
-                                }
-                                v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hue(p.text, 0.065)) }) })
-                            }
-                            .Cards(ids) => for id in ids {
-                                v.col_ix(id, ui.Box { w: .Fixed(card_width), gap: 9.0 }) { v => draw_card(lib.cards[id], mut v, p, card_width) }
-                            }
-                        }
-                    }
-                }
+    v.key(.Char('i'), ui.Mods { cmd: true }, .Import)
+    v.col("library", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(p.desk)) }) }) { v =>
+        library_toolbar(lib, mut v, p)
+        v.col("inset", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, right: 10.0, bottom: 10.0 } }) { v =>
+            v.col("stage", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hue(p.stage)), radius: 14.0, clip_children: true }) }) { v =>
+                page_head(lib, mut v, p)
+                if lib.agents { draw_agents(lib, mut v, p) }
+                else if lib.cards.is_empty() { empty_state(lib, mut v, p) }
+                else { draw_grid(lib, mut v, p) }
             }
         }
     }

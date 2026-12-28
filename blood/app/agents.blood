@@ -1,0 +1,72 @@
+namespace app
+
+priv fn endpoint(lib: Library) -> str {
+    mcp.url(if lib.port == 0 { mcp.DEFAULT_PORT } else { lib.port })
+}
+
+priv fn agent_copy(mut s: App, config: bool, mut cmds: ui.Cmds<Msg>) needs { core.Desktop } {
+    let url = endpoint(s.lib)
+    let text = if config { s.lib.clients[s.lib.client].render(url) } else { url }
+    core.copy_string(text) catch { e => { s.error = e.message(); return } }
+    s.lib.copied = .Some(config)
+    s.lib.copy_id += 1
+    cmds.after(std.time.millis(1600), .ClearCopy(s.lib.copy_id))
+}
+
+priv fn client_badge(lib: Library, mut v: ui.View<Msg>, i: u64, size: f32) {
+    let a = lib.clients[i]
+    v.row("badge", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center,
+        style: v.style(ui.Style { radius: size * 0.26,
+            gradient: .Some(ui.Gradient { from: hue(a.tint[0]), to: hue(a.tint[1]), vertical: true }) }) }) { v =>
+        icon(mut v, lib, a.name, size * 0.65)
+    }
+}
+
+priv fn draw_agents(lib: Library, mut v: ui.View<Msg>, p: Palette) {
+    let width = (v.width() - 84.0).min(880.0)
+    let live = lib.port != 0
+    let selected = lib.client
+    let config = lib.clients[selected]
+    let url = endpoint(lib)
+    v.scroll("agents", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 0.0), gap: 20.0 }) { v =>
+        v.text_box("about", "Agents edit your captures through Blood Studio’s local server. Trim, zoom, restyle and export, the same moves you make by hand. No token needed.",
+            .Fixed(560.0), .Hug, type_of(mut v, p.muted, 13.5, typeface.REGULAR))
+        v.row("status", ui.Box { w: .Fixed(width), h: .Fixed(44.0), gap: 12.0, align: .Center, pad: ui.Insets { left: 18.0, right: 6.0 },
+            style: v.style(ui.Style { radius: 12.0, bg: .Some(hue(p.plate)) }) }) { v =>
+            lamp(mut v, "dot", if live { p.green } else { p.faint }, 7.0)
+            v.text("state", if live { "Running" } else { "Not running" }, type_of(mut v, p.text, 13.0, typeface.SEMIBOLD))
+            v.text_box("url", url, .Fill, .Fixed(18.0), type_of(mut v, p.muted, 13.0, typeface.MONO))
+            button(mut v, p, "copy", if lib.copied == .Some(false) { "Copied" } else { "Copy URL" }, .CopyAgent(false), true)
+        }
+        v.row("instructions", ui.Box { w: .Fixed(width), gap: 20.0, pad: ui.Insets { bottom: 32.0 } }) { v =>
+            v.col("clients", ui.Box { w: .Fixed(232.0), gap: 2.0 }) { v =>
+                for i in 0..lib.clients.len() {
+                    let a = lib.clients[i]
+                    v.row_ix(i, ui.Box { h: .Fixed(46.0), align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0),
+                        style: v.style(ui.Style { bg: .Some(hue(if i == selected { p.key } else { p.stage })), radius: 9.0, animate: true }) }) { v =>
+                        v.on_click(.Client(i))
+                        client_badge(lib, mut v, i, 26.0)
+                        v.text("name", a.name, type_of(mut v, if i == selected { p.text } else { p.muted }, 13.5, typeface.SEMIBOLD))
+                    }
+                }
+            }
+            v.col("details", ui.Box { w: .Fill, gap: 18.0, pad: ui.Insets.all(24.0), style: v.style(ui.Style { bg: .Some(hue(p.plate)), radius: 14.0 }) }) { v =>
+                v.row("title", ui.Box { gap: 14.0, align: .Center }) { v =>
+                    client_badge(lib, mut v, selected, 42.0)
+                    v.col("intro", ui.Box { gap: 3.0 }) { v =>
+                        v.text("name", config.name, type_of(mut v, p.text, 17.0, typeface.SEMIBOLD))
+                        v.text("via", "Connects via ${config.via}", type_of(mut v, p.muted))
+                    }
+                }
+                v.text_box("help", config.place, .Fill, .Hug, type_of(mut v, p.muted))
+                v.col("snippet", ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(hue(p.well)), radius: 9.0 }) }) { v =>
+                    v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+                        v.text("kind", config.via, type_of(mut v, p.muted, 11.5, typeface.MONO))
+                        button(mut v, p, "copy", if lib.copied == .Some(true) { "Copied" } else { "Copy" }, .CopyAgent(true))
+                    }
+                    v.text_box("code", config.render(url), .Fill, .Hug, type_of(mut v, p.text, 12.0, typeface.MONO))
+                }
+            }
+        }
+    }
+}
