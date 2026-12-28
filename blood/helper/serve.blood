@@ -1,0 +1,144 @@
+namespace helper
+
+priv struct Request { id: i64, cmd: str, target: Option<str>, out: Option<str> }
+
+priv fn request(line: str) -> Option<Request> {
+    let c = std.json.Cursor.new(line)
+    if (c.kind() ?? return .None) != .Object { return .None }
+    let raw = c.raw() ?? return .None
+    if raw.len() != line.trim().len() { return .None }
+    let id = (c.opt_i64("id") ?? .None) ?? 0
+    let cmd = (c.opt_str("cmd") ?? .None) ?? ""
+    .Some(Request { id, cmd, target: c.opt_str("target") ?? .None, out: c.opt_str("out") ?? .None })
+}
+
+@derive(Copy)
+priv struct ContentCache {
+    pending: Option<Obj> = .None
+    content: Option<Obj> = .None
+    at: f64 = 0.0
+}
+
+priv fn refresh(mut cache: ContentCache) needs { Mac, Screen } {
+    if cache.pending.is_none() { cache.pending = .Some(Mac.retain(Screen.content(1))) }
+}
+
+priv fn complete(mut cache: ContentCache) -> Option<Obj> needs { Mac, Screen } {
+    let .Some(reply) = cache.pending else { return cache.content }
+    cache.pending = .None
+    defer Mac.release(reply)
+    let err: Option<Obj> = .None
+    let content = Screen.wait(reply, mut err)?
+    if cache.content is .Some(old) { Mac.release(old) }
+    cache.content = .Some(Mac.retain(content))
+    cache.at = now()
+    cache.content
+}
+
+priv fn cached_target(mut cache: ContentCache, spec: str) -> Target needs { Mac, Screen } fails { Error } {
+    if cache.content.is_none() || now() - cache.at >= 30.0 { refresh(mut cache) }
+    if complete(mut cache) is .Some(c) {
+        if (try make_target(spec, c, .None)) is .Ok(t) { return t }
+    }
+    refresh(mut cache)
+    let .Some(c) = complete(mut cache) else {
+        fail error("Screen Recording permission missing. Grant it to Blood Studio in System Settings > Privacy & Security.")
+    }
+    make_target(spec, c, .None)?
+}
+
+@derive(Copy)
+priv struct Reader {
+    child: Option<Obj> = .None
+    ready: bool = false
+    last_used: f64 = 0.0
+    next: f64 = 0.0
+}
+
+// A cold accurate model serializes every Vision call in its process. Warm it
+// outside the server while the first requests continue with fast recognition.
+priv fn warm_child() -> Option<Obj> needs { Native } {
+    let exe = Vision.exe(Vision.main_bundle(Vision.bundle_cls()))?
+    let task = Mac.auto(Mac.new(Vision.task()))
+    let args = Mac.array(Mac.list())
+    Mac.add(args, ns("warm-vision"))
+    Vision.program(task, exe)
+    Vision.args(task, args)
+    let dev_null = Vision.null_device(Vision.handle())
+    Vision.stdout(task, dev_null)
+    Vision.stderr(task, dev_null)
+    let err: Option<Obj> = .None
+    if Vision.launch(task, mut err) == 0 {
+        log_ocr("could not start warm-vision child: ${message(err)}")
+        return .None
+    }
+    .Some(Mac.retain(task))
+}
+
+priv fn keep_warm(mut reader: Reader) needs { Native } {
+    if reader.last_used <= 0.0 { return }
+    if reader.child is .Some(child) {
+        if Vision.running(child) != 0 { return }
+        reader.child = .None
+        Mac.release(child)
+    }
+    let t = now()
+    if t - reader.last_used >= 300.0 {
+        reader = Reader {}
+    } else if t >= reader.next {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        warm_vision()
+        reader.ready = true
+        reader.next = now() + 30.0
+    }
+}
+
+priv fn answer(req: Request, id: str, mut cache: ContentCache, mut reader: Reader) needs { Native } fails { Error } {
+    match req.cmd {
+        "warm" => refresh(mut cache)
+        "screenshot" => {
+            let .Some(spec) = req.target else { fail error("screenshot needs target and out") }
+            let .Some(out) = req.out else { fail error("screenshot needs target and out") }
+            shoot(cached_target(mut cache, spec)?, out, id)?
+        }
+        "ocr" => {
+            let .Some(spec) = req.target else { fail error("ocr needs target") }
+            log_ocr("received OCR request id=${req.id}")
+            let target = cached_target(mut cache, spec)?
+            if reader.last_used == 0.0 { reader.child = warm_child() }
+            reader.last_used = now()
+            ocr(target, id, reader.ready)?
+        }
+        _ => fail error("Unknown request.")
+    }
+}
+
+priv fn serve() needs { Native } {
+    log_ocr("service started")
+    let cache = ContentCache {}
+    let reader = Reader {}
+    refresh(mut cache)
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        let reply = Mac.read()
+        while Mac.done(reply) == 0 {
+            if cache.pending is .Some(p) && Mac.done(p) != 0 { let _ = complete(mut cache) }
+            keep_warm(mut reader)
+            let timeout = if reader.child.is_some() { 0.25 } else if reader.ready {
+                (reader.next - now()).max(0.001)
+            } else { 3600.0 }
+            spin(timeout)
+        }
+        let .Some(s) = line(reply) else { break }
+        let .Some(req) = request(s) else { continue }
+        let id = "\"id\":${req.id},"
+        answer(req, id, mut cache, mut reader) catch {
+            Error { message } => emit(failure(id, message))
+        }
+    }
+    if cache.content is .Some(c) { Mac.release(c) }
+    if cache.pending is .Some(p) { Mac.release(p) }
+    if reader.child is .Some(c) { Mac.release(c) }
+}

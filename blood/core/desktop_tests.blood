@@ -1,0 +1,71 @@
+namespace core
+
+test "rect contains is half open" {
+    let r = Rect { x: 10.0, y: 20.0, w: 100.0, h: 50.0 }
+    assert r.contains((10.0, 20.0))
+    assert r.contains((109.9, 69.9))
+    assert !r.contains((110.0, 30.0))
+    assert !r.contains((50.0, 70.0))
+}
+
+priv fn window(id: u32, x: f32) -> WindowInfo {
+    WindowInfo { id, pid: 1, app: "", frame: Rect { x, y: 0.0, w: 100.0, h: 100.0 } }
+}
+
+test "window at picks the front most match" {
+    let list = [window(1, 0.0), window(2, 50.0)]
+    assert window_at(list, (60.0, 10.0)) is .Some(w) && w.id == 1
+    assert window_at(list, (120.0, 10.0)) is .Some(w) && w.id == 2
+    assert window_at(list, (200.0, 10.0)).is_none()
+}
+
+test "desktop directs actions to the right display and application" {
+    let state = DesktopState { windows: [window(1, 0.0)], pointer: (120.0, 45.0) }
+    state.displays.push(Screen { id: 1, scale: 1.0, name: "A", top_inset: 0.0, frame: window(1, 0.0).frame })
+    state.displays.push(Screen { id: 2, scale: 2.0, name: "B", top_inset: 24.0, frame: window(2, 100.0).frame })
+    provide { Desktop.Memory(move state) } {
+        let .Some(display) = Screen.under_pointer() else { assert false; return }
+        assert display.id == 2 && display.pixels() == (200, 200)
+        raise_owner(0)
+        assert DesktopControl.snapshot().raised.is_none()
+        raise_owner(1)
+        assert DesktopControl.snapshot().raised == .Some(1)
+    }
+}
+
+test "clipboard preserves text, image and file representations" {
+    let state = DesktopState {}
+    provide { Desktop.Memory(move state), std.sys.MemFs } {
+        copy_string("Hello")?
+        assert DesktopControl.snapshot().clipboard == .Some(.Text("Hello"))
+        let bytes: Vec<u8> = [137, 80, 78, 71]
+        std.sys.Fs.write("image.png", bytes)?
+        copy_png("image.png")?
+        assert DesktopControl.snapshot().clipboard == .Some(.Png(bytes.clone()))
+        copy_file("image.png")?
+        assert DesktopControl.snapshot().clipboard == .Some(.File("image.png"))
+        assert (try copy_file("absent")) is .Err(.Read { .. })
+        copy_png_bytes(bytes)?
+        assert DesktopControl.snapshot().clipboard == .Some(.Png(bytes.clone()))
+    }
+}
+
+test "silent events stay silent and preview volume is clamped" {
+    let state = DesktopState { reject_copy: true }
+    provide { Desktop.Memory(move state) } {
+        assert (try copy_string("Hello")) is .Err(.Rejected("text"))
+        let s = Settings {}
+        s.sounds.enabled = false
+        play(.Screenshot, s)
+        s.sounds.enabled = true
+        s.sounds.events.insert(.Copied, .None)
+        play(.Copied, s)
+        assert DesktopControl.snapshot().sounds.is_empty()
+        play(.CountdownTick, s)
+        play_file("preview.wav", 2.5)
+        let out = DesktopControl.snapshot()
+        assert out.sounds.len() == 2
+        assert out.sounds[0] == Sound { file: "timer-tick.mp3", volume: 0.6 }
+        assert out.sounds[1] == Sound { file: "preview.wav", volume: 1.0 }
+    }
+}

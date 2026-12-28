@@ -1,0 +1,126 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Upload { Image, Video }
+
+@derive(Show)
+pub enum UploadError {
+    Unsupported(str)
+    Folder(std.sys.IoError)
+    Copy { from: str, source: std.sys.IoError }
+    Convert { path: str, tool: str, detail: str }
+    Unreadable { path: str, detail: str }
+    Media(media.MediaError)
+    Project(std.sys.IoError)
+}
+
+priv fn name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone() }
+
+pub fn UploadError.message(e: UploadError) -> str needs { std.sys.Env } {
+    let intact = "Your file is unchanged and nothing was added to the library."
+    match e {
+        .Unsupported(path) => "${name(path)} is not an image or video Blood Studio can open. Use PNG, JPEG, HEIC, WebP, TIFF, GIF, MP4, MOV, M4V, WebM or MKV."
+        .Folder(err) => "Could not create a library folder for the upload: $err. Check free space in ${root()}. $intact"
+        .Copy { from, source } => "Could not copy ${name(from)} into the library: $source. $intact"
+        .Convert { path, tool, detail } => "$tool could not convert ${name(path)}: $detail. $intact"
+        .Unreadable { path, detail } => "Could not read ${name(path)} as an image: $detail. The file may be damaged. $intact"
+        .Media(err) => "${err.message()} $intact"
+        .Project(err) => "Could not save the project for the upload: $err. $intact"
+    }
+}
+
+priv const IMAGES: [str; 8] = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "tif", "gif"]
+priv const VIDEOS: [str; 5] = ["mp4", "mov", "m4v", "webm", "mkv"]
+
+pub fn Upload.extensions() -> Vec<str> {
+    let out: Vec<str> = []
+    for ext in IMAGES { out.push(ext.clone()) }
+    for ext in VIDEOS { out.push(ext.clone()) }
+    out
+}
+
+pub fn Upload.of(path: str) -> Option<Upload> {
+    let ext = (try std.path.extension_in(std.path.host_flavor(), path)).ok()?.ascii_lower_str()
+    for e in IMAGES { if e == ext { return .Some(.Image) } }
+    for e in VIDEOS { if e == ext { return .Some(.Video) } }
+    .None
+}
+
+pub fn Upload.import(path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { UploadError } {
+    let .Some(kind) = Upload.of(path) else { fail .Unsupported(path.clone()) }
+    let dir = new_capture_dir(if kind is .Image { .Screenshot } else { .Recording }) catch { e => fail UploadError.Folder(e) }
+    errdefer { let _ = try delete(dir) }
+    match kind {
+        .Image => import_image(path, dir)?
+        .Video => import_video(path, dir)?
+    }
+    dir
+}
+
+priv fn title(path: str) -> Option<str> {
+    let stem = (try std.path.with_extension_in(std.path.host_flavor(), name(path), "")).ok()?.trim()
+    if stem.is_empty() { .None } else { .Some(move stem) }
+}
+
+priv fn convert(cmd: std.sys.Command, tool: str, path: str) needs { std.sys.Process } fails { UploadError } {
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail UploadError.Convert { path: path.clone(), tool: tool.clone(), detail: "it could not be started ($e)" }
+    }
+    if out.status is .Code(0) { return }
+    let detail = "it exited with ${out.status}"
+    for line in out.stderr.lines() {
+        let text = line.trim()
+        if !text.is_empty() { detail = move text }
+    }
+    fail .Convert { path: path.clone(), tool: tool.clone(), detail }
+}
+
+priv fn import_image(path: str, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { UploadError } {
+    let out = screenshot_file(dir)
+    let ext = std.path.extension_in(std.path.host_flavor(), path) ?? ""
+    if ext.eq_ignore_ascii_case("png") {
+        let _ = std.sys.Fs.copy_file(path, out) catch { e => fail UploadError.Copy { from: path.clone(), source: e } }
+    } else if std.os.target() is .MacOs {
+        convert(media.command("/usr/bin/sips", ["-s", "format", "png", path.clone(), "--out", out.clone()]), "sips", path)?
+    } else {
+        convert(media.command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", path.clone(), "-frames:v", "1", out.clone()]), "ffmpeg", path)?
+    }
+    let bytes = std.sys.Fs.read(out) catch { e => fail UploadError.Unreadable { path: path.clone(), detail: "$e" } }
+    let size = image.inspect(bytes, image.Caps {}) catch { e => fail UploadError.Unreadable { path: path.clone(), detail: "$e" } }
+    let p = import_screenshot(dir, size.w, size.h, cue.Framing.for_upload(size.w, size.h)) catch { e => fail UploadError.Project(e) }
+    if title(path) is .Some(t) {
+        p.name = move t
+        save(dir, p) catch { e => fail UploadError.Project(e) }
+    }
+}
+
+priv fn video_args(path: str, out: str, rewrap: bool) -> std.sys.Command {
+    let args: Vec<str> = ["-v", "error", "-nostdin", "-y", "-i", path.clone(), "-map", "0:v:0", "-map", "0:a:0?"]
+    if rewrap {
+        args.append_move(["-c", "copy"])
+    } else {
+        if std.os.target() is .MacOs {
+            args.append_move(["-c:v", "h264_videotoolbox", "-q:v", "70"])
+        } else {
+            args.append_move(["-c:v", "libx264", "-crf", "18"])
+        }
+        args.append_move(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"])
+    }
+    args.append_move(["-movflags", "+faststart", out.clone()])
+    media.command("ffmpeg", move args)
+}
+
+priv fn import_video(path: str, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { UploadError } {
+    let out = screen_video(dir)
+    // Rotated sources must be re-encoded upright. Rewrap the rest when MP4 accepts their codec.
+    if media.is_rotated(path) || (try convert(video_args(path, out, true), "ffmpeg", path)).is_err() {
+        convert(video_args(path, out, false), "ffmpeg", path)?
+    }
+    let has_audio = media.audio_stream_count(out) > 0
+    let size = media.probe(out) catch { e => fail UploadError.Media(e) }
+    let framing = cue.Framing.for_upload(size.width, size.height)
+    let p = import_recording(dir, has_audio, false, framing) catch { e => fail UploadError.Media(e) }
+    p.zoom.mode = .Manual
+    if title(path) is .Some(t) { p.name = move t }
+    save(dir, p) catch { e => fail UploadError.Project(e) }
+}

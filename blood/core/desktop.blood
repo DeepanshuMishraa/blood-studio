@@ -1,0 +1,146 @@
+namespace core
+
+@derive(Eq, Show, std.Json)
+pub struct Screen {
+    pub id: u32
+    pub name: str
+    pub frame: Rect
+    pub scale: f32
+    pub top_inset: f32
+}
+
+pub fn Screen.pixels(s: Screen) -> (u32, u32) {
+    ((s.frame.w * s.scale).round().to_u32(), (s.frame.h * s.scale).round().to_u32())
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WindowInfo {
+    pub id: u32
+    pub pid: i32
+    pub app: str
+    pub frame: Rect
+}
+
+@derive(Eq)
+pub enum ClipboardItem { Text(str), Png(Vec<u8>), File(str) }
+
+@derive(Eq)
+pub struct Sound { pub file: str, pub volume: f32 }
+
+pub service Desktop {
+    fn displays() -> Vec<Screen>
+    fn pointer() -> (f32, f32)
+    fn windows() -> Vec<WindowInfo>
+    fn raise(pid: i32, id: u32)
+    fn icon(pid: i32, side: f64) -> Option<Vec<u8>>
+    fn copy_item(item: ClipboardItem) -> bool
+    fn play(file: str, volume: f32)
+}
+
+pub fn Screen.all() -> Vec<Screen> needs { Desktop } { Desktop.displays() }
+pub fn pointer() -> (f32, f32) needs { Desktop } { Desktop.pointer() }
+pub fn windows() -> Vec<WindowInfo> needs { Desktop } { Desktop.windows() }
+pub fn app_icon_png(pid: i32, side: f64) -> Option<Vec<u8>> needs { Desktop } { Desktop.icon(pid, side) }
+
+pub fn Screen.under_pointer() -> Option<Screen> needs { Desktop } {
+    let all = Screen.all()
+    let p = pointer()
+    for screen in all { if screen.frame.contains(p) { return .Some(screen.clone()) } }
+    all.get_cloned(0)
+}
+
+pub fn window_at(list: [WindowInfo], p: (f32, f32)) -> Option<view WindowInfo> {
+    for w in list { if w.frame.contains(p) { return .Some(w) } }
+    .None
+}
+
+pub fn raise_owner(window_id: u32) needs { Desktop } {
+    for w in windows() {
+        if w.id == window_id { Desktop.raise(w.pid, w.id); return }
+    }
+}
+
+pub fn play(event: SoundEvent, settings: Settings) needs { Desktop } {
+    if settings.sounds.enabled && settings.sounds.file_for(event) is .Some(file) {
+        play_file(file, settings.sounds.volume)
+    }
+}
+
+pub fn play_file(file: str, volume: f32) needs { Desktop } { Desktop.play(file, volume.clamp(0.0, 1.0)) }
+
+@derive(Show)
+pub enum ClipboardError {
+    Read { path: str, source: std.sys.IoError }
+    Rejected { what: str }
+}
+
+pub fn ClipboardError.message(e: ClipboardError) -> str {
+    match e {
+        .Read { path, source } => "Could not read $path to copy it: $source. The capture itself is unchanged."
+        .Rejected(what) => "The system refused the $what on the clipboard. Try again; the capture is unchanged."
+    }
+}
+
+pub fn copy_string(text: str) needs { Desktop } fails { ClipboardError } {
+    if !Desktop.copy_item(.Text(text.clone())) { fail .Rejected("text") }
+}
+
+pub fn copy_png(png: str) needs { Desktop, std.sys.Fs } fails { ClipboardError } {
+    let bytes = std.sys.Fs.read(png) catch { e => fail ClipboardError.Read { path: png.clone(), source: e } }
+    if !Desktop.copy_item(.Png(move bytes)) { fail .Rejected("image") }
+}
+
+pub fn copy_png_bytes(bytes: [u8]) needs { Desktop } fails { ClipboardError } {
+    let data = std.bytes.Bytes.with_capacity(bytes.len())
+    data.push_bytes(bytes)
+    if !Desktop.copy_item(.Png(std.bytes.Bytes.into_vec(move data))) { fail .Rejected("image") }
+}
+
+pub fn copy_file(path: str) needs { Desktop, std.sys.Fs } fails { ClipboardError } {
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        e => fail ClipboardError.Read { path: path.clone(), source: e }
+    }
+    if !Desktop.copy_item(.File(path.clone())) { fail .Rejected("file") }
+}
+
+priv const ORIGIN: (f32, f32) = (0.0, 0.0)
+
+pub struct DesktopState {
+    pub displays: Vec<Screen> = []
+    pub pointer: (f32, f32) = ORIGIN
+    pub windows: Vec<WindowInfo> = []
+    pub icons: Vec<(i32, Vec<u8>)> = []
+    pub raised: Option<i32> = .None
+    pub clipboard: Option<ClipboardItem> = .None
+    pub reject_copy: bool = false
+    pub sounds: Vec<Sound> = []
+}
+
+pub service DesktopControl {
+    fn snapshot() -> DesktopState
+}
+
+pub layer Desktop.Memory(move initial: DesktopState): Desktop, DesktopControl {
+    let state: Mutex<DesktopState> = Mutex.new(move initial)
+    fn snapshot() -> DesktopState { state.with { s => s.clone() } }
+    fn displays() -> Vec<Screen> { state.with { s => s.displays.clone() } }
+    fn pointer() -> (f32, f32) { state.with { s => s.pointer } }
+    fn windows() -> Vec<WindowInfo> { state.with { s => s.windows.clone() } }
+    fn raise(pid: i32, id: u32) { state.with { s => s.raised = .Some(pid) } }
+    fn icon(pid: i32, side: f64) -> Option<Vec<u8>> {
+        state.with { s =>
+            for entry in s.icons { if entry.0 == pid { return .Some(entry.1.clone()) } }
+            .None
+        }
+    }
+    fn copy_item(item: ClipboardItem) -> bool {
+        state.with { s =>
+            if s.reject_copy { return false }
+            s.clipboard = .Some(item.clone())
+            true
+        }
+    }
+    fn play(file: str, volume: f32) {
+        state.with { s => s.sounds.push(Sound { file: file.clone(), volume }) }
+    }
+}

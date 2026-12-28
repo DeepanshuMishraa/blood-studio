@@ -1,0 +1,37 @@
+namespace portal
+
+test "only explicit devices are activated and the monitor is the first audio stream" {
+    let silent = description("test", .Display, 60, 5, Tracks {}, .None)
+    assert !silent.contains("pulsesrc")
+    assert !silent.contains("v4l2src")
+    let tracks = Tracks { mic: .Some("alsa_input.usb-ABC.analog-stereo"), camera: .Some("/dev/video12") }
+    let mic = description("test", .Display, 30, 5, tracks, .Some(7))
+    assert mic.contains("name=microphone") && mic.contains("mux.audio_0")
+    assert !mic.contains("mux.audio_1") && !mic.contains("name=system")
+    assert mic.contains("v4l2src") && mic.contains("fdsink fd=7")
+    tracks.system = true
+    let both = description("test", .Display, 30, 5, tracks, .Some(7))
+    assert both.find("name=system")? < both.find("mux.audio_0")?
+    assert both.find("mux.audio_0")? < both.find("name=microphone")?
+    assert both.find("name=microphone")? < both.find("mux.audio_1")?
+    assert !both.contains("alsa_input") && !both.contains("/dev/")
+}
+
+test "device names cannot inject pipeline elements or select arbitrary files" {
+    assert microphone("default")? == "@DEFAULT_SOURCE@"
+    assert microphone("alsa_input.usb-ABC.analog-stereo")? == "alsa_input.usb-ABC.analog-stereo"
+    assert camera_device("/dev/video12")? == "/dev/video12"
+    for value in ["", "x ! filesink", "x\0y", "@DEFAULT_MONITOR@", "x\""] {
+        assert (try microphone(value)).is_err()
+    }
+    for value in ["/dev/video", "file.mp4", "/dev/video0 ! sink", "/dev/video/1", "/dev/video1\0"] {
+        assert (try camera_device(value)).is_err()
+    }
+}
+
+test "an area still writes one PNG; its origin and dimensions stay in source pixels" {
+    let plan = description("test", parse_target("area:0:10:8:203:111")?, 0, 3, Tracks {}, .None)
+    assert plan.contains("videocrop left=10 top=8 right=-1 bottom=-1")
+    assert plan.contains("width=203,height=111")
+    assert plan.contains("pngenc name=encoder snapshot=true") && !plan.contains("mp4mux")
+}

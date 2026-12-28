@@ -1,0 +1,73 @@
+namespace editorui
+
+pub fn Model.set_music(mut s: Model, file: str) {
+    if file.is_empty() { return }
+    s.history.snapshot(s.project)
+    let level = if s.project.audio.music is .Some(m) { m.level } else { cue.Level { on: true, volume: cue.MUSIC_VOLUME } }
+    s.project.audio.music = .Some(cue.Music.new(file, level, s.duration()))
+    s.song_duration = 0.0
+    s.song_peaks.clear()
+    s.changed()
+}
+
+pub fn Model.set_image(mut s: Model, camera: bool, file: str) {
+    if file.is_empty() { return }
+    s.history.snapshot(s.project)
+    if camera { s.project.camera.removal.replacement = .Image(file.clone()) }
+    else { s.project.appearance.background.fill = .Image(file.clone()) }
+    s.changed()
+}
+
+pub fn Model.pair_with(mut s: Model, capture: str, other: cue.Project) {
+    if capture.is_empty() { return }
+    s.history.snapshot(s.project)
+    match std.mem.replace(mut s.project.pair, .None) {
+        .Some(pair) => {
+            pair.capture = capture.clone()
+            pair.offset = 0.0
+            s.project.pair = .Some(move pair)
+        }
+        .None => {
+            s.project.appearance.aspect = cue.WIDE
+            s.project.pair = .Some(cue.Pair { capture: capture.clone() })
+        }
+    }
+    s.pair_duration = other.out_duration()
+    if s.project.source.kind is .Screenshot && other.source.kind is .Recording { s.project.play_still_for(s.pair_duration) }
+    s.track = Track {}
+    s.changed()
+}
+
+pub fn Model.set_transcript(mut s: Model, move transcript: cue.Transcript) {
+    s.transcribing = false
+    s.history.snapshot(s.project)
+    s.project.captions.transcript = .Some(move transcript)
+    s.changed()
+}
+
+@derive(Copy)
+pub enum Confirmation { Flatten, Delete }
+
+fn confirm_view(s: Model, mut v: ui.View<Msg>, c: Confirmation) {
+    let deleting = c is .Delete
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.col("confirm", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink()) }) }) { v =>
+        let st = ui.Style { bg: .Some(plate()), radius: 22.0, pad: ui.Insets.all(22.0), animate: true, fade_enter: true, enter_dy: 28.0 }
+        v.col("card", ui.Box { w: .Fixed(530.0), h: .Hug, gap: 14.0, style: v.style(st) }) { v =>
+            let title = if deleting { "Delete “${s.project.name}”?" } else { "Annotations will be applied" }
+            v.text("title", title, type_of(mut v, bone(), 20.0, ui.FACE_SEMIBOLD))
+            if deleting {
+                note(mut v, "The capture and all of its edits are removed from your library.")
+                note(mut v, "This can't be undone.")
+            } else {
+                note(mut v, "Drawings and other annotations will be permanently flattened into this")
+                note(mut v, "capture and can no longer be edited after switching to Motion.")
+                note(mut v, "Existing Motion text layers are not affected.")
+            }
+            v.row("footer", ui.Box { gap: 6.0, justify: .End }) { v =>
+                pill(mut v, "cancel", "Cancel", false, .Cancel)
+                pill(mut v, "apply", if deleting { "Delete capture" } else { "Continue" }, true, .Accept)
+            }
+        }
+    }
+}

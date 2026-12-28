@@ -1,0 +1,326 @@
+namespace editorui
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Select, Shape(cue.ShapeKind), Text, Pixelate, Spotlight, Pen, Highlighter }
+
+@derive(Copy)
+pub enum Stroke {
+    Move { id: u64, grab: cue.NPoint }
+    Create { id: u64, start: cue.NPoint }
+    Ink(u64)
+    Orbit { start: cue.NPoint, x: f32, y: f32 }
+}
+
+@derive(Copy)
+pub enum TextStyle {
+    Size(f32), Color(cue.Rgb), Face(cue.TextFace), Align(cue.TextAlignment), Backdrop(cue.TextBackdrop)
+}
+
+pub fn Model.annotation_at(s: Model, n: cue.NPoint) -> Option<u64> {
+    let count = s.project.annotations.len()
+    for j in 0..count {
+        let i = count - 1 - j
+        if s.project.annotations[i].time is .Some(t) {
+            if s.playhead < t.start || s.playhead > t.end { continue }
+        }
+        let r = s.project.annotations[i].rect
+        if n.x >= r.x.min(r.x + r.w) - 0.012 && n.x <= r.x.max(r.x + r.w) + 0.012
+            && n.y >= r.y.min(r.y + r.h) - 0.012 && n.y <= r.y.max(r.y + r.h) + 0.012 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn Model.finish_text(mut s: Model) {
+    let .Some(id) = s.editing else { return }
+    s.editing = .None
+    let empty = for a in s.project.annotations {
+        if a.id == id {
+            if a.kind is .Text { text, .. } { break text.trim().is_empty() }
+        }
+    } else { false }
+    if empty {
+        s.project.annotations.retain { a => a.id != id }
+        if s.sel == .Some(.Text(id)) { s.sel = .None }
+        s.changed()
+    }
+}
+
+fn Model.insert_text(mut s: Model, x: f32, y: f32, centre: bool) {
+    s.finish_text()
+    s.history.snapshot(s.project)
+    let id = s.project.fresh_id()
+    let total = s.duration()
+    let time: Option<cue.Span> = .None
+    if s.has_timeline() {
+        let len = (total - s.playhead).min(2.0).max(0.5).min(total)
+        let start = s.playhead.min(total - len).max(0.0)
+        time = .Some(cue.Span { start, end: start + len })
+    }
+    let left = if centre { x - 0.1 } else { x }
+    s.project.annotations.push(cue.Annotation {
+        id, time,
+        rect: cue.NRect { x: left.clamp(0.0, 0.8), y: (y - 0.03).clamp(0.0, 0.94), w: 0.2, h: 0.06 },
+        kind: .Text { text: "", size: 40.0, color: cue.WHITE, style: .Simple },
+    })
+    s.editing = .Some(id)
+    s.drawer = true
+    s.sel = .Some(.Text(id))
+    s.changed()
+}
+
+fn Model.update_text(mut s: Model, value: Option<str>, change: Option<TextStyle>) {
+    let .Some(id) = s.editing else { return }
+    let frame = s.project.canvas_aspect()
+    for a in mut s.project.annotations {
+        if a.id != id { continue }
+        let kind = std.mem.replace(mut a.kind, .Pixelate { amount: 0.0 })
+        match move kind {
+            .Text { text, size, color, style, backdrop, align } => {
+                if value is .Some(new_text) { text = new_text.clone() }
+                if change is .Some(edit) {
+                    match edit {
+                        .Size(v) => size = v
+                        .Color(v) => color = v
+                        .Face(v) => style = v
+                        .Align(v) => align = v
+                        .Backdrop(v) => backdrop = v
+                    }
+                }
+                let count: u64 = 0
+                for _ in text.chars() { count += 1 }
+                let h = size * 1.5 / 1080.0
+                let w = size * (if count == 0 { 8.0 } else { count.to_f32() } + 1.0) * 0.55 * frame.h.to_f32() / (1080.0 * frame.w.to_f32().max(1.0))
+                let weight: f32 = match align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }
+                a.rect.x += (a.rect.w - w) * weight
+                a.rect.y += (a.rect.h - h) / 2.0
+                a.rect.w = w
+                a.rect.h = h
+                a.kind = .Text { text: move text, size, color, style, backdrop, align }
+            }
+            other => a.kind = move other
+        }
+        break
+    }
+    s.changed()
+}
+
+priv fn Model.start_annotation(mut s: Model, n: cue.NPoint) {
+    if s.editing is .Some(_) { s.finish_text(); return }
+    if s.tool is .Text { s.insert_text(n.x, n.y, false); return }
+    if s.tool is .Select {
+        if s.annotation_at(n) is .Some(i) {
+            let id = s.project.annotations[i].id
+            if s.sel == .Some(.Text(id)) && s.project.annotations[i].kind is .Text { .. } {
+                s.history.snapshot(s.project)
+                s.editing = .Some(id)
+                return
+            }
+            let r = s.project.annotations[i].rect
+            s.sel = .Some(.Text(id))
+            s.stroke = .Some(.Move { id, grab: cue.NPoint { x: n.x - r.x, y: n.y - r.y } })
+        } else {
+            s.sel = .None
+            if s.project.appearance.device is .Some(_) {
+                s.stroke = .Some(.Orbit { start: n, x: s.param_value(.RotX), y: s.param_value(.RotY) })
+            }
+        }
+        return
+    }
+    s.history.snapshot(s.project)
+    let id = s.project.fresh_id()
+    let color = cue.rgb(0xef4444)
+    let kind: cue.AnnotationKind = match s.tool {
+        .Shape(shape) => .Shape { kind: shape, color, filled: shape is .Ellipse, width: 5.0 }
+        .Pixelate => .Pixelate { amount: 60.0 }
+        .Spotlight => .Spotlight { dim: 55.0 }
+        .Pen => .Pen { points: [n], color, width: 5.0 }
+        .Highlighter => .Highlighter { points: [n], color: cue.rgb(0xffe03a), width: 8.0 }
+        _ => { return }
+    }
+    if s.tool is .Pen || s.tool is .Highlighter { s.stroke = .Some(.Ink(id)) }
+    else { s.stroke = .Some(.Create { id, start: n }) }
+    s.dragging = true
+    s.project.annotations.push(cue.Annotation { id, rect: cue.NRect { x: n.x, y: n.y, w: 0.0, h: 0.0 }, kind: move kind, time: .None })
+    s.changed()
+}
+
+priv fn ink_points(mut points: Vec<cue.NPoint>, n: cue.NPoint, draw: bool) {
+    if draw { points.push(n) }
+    else { for p in mut points { p.x += n.x; p.y += n.y } }
+}
+
+priv fn ink_edit(mut a: cue.Annotation, n: cue.NPoint, draw: bool) {
+    match std.mem.replace(mut a.kind, .Pixelate { amount: 0.0 }) {
+        .Pen { points, color, width } => {
+            ink_points(mut points, n, draw)
+            a.kind = .Pen { points: move points, color, width }
+        }
+        .Highlighter { points, color, width } => {
+            ink_points(mut points, n, draw)
+            a.kind = .Highlighter { points: move points, color, width }
+        }
+        other => a.kind = move other
+    }
+}
+
+priv fn Model.drag_annotation(mut s: Model, n: cue.NPoint, stroke: Stroke) {
+    if !s.dragging { s.history.snapshot(s.project); s.dragging = true }
+    if stroke is .Orbit { start, x, y } {
+        let yaw = (y + (n.x - start.x) * 360.0 + 360.0).rem_euclid(720.0) - 360.0
+        s.set_param(.RotY, yaw.round())
+        s.set_param(.RotX, (x - (n.y - start.y) * 180.0).clamp(-90.0, 90.0).round())
+        s.changed()
+        return
+    }
+    for a in mut s.project.annotations {
+        let r = a.rect
+        match stroke {
+            .Move { id, grab } => {
+                if a.id != id { continue }
+                let delta = cue.NPoint { x: n.x - grab.x - r.x, y: n.y - grab.y - r.y }
+                a.rect.x += delta.x
+                a.rect.y += delta.y
+                ink_edit(mut a, delta, false)
+            }
+            .Create { id, start } => {
+                if a.id != id { continue }
+                let directed = if a.kind is .Shape { kind, .. } { kind is .Line || kind is .Arrow } else { false }
+                let w = n.x - start.x
+                let h = n.y - start.y
+                a.rect = if directed { cue.NRect { x: start.x, y: start.y, w, h } }
+                    else { cue.NRect { x: start.x.min(n.x), y: start.y.min(n.y), w: w.abs(), h: h.abs() } }
+            }
+            .Ink(id) => {
+                if a.id != id { continue }
+                let x = n.x.min(r.x)
+                let y = n.y.min(r.y)
+                a.rect = cue.NRect { x, y, w: (r.x + r.w).max(n.x) - x, h: (r.y + r.h).max(n.y) - y }
+                ink_edit(mut a, n, true)
+            }
+            .Orbit { .. } => {}
+        }
+        break
+    }
+    s.changed()
+}
+
+priv fn Model.end_annotation(mut s: Model, stroke: Stroke, cancel: bool) {
+    s.stroke = .None
+    s.dragging = false
+    let id = match stroke { .Ink(i) => i, .Create { id, .. } => id, _ => { return } }
+    let discard = for a in s.project.annotations {
+        if a.id == id {
+            if a.kind is .Pen { points, .. } { break points.len() < 2 }
+            if a.kind is .Highlighter { points, .. } { break points.len() < 2 }
+            break a.rect.w.abs() < 0.004 && a.rect.h.abs() < 0.004
+        }
+    } else { false }
+    if discard || cancel { s.project.annotations.retain { a => a.id != id } }
+    else if stroke is .Create { .. } { s.sel = .Some(.Text(id)) }
+    s.changed()
+}
+
+fn Model.canvas_event(mut s: Model, e: ui.DragEvent) {
+    let n = cue.NPoint { x: e.ratio_x(), y: e.ratio_y() }
+    if e.kind is .Start { s.start_annotation(n); return }
+    let .Some(stroke) = s.stroke else { return }
+    if e.kind is .Move { s.drag_annotation(n, stroke) }
+    else { s.end_annotation(stroke, e.kind is .Cancel) }
+}
+
+fn annotation_tools(s: Model, mut v: ui.View<Msg>) {
+    v.row("annotation-tools", ui.Box { gap: 5.0, align: .Center, justify: .Center }) { v =>
+        for tool in [Tool.Select, Tool.Shape(.Rect), Tool.Shape(.Ellipse), Tool.Shape(.Line), Tool.Shape(.Arrow), Tool.Text, Tool.Pixelate, Tool.Spotlight, Tool.Pen, Tool.Highlighter] {
+            let name = match tool {
+                .Select => "Select"
+                .Shape(.Rect) => "Rect"
+                .Shape(.Ellipse) => "Ellipse"
+                .Shape(.Line) => "Line"
+                .Shape(.Arrow) => "Arrow"
+                .Text => "Text"
+                .Pixelate => "Blur"
+                .Spotlight => "Spotlight"
+                .Pen => "Draw"
+                .Highlighter => "Highlighter"
+            }
+            pill(mut v, name, name, s.tool == tool, .Tool(tool))
+        }
+        if s.sel is .Some(.Text(_)) { pill(mut v, "delete", "Delete", false, .Delete) }
+    }
+}
+
+fn annotation_surface(s: Model, mut v: ui.View<Msg>, w: f32, h: f32) {
+    bare(mut v, "canvas", "Canvas", 0.0, .Escape)
+    v.on_drag { e => .Some(.Canvas(e)) }
+    let .Some(.Text(id)) = s.sel else { return }
+    for a in s.project.annotations {
+        if a.id != id { continue }
+        let r = a.rect
+        let x = r.x.min(r.x + r.w) * w
+        let y = r.y.min(r.y + r.h) * h
+        if s.editing == .Some(id) {
+            if a.kind is .Text { text, size, color, .. } {
+                let box_w = (w * r.w + 50.0).max(180.0).min(w)
+                at(mut v, "edit", x.min(w - box_w), y, box_w, 42.0, ui.StyleId.none()) { v =>
+                    let style = ui.Style { color: .Some(hue(color.u32(), 1.0)), bg: .Some(plate()), radius: 8.0, font: ui.Font.sized((size * h / 1080.0).clamp(12.0, 28.0), ui.FACE_MEDIUM) }
+                    v.field("text", "Add text", text, ui.FieldSpec { style: v.style(style) }) { move value => .Text(move value) }
+                }
+            }
+        } else {
+            let style = ui.Style { border: .Some(hot()), border_w: 1.5, radius: 3.0 }
+            at(mut v, "selection", x - 3.0, y - 3.0, w * r.w.abs() + 6.0, h * r.h.abs() + 6.0, v.style(style)) { _ => {} }
+        }
+    }
+}
+
+fn text_controls(s: Model, mut v: ui.View<Msg>, id: u64, w: f32, h: f32) {
+    for a in s.project.annotations {
+        if a.id != id { continue }
+        let .Text { text, size, style, align, backdrop, color } = a.kind else { return }
+        v.scroll("type", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius: 22.0, bg: .Some(well()) }) }) { v =>
+            v.col("tools", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(16.0), gap: 10.0 }) { v =>
+                v.text("title", "Text", type_of(mut v, bone(), 22.0, ui.FACE_BOLD))
+                v.field("value", "Add text", text, ui.FieldSpec {}) { move value => .Text(move value) }
+                note(mut v, "Style")
+                for face in [cue.TextFace.Simple, cue.TextFace.Bold, cue.TextFace.Mono, cue.TextFace.Rounded] {
+                    pill(mut v, "${face}", "${face}", face == style, .TextStyle(.Face(face)))
+                }
+                note(mut v, "Size")
+                for row in 0..3 {
+                    v.row_ix(row, ui.Box { gap: 7.0 }) { v =>
+                        let sizes: [f32; 9] = [16.0, 24.0, 32.0, 40.0, 56.0, 72.0, 96.0, 128.0, 160.0]
+                        for j in 0..3 {
+                            let value = sizes[row * 3 + j]
+                            pill(mut v, "${j}", "${value.to_u32()}", size == value, .TextStyle(.Size(value)))
+                        }
+                    }
+                }
+                note(mut v, "Color")
+                v.row("swatches", ui.Box { gap: 5.0 }) { v =>
+                    for rgb in [0xFFFFFFu32, 0x18181B, 0xEF4444, 0xF97316, 0xFACC15, 0x22C55E, 0x3B82F6, 0xA855F7] {
+                        let c = cue.rgb(rgb)
+                        let tile = ui.Style { bg: .Some(hue(rgb, 1.0)), border_w: if color == c { 2.0 } else { 0.0 }, border: .Some(bone()), radius: 11.0 }
+                        v.stack("${rgb}", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: v.style(tile) }) { v =>
+                            hit(mut v, "choose", c.hex(), 11.0, .TextStyle(.Color(c)))
+                        }
+                    }
+                }
+                note(mut v, "Backdrop")
+                v.row("backdrops", ui.Box { gap: 5.0 }) { v =>
+                    for b in [cue.TextBackdrop.Standard, cue.TextBackdrop.Box, cue.TextBackdrop.Pill] {
+                        pill(mut v, "${b}", "${b}", backdrop == b, .TextStyle(.Backdrop(b)))
+                    }
+                }
+                note(mut v, "Alignment")
+                v.row("align", ui.Box { gap: 5.0 }) { v =>
+                    for position in [cue.TextAlignment.Left, cue.TextAlignment.Center, cue.TextAlignment.Right] {
+                        pill(mut v, "${position}", "${position}", align == position, .TextStyle(.Align(position)))
+                    }
+                }
+                pill(mut v, "done", "Done", true, .FinishText)
+            }
+        }
+    }
+}

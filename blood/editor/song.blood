@@ -1,0 +1,73 @@
+namespace editorui
+
+@derive(Copy)
+pub enum SongGrab {
+    Start, End, Slide { at: f64, from: cue.SongRange }, Sweep(f64)
+}
+
+fn Model.song_event(mut s: Model, ev: ui.DragEvent) {
+    let secs = s.song_duration
+    if ev.kind is .Cancel || ev.kind is .End { s.song_grab = .None; s.dragging = false; return }
+    if secs <= 0.0 { return }
+    let .Some(m) = s.project.audio.music else { return }
+    let t = ev.ratio_x().to_f64() * secs
+    let range = m.playback_range(secs)
+    if ev.kind is .Start {
+        let reach = 8.0 / ev.rect.w.max(1.0).to_f64() * secs
+        let left = (t - range.start).abs()
+        let right = (t - range.end).abs()
+        let grab: SongGrab = if left <= reach && left <= right { .Start }
+            else if right <= reach { .End }
+            else if m.range is .Some(_) && t > range.start && t < range.end { .Slide { at: t, from: range } }
+            else { .Sweep(t) }
+        s.song_grab = .Some(grab)
+        return
+    }
+    let .Some(grab) = s.song_grab else { return }
+    let next = match grab {
+        .Start => cue.SongRange.fit(t, range.end, secs)
+        .End => cue.SongRange.fit(range.start, t, secs)
+        .Slide { at, from } => {
+            let start = (from.start + t - at).clamp(0.0, (secs - from.len()).max(0.0))
+            cue.SongRange.fit(start, start + from.len(), secs)
+        }
+        .Sweep(at) => {
+            if (t - at).abs() < cue.SONG_MIN_LEN / 2.0 { return }
+            cue.SongRange.fit(at, t, secs)
+        }
+    }
+    if next == m.range { return }
+    if !s.dragging { s.history.snapshot(s.project); s.dragging = true }
+    match std.mem.replace(mut s.project.audio.music, .None) {
+        .Some(song) => { song.range = next; s.project.audio.music = .Some(move song) }
+        .None => {}
+    }
+    s.changed()
+}
+
+fn song_view(s: Model, mut v: ui.View<Msg>, m: cue.Music, w: f32) {
+    let secs = s.song_duration
+    note(mut v, m.file)
+    if secs > 0.0 {
+        let r = m.playback_range(secs)
+        v.stack("song", ui.Box { w: .Fixed(w), h: .Fixed(58.0) }) { v =>
+            v.canvas("peaks", ui.Size { w, h: 58.0 }) { mut g, _ =>
+                let count = (w / 3.0).to_u64()
+                for i in 0..count {
+                    if s.song_peaks.is_empty() { break }
+                    let level = s.song_peaks[i * s.song_peaks.len() / count]
+                    let x = i.to_f32() * 3.0
+                    let t = secs * i.to_f64() / count.to_f64()
+                    let bar = (level * 24.0).max(1.0)
+                    g.line(pt(x, 29.0 - bar), pt(x, 29.0 + bar), thread(2.0, if t >= r.start && t <= r.end { hot() } else { dust() }))
+                }
+            }
+            bare(mut v, "range", "Select music range", 9.0, .Clip(.WholeSong))
+            v.on_drag { ev => .Some(.Song(ev)) }
+        }
+        note(mut v, "${fmt_time(r.start)} – ${fmt_time(r.end)}")
+        if m.range is .Some(_) { pill(mut v, "whole", "Use whole song", false, .Clip(.WholeSong)) }
+    }
+    pill(mut v, "preview", "Preview music", false, .Host(.PreviewMusic))
+    pill(mut v, "remove", "Remove music", false, .Clip(.RemoveMusic))
+}

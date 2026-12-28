@@ -1,0 +1,42 @@
+namespace portal
+
+priv struct Tracks {
+    priv mic: Option<str> = .None
+    priv system: bool = false
+    priv camera: Option<str> = .None
+}
+
+priv fn microphone(source: str) -> str fails { Error } {
+    if source == "default" || source == "@DEFAULT_SOURCE@" { return "@DEFAULT_SOURCE@" }
+    if source.is_empty() { fail Error { message: "Choose a PulseAudio input for the microphone." } }
+    for c in source.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+            fail Error { message: "Choose a microphone by its pactl source name." }
+        }
+    }
+    source.clone()
+}
+
+priv fn add_audio(mut plan: str, name: str, index: u32) {
+    plan.push(" pulsesrc name=$name provide-clock=false ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! audiorate ! avenc_aac bitrate=160000 ! queue max-size-time=5000000000 ! mux.audio_$index")
+}
+
+priv fn camera_device(path: str) -> str fails { Error } {
+    if !path.starts_with("/dev/video") || path.len() <= 10 {
+        fail Error { message: "Choose a V4L2 camera such as /dev/video0." }
+    }
+    for c in path[10..path.len()].chars() {
+        if c < '0' || c > '9' { fail Error { message: "Invalid V4L2 video device." } }
+    }
+    path.clone()
+}
+
+priv fn set_device(lib: u64, handle: u64, unref: u64, element: std.ffi.CStr, device: str) needs { Native } fails { Error } {
+    let source = Native.named(symbol(lib, c"gst_bin_get_by_name")?, handle, element)
+    if source == 0 { fail Error { message: "The requested capture device is unavailable." } }
+    defer Native.release(unref, source)
+    provide { std.mem.Arena } {
+        let value = std.ffi.CStr.from_str(device) catch { _ => fail Error { message: "Invalid capture device name." } }
+        Native.property(symbol(lib, c"gst_util_set_object_arg")?, source, c"device", value)
+    }
+}

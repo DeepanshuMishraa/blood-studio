@@ -13,7 +13,7 @@ priv linear struct Pipeline {
     priv set_state: u64
 }
 
-priv fn description(source: str, target: Target, fps: u32, output: i32) -> str {
+priv fn description(source: str, target: Target, fps: u32, output: i32, tracks: Tracks, camera_fd: Option<i32>) -> str {
     let plan = "$source ! videoconvert"
     if target is .Area { left, top, size } {
         plan.push(" ! videocrop left=$left top=$top right=-1 bottom=-1 ! video/x-raw,width=${size.width},height=${size.height} ! videoconvert")
@@ -21,9 +21,14 @@ priv fn description(source: str, target: Target, fps: u32, output: i32) -> str {
     if fps == 0 {
         plan.push(" ! video/x-raw,format=RGB ! pngenc name=encoder snapshot=true")
     } else {
-        plan.push(" ! videorate ! video/x-raw,format=Y444,framerate=$fps/1 ! x264enc name=encoder tune=zerolatency speed-preset=veryfast pass=qual quantizer=19 key-int-max=${fps * 2} ! mp4mux")
+        plan.push(" ! videorate ! video/x-raw,format=Y444,framerate=$fps/1 ! x264enc name=encoder tune=zerolatency speed-preset=veryfast pass=qual quantizer=19 key-int-max=${fps * 2} ! queue max-size-time=5000000000 ! mp4mux name=mux")
     }
     plan.push(" ! fdsink fd=$output sync=false")
+    if tracks.system { add_audio(mut plan, "system", 0) }
+    if tracks.mic.is_some() { add_audio(mut plan, "microphone", if tracks.system { 1 } else { 0 }) }
+    if camera_fd is .Some(fd) {
+        plan.push(" v4l2src name=camera do-timestamp=true ! decodebin ! videoconvert ! videorate ! video/x-raw,format=I420,framerate=$fps/1 ! x264enc tune=zerolatency speed-preset=veryfast pass=qual quantizer=21 key-int-max=${fps * 2} ! mp4mux ! fdsink fd=$fd sync=false")
+    }
     plan
 }
 
@@ -47,7 +52,7 @@ priv fn change(p: Pipeline, state: u32) needs { Native } fails { Error } {
     }
 }
 
-priv fn pipeline(plan: str) -> Pipeline needs { Native } fails { Error } {
+priv fn pipeline(plan: str, tracks: Tracks) -> Pipeline needs { Native } fails { Error } {
     let lib = library(c"libgstreamer-1.0.so.0")?
     errdefer { let _ = Native.unload(lib) }
     let unref = symbol(lib, c"gst_object_unref")?
@@ -60,8 +65,12 @@ priv fn pipeline(plan: str) -> Pipeline needs { Native } fails { Error } {
         Native.parse(symbol(lib, c"gst_parse_launch_full")?, text, 0, 1, 0)
     }
     if handle == 0 {
-        fail Error { message: "Could not build the Wayland pipeline. Install GStreamer’s PipeWire, base, good and ugly (x264) plugins." }
+        fail Error { message: "Could not build the Wayland pipeline. Install GStreamer’s PipeWire, base, good, ugly (x264) and libav (AAC) plugins." }
     }
+    errdefer Native.release(unref, handle)
+    if tracks.mic is .Some(mic) { set_device(lib, handle, unref, c"microphone", mic)? }
+    if tracks.system { set_device(lib, handle, unref, c"system", "@DEFAULT_MONITOR@")? }
+    if tracks.camera is .Some(device) { set_device(lib, handle, unref, c"camera", device)? }
     Pipeline { lib, handle, unref, set_state }
 }
 

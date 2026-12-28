@@ -27,6 +27,7 @@ pub extern service Native {
     @indirect fn init(fp: u64, argc: u64, argv: u64, error: u64) -> i32
     @indirect fn parse(fp: u64, pipeline: std.ffi.CStr, context: u64, flags: u32, error: u64) -> u64
     @indirect fn named(fp: u64, object: u64, name: std.ffi.CStr) -> u64
+    @indirect fn property(fp: u64, object: u64, key: std.ffi.CStr, value: std.ffi.CStr)
     @indirect fn set_state(fp: u64, element: u64, state: u32) -> i32
     @indirect fn get_state(fp: u64, element: u64, mut state: u32, pending: u64, timeout: u64) -> i32
     @indirect fn structure(fp: u64, caps: u64, index: u32) -> u64

@@ -1,0 +1,95 @@
+namespace core
+
+@derive(std.Json, Copy)
+priv struct RecordingMeta {
+    points_w: f32
+    points_h: f32
+    camera_offset: f64
+    has_camera: bool
+}
+
+@derive(std.Json)
+priv struct RecordingLog {
+    meta: Option<RecordingMeta>
+    events: Vec<cue.RawEvent> = []
+    keys: Option<Vec<cue.RawKey>>
+    keys_access: Option<bool>
+}
+
+priv fn recording_log(dir: str) -> RecordingLog needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(cursor_file(dir)) else {
+        return RecordingLog { meta: .None, keys: .None, keys_access: .None }
+    }
+    if (try std.json.decode_bytes<RecordingLog>(data)) is .Ok(log) { return move log }
+    // A damaged section should not hide either of the other two tracks.
+    let header = std.json.Cursor.new(data)
+    let meta: Option<RecordingMeta> = try { header.field("meta")?.decode<RecordingMeta>()? }
+    let cursor = std.json.decode_bytes<cue.CursorLog>(data) ?? cue.CursorLog { events: [] }
+    let keys = std.json.decode_bytes<cue.KeyLog>(data) ?? cue.KeyLog { keys: .None, keys_access: .None }
+    RecordingLog { meta, events: move cursor.events, keys: move keys.keys, keys_access: keys.keys_access }
+}
+
+pub fn import_recording(dir: str, has_system: bool, has_mic: bool, framing: cue.Framing) -> cue.Project
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { media.MediaError } {
+    let probe = media.probe(screen_video(dir))?
+    let log = recording_log(dir)
+    let meta = log.meta ?? RecordingMeta {
+        points_w: probe.width.to_f32() / 2.0, points_h: probe.height.to_f32() / 2.0,
+        camera_offset: 0.0, has_camera: false,
+    }
+    let source = cue.Source {
+        kind: .Recording, width: probe.width, height: probe.height, fps: probe.fps, duration: probe.duration,
+        has_camera: meta.has_camera && (std.sys.Fs.exists(camera_video(dir)) ?? false),
+        camera_offset: meta.camera_offset, has_system_audio: has_system, has_mic,
+        points_w: meta.points_w, points_h: meta.points_h,
+    }
+    let p = cue.Project.new(default_name(.Recording, local_now()), source)
+    p.appearance = cue.Appearance.for_framing(framing)
+    p.zoom.blocks = cue.cursor.recorded_blocks(log.events, source.duration, p.zoom.auto_scale)
+    let keys = cue.KeyLog { keys: move log.keys, keys_access: log.keys_access }
+    let track = keys.into_presses(source.duration)
+    p.keys.capture = track.capture
+    p.keys.presses = move track.presses
+    save(dir, p) catch { e => fail media.MediaError.Io(e) }
+    p
+}
+
+@derive(Copy, Eq)
+priv struct PhoneAudio { device: bool = false, mic: bool = false }
+
+@derive(std.Json, Copy)
+priv struct PhoneMeta {
+    points_w: f32
+    points_h: f32
+    has_system_audio: bool = false
+    has_mic: bool = false
+}
+
+@derive(std.Json)
+priv struct PhoneLog { meta: PhoneMeta, activity: Vec<media.Activity> = [] }
+
+priv fn write_phone_touches(dir: str) -> PhoneAudio needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = cursor_file(dir)
+    let .Ok(data) = try std.sys.Fs.read(path) else { return PhoneAudio {} }
+    let .Ok(log) = try std.json.decode_bytes<PhoneLog>(data) else { return PhoneAudio {} }
+    let taps = media.Activity.taps(log.activity)
+    let events = media.Tap.pointer_events(taps, log.meta.points_w, log.meta.points_h)
+    let .Ok(raw) = try std.json.decode_bytes<Map<str, std.json.Value>>(data) else { return PhoneAudio {} }
+    let .Ok(value) = try std.json.Value.parse(std.json.encode(events)) else { return PhoneAudio {} }
+    raw.insert("events", move value)
+    std.sys.Fs.write_atomic(path, std.json.encode(raw))?
+    PhoneAudio { device: log.meta.has_system_audio, mic: log.meta.has_mic }
+}
+
+pub fn import_phone_recording(dir: str) -> cue.Project
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { media.MediaError } {
+    let asked = write_phone_touches(dir) catch { e => fail media.MediaError.Io(e) }
+    let count = media.audio_stream_count(screen_video(dir))
+    let device = asked.device && count >= 1
+    let mic = asked.mic && count >= (if device { 2u64 } else { 1u64 })
+    let p = import_recording(dir, device, mic, .Phone)?
+    p.cursor.visible = false
+    p.cursor.style = .Circle
+    save(dir, p) catch { e => fail media.MediaError.Io(e) }
+    p
+}

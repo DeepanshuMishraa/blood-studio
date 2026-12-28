@@ -1,0 +1,60 @@
+namespace editorui
+
+priv fn drag(kind: ui.DragKind, x: f32, y: f32) -> ui.DragEvent {
+    ui.DragEvent { kind, x, y, start_x: 40.0, start_y: 40.0, dx: x - 40.0, dy: y - 40.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
+}
+
+test "directional arrows, topmost hit testing and accidental clicks" {
+    let s = recording()
+    s.tool = .Shape(.Arrow)
+    s.canvas_event(drag(.Start, 40.0, 40.0))
+    s.canvas_event(drag(.Move, 20.0, 20.0))
+    s.canvas_event(drag(.End, 20.0, 20.0))
+    assert s.project.annotations[0].rect.w < 0.0
+    let hit = cue.NPoint { x: 0.3, y: 0.3 }
+    assert s.annotation_at(hit) == .Some(0)
+    s.tool = .Pixelate
+    s.canvas_event(drag(.Start, 40.0, 40.0))
+    s.canvas_event(drag(.End, 40.0, 40.0))
+    assert s.project.annotations.len() == 1
+    s.canvas_event(drag(.Start, 40.0, 40.0))
+    s.canvas_event(drag(.Move, 20.0, 20.0))
+    s.canvas_event(drag(.End, 20.0, 20.0))
+    assert s.project.annotations[1].rect.w > 0.0
+    assert s.annotation_at(hit) == .Some(1)
+}
+
+test "freehand points move with their selection rectangle" {
+    let s = recording()
+    s.tool = .Pen
+    s.canvas_event(drag(.Start, 40.0, 40.0))
+    s.canvas_event(drag(.Move, 20.0, 20.0))
+    s.canvas_event(drag(.End, 20.0, 20.0))
+    s.tool = .Select
+    s.canvas_event(drag(.Start, 40.0, 40.0))
+    s.canvas_event(drag(.Move, 60.0, 60.0))
+    s.canvas_event(drag(.End, 60.0, 60.0))
+    let .Pen { points, .. } = s.project.annotations[0].kind else { assert false; return }
+    assert points.len() == 2 && (points[1].x - 0.4).abs() < 0.0001
+    assert (s.project.annotations[0].rect.x - 0.4).abs() < 0.0001
+}
+
+test "text clips fit at the end, keep their alignment and disappear if empty" {
+    let s = recording()
+    let cmds = ui.Cmds.new<Msg>()
+    s.seek(24.0)
+    on(mut s, .AddText, mut cmds)
+    on(mut s, .Text("Title"), mut cmds)
+    on(mut s, .TextStyle(.Align(.Right)), mut cmds)
+    let before = s.project.annotations[0].rect
+    on(mut s, .Text("A longer title"), mut cmds)
+    let after = s.project.annotations[0].rect
+    assert (before.x + before.w - after.x - after.w).abs() < 0.0001
+    assert s.project.annotations[0].time == .Some(cue.Span { start: 23.5, end: 24.0 })
+    let v = ui.View.new<Msg>(512, 1280.0, 768.0)
+    draw(s, mut v)
+    assert v.node_count() > 60
+    on(mut s, .Text("  "), mut cmds)
+    on(mut s, .FinishText, mut cmds)
+    assert s.project.annotations.is_empty()
+}

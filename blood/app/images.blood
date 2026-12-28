@@ -23,7 +23,7 @@ priv fn upload_picture(mut r: ui.app.Runner<Window, Msg>, id: Window, dir: str) 
     image_id
 }
 
-priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.WindowHost, std.sys.Fs } {
+priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
     if r.is_open(.Library) {
         if !s.lib.retired.is_empty() {
             let _ = r.with_window(.Library) { w => for id in s.lib.retired { w.release_image(id) } }
@@ -40,7 +40,16 @@ priv fn sync_images(mut r: ui.app.Runner<Window, Msg>, mut s: App) needs { ui.Wi
     }
     for d in mut s.documents {
         if d.checked || !r.is_open(.Project(d.id)) { continue }
-        d.image = upload_picture(mut r, .Project(d.id), d.dir)
+        let src = d.model.project.source
+        if src.kind is .Recording {
+            let video = core.screen_video(d.dir)
+            let tracks: u64 = if src.has_mic && src.has_system_audio { 2 } else if src.has_mic || src.has_system_audio { 1 } else { 0 }
+            if tracks > 0 && media.AudioPeaks.read(video, tracks) is .Some(p) { d.model.peaks = move p.levels }
+            if media.frame_at(video, d.model.playhead, src.width, src.height) is .Some(bytes) {
+                let _ = r.with_window(.Project(d.id)) { w => d.model.image = w.upload_image(bytes, src.width.to_u64(), src.height.to_u64()) }
+                r.invalidate(.Project(d.id))
+            }
+        } else { d.model.image = upload_picture(mut r, .Project(d.id), d.dir) }
         d.checked = true
     }
 }
